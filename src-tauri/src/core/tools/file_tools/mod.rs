@@ -9,6 +9,7 @@
 //! - `edit_file()`: 基于搜索替换编辑文件（唯一性检查 + 引号归一化）
 //! - `search_repo()`: 在目录下搜索关键词（支持正则）
 //! - `search_in_dir()`: 递归搜索关键词
+//! - `walk`: 基于 `.gitignore` 的统一目录遍历引擎（供 `SearchRepo` / `SymbolSearch` / `FindFiles` 共用）
 //! - `list_directory()`: 列出目录内容
 //! - `generate_repo_map()`: 生成仓库目录树
 //! - `register_tools()`: 注册文件工具 schema 与路由元数据
@@ -24,6 +25,7 @@ mod registry;
 mod rename;
 mod search;
 mod symbol;
+pub mod walk;
 pub mod workspace;
 mod write;
 

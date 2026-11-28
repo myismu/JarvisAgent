@@ -11,68 +11,12 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 use tauri::Manager;
 
+use super::file_tools::walk::{build_project_walker, ProjectWalkOptions};
 use super::framework::permission::{ensure_read_path_permission, is_path_safe};
 use super::framework::registry::ToolDef;
 use crate::core::tools::framework;
 
 const GLOB_DEFAULT_LIMIT: usize = 100;
-
-const SKIP_DIRS: &[&str] = &[
-    ".git",
-    ".hg",
-    ".svn",
-    "node_modules",
-    "target",
-    "dist",
-    "build",
-    ".next",
-    ".cache",
-    "coverage",
-    // Windows 系统 / 用户数据目录（文件量巨大）
-    "AppData",
-    "Application Data",
-    "Local Settings",
-    "Temp",
-    "tmp",
-    "ProgramData",
-    "All Users",
-    "Default",
-    "Default User",
-    "Windows",
-    "System32",
-    "SysWOW64",
-    "WinSxS",
-    "Microsoft",
-    "MicrosoftEdgeBackups",
-    "Recovery",
-    "System Volume Information",
-    "$Recycle.Bin",
-    // 包管理器缓存
-    ".npm",
-    ".cargo",
-    ".rustup",
-    ".nuget",
-    ".gem",
-    ".pip",
-    ".ivy2",
-    ".m2",
-    ".gradle",
-    ".yarn",
-    ".pnpm-store",
-    ".pnp",
-    ".nvm",
-    // IDE / 工具缓存
-    ".vscode",
-    ".idea",
-    ".settings",
-    ".metadata",
-    ".dart_tool",
-    ".pub-cache",
-    ".stack-work",
-    // 跨平台
-    "Library",
-    "Caches",
-];
 
 async fn get_workspace(app: &tauri::AppHandle, session_id: &str) -> Option<PathBuf> {
     if let Some(manager) = app.try_state::<crate::core::runtime::SessionManager>() {
@@ -121,14 +65,7 @@ async fn ensure_resolved_path_permission(
     ensure_read_path_permission(&resolved.to_string_lossy())
 }
 
-fn should_skip_dir_with_overrides(path: &Path, ignore_dirs: &[String]) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .map(|name| SKIP_DIRS.contains(&name) || ignore_dirs.iter().any(|ignored| ignored == name))
-        .unwrap_or(false)
-}
-
-/// 遍历目录树，在遍历过程中内联匹配文件和目录的 glob pattern。
+/// 通过统一的 `.gitignore` 感知遍历器（`file_tools::walk`）流式匹配文件与目录的 glob pattern。
 /// 使用 `&mut usize limit` 引用计数实现早停：每匹配一项减一，归零立即返回。
 ///
 /// 此函数在遍历阶段完成所有过滤，避免对巨型目录树的全量收集。
@@ -150,67 +87,37 @@ fn collect_files_glob(
         return;
     }
 
-    let entries = match std::fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(_) => return,
-    };
-
-    for entry in entries.flatten() {
+    let walk_opts = ProjectWalkOptions::for_file_glob(ignore_dirs);
+    for entry in build_project_walker(root, &walk_opts).flatten() {
         if *limit == 0 {
-            return;
+            break;
+        }
+        // 跳过遍历根目录自身（depth == 0），只匹配其内部文件与子目录
+        if entry.depth() == 0 {
+            continue;
+        }
+        let Some(ft) = entry.file_type() else {
+            continue;
+        };
+        if !ft.is_dir() && !ft.is_file() {
+            continue;
         }
 
-        let path = entry.path();
-
-        if path.is_dir() {
-            if should_skip_dir_with_overrides(&path, ignore_dirs) {
-                continue;
-            }
-            // Check if the directory itself matches the pattern
-            let relative = path.strip_prefix(base).unwrap_or(&path);
-            if glob_matches(pattern, relative)
-                && matches_search_filters(
-                    &path,
-                    base,
-                    include_patterns,
-                    exclude_patterns,
-                    file_type,
-                )
-            {
-                files.push(path.clone());
-                *limit -= 1;
-                if *limit == 0 {
-                    return;
-                }
-            }
-            // Recurse to find matching files/subdirs within
-            collect_files_glob(
+        let path = entry.into_path();
+        let relative = path.strip_prefix(base).unwrap_or(&path);
+        if glob_matches(pattern, relative)
+            && matches_search_filters(
                 &path,
-                pattern,
                 base,
                 include_patterns,
                 exclude_patterns,
                 file_type,
-                ignore_dirs,
-                limit,
-                files,
-            );
-        } else if path.is_file() {
-            let relative = path.strip_prefix(base).unwrap_or(&path);
-            if glob_matches(pattern, relative)
-                && matches_search_filters(
-                    &path,
-                    base,
-                    include_patterns,
-                    exclude_patterns,
-                    file_type,
-                )
-            {
-                files.push(path.clone());
-                *limit -= 1;
-                if *limit == 0 {
-                    return;
-                }
+            )
+        {
+            files.push(path);
+            *limit -= 1;
+            if *limit == 0 {
+                break;
             }
         }
     }
@@ -588,21 +495,29 @@ pub async fn glob(
     }
 
     let start = Instant::now();
-    let mut matches = Vec::new();
     // limit == 0 表示无限制，用 usize::MAX 模拟；否则收集到 limit 个匹配即早停
-    let mut remaining = if limit == 0 { usize::MAX } else { limit };
-
-    collect_files_glob(
-        &base,
-        pattern,
-        &base,
-        &include_patterns,
-        &exclude_patterns,
-        file_type,
-        &ignore_dirs,
-        &mut remaining,
-        &mut matches,
-    );
+    let initial_remaining = if limit == 0 { usize::MAX } else { limit };
+    let base_owned = base.clone();
+    let pattern_owned = pattern.to_string();
+    let file_type_owned = file_type.map(ToString::to_string);
+    let (mut matches, remaining) = tokio::task::spawn_blocking(move || {
+        let mut matches = Vec::new();
+        let mut remaining = initial_remaining;
+        collect_files_glob(
+            &base_owned,
+            &pattern_owned,
+            &base_owned,
+            &include_patterns,
+            &exclude_patterns,
+            file_type_owned.as_deref(),
+            &ignore_dirs,
+            &mut remaining,
+            &mut matches,
+        );
+        (matches, remaining)
+    })
+    .await
+    .unwrap_or_else(|_| (Vec::new(), initial_remaining));
 
     let limit_reached = remaining == 0;
     sort_for_code_search(&mut matches);
@@ -857,5 +772,27 @@ mod tests {
         assert!(!files.iter().any(|p| p.file_name().unwrap() == "notes.txt"));
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_collect_files_glob_respects_gitignore() {
+        use std::fs;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path();
+
+        fs::write(root.join(".gitignore"), "data/\n*.log\n").unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("data/logs")).unwrap();
+        fs::write(root.join("src/main.rs"), "").unwrap();
+        fs::write(root.join("debug.log"), "").unwrap();
+        fs::write(root.join("data/logs/run.jsonl"), "").unwrap();
+
+        let mut files = Vec::new();
+        let mut limit = 50;
+        collect_files_glob(root, "*", root, &[], &[], None, &[], &mut limit, &mut files);
+
+        assert!(files.iter().any(|p| p.ends_with("main.rs")));
+        assert!(!files.iter().any(|p| p.ends_with("debug.log")));
+        assert!(!files.iter().any(|p| p.ends_with("run.jsonl")));
     }
 }

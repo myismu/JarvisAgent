@@ -146,6 +146,10 @@ function rowIconKind(item: DevTimelineItem): ExecutionRowIconKind {
   return 'other';
 }
 
+/** 超过该字符数的工具输出改用轻量纯文本 `<pre>` 展示，避免重型 Markdown/高亮解析卡死 WebView2 */
+const LARGE_TOOL_OUTPUT_CHARS = 8000;
+const isLargeOutput = (text?: string) => Boolean(text && text.length > LARGE_TOOL_OUTPUT_CHARS);
+
 </script>
 
 <template>
@@ -174,12 +178,12 @@ function rowIconKind(item: DevTimelineItem): ExecutionRowIconKind {
             <details v-if="item.tool.input || (item.tool.output && !item.tool.error)" class="dev-tool-raw-details">
               <summary class="dev-tool-raw-summary">查看原始参数与输出</summary>
               <div v-if="item.tool.input" class="dev-tool-section"><div class="dev-tool-section-label">参数</div><StreamingMarkdown :content="item.tool.input" /></div>
-              <div v-if="item.tool.output && !item.tool.error" class="dev-tool-section"><div class="dev-tool-section-label">输出</div><StreamingMarkdown :content="item.tool.output" /></div>
+              <div v-if="item.tool.output && !item.tool.error" class="dev-tool-section"><div class="dev-tool-section-label">输出</div><pre v-if="isLargeOutput(item.tool.output)" class="dev-tool-plain-output">{{ item.tool.output }}</pre><StreamingMarkdown v-else :content="item.tool.output" /></div>
             </details>
           </template>
           <template v-else>
             <div v-if="item.tool.input" class="dev-tool-section"><div class="dev-tool-section-label">参数</div><StreamingMarkdown :content="item.tool.input" /></div>
-            <div v-if="item.tool.output && !item.tool.error" class="dev-tool-section"><div class="dev-tool-section-label">输出</div><StreamingMarkdown :content="item.tool.output" /></div>
+            <div v-if="item.tool.output && !item.tool.error" class="dev-tool-section"><div class="dev-tool-section-label">输出</div><pre v-if="isLargeOutput(item.tool.output)" class="dev-tool-plain-output">{{ item.tool.output }}</pre><StreamingMarkdown v-else :content="item.tool.output" /></div>
           </template>
           <div v-if="item.tool.error" class="dev-tool-section error"><div class="dev-tool-section-label">未成功</div><StreamingMarkdown :content="item.tool.error" /></div>
           <!-- 三段全空（典型是后端只记了失败状态、没记任何内容）：给出说明，避免点开一片空白 -->
@@ -628,6 +632,21 @@ function rowIconKind(item: DevTimelineItem): ExecutionRowIconKind {
 /* 状态灯的 breathing 在 global.css（.state-light），局部不保留动画。 */
 .dev-thinking.streaming .dev-thinking-label {
   color: var(--text-soft);
+}
+
+.dev-tool-plain-output {
+  margin: 4px 0 0;
+  padding: 10px 12px;
+  max-height: 360px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-mono, monospace);
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: var(--text-main);
+  background: var(--bg-soft, rgba(0, 0, 0, 0.03));
+  border-radius: 6px;
 }
 .dev-thinking.streaming .dev-thinking-body {
   border-left-color: var(--glass-border);

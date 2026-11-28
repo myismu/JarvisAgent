@@ -42,19 +42,41 @@ struct ToolTaskResult {
     ui_diffs: Vec<crate::infra::types::events::FileDiffView>,
 }
 
+/// 按 UTF-8 字符数安全截断工具输出，避免按字节切片切坏中文触发 panic。
+fn truncate_utf8_output(raw: &str, max_chars: usize) -> String {
+    let mut chars = raw.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    let omitted = chars.count();
+    if omitted > 0 {
+        format!("{}\n\n[输出已截断，省略 {} 字符]", prefix, omitted)
+    } else {
+        prefix
+    }
+}
+
 /// 取消时需要"强行中止"的工具名单。
 ///
-/// 只收录长时间同步等待、且中断不会留下中间态的工具：
+/// 收录不会留下磁盘写入中间态的耗时/只读工具：
 /// - `RunCommand`：同步 shell 可能跑满超时（默认 120s、最长 600s）。
 ///   中止后由 `execution.rs` 的子进程树守卫结束整棵进程树（含 npm/cargo 这类孙进程）。
+/// - 只读搜索与 LSP 语义工具（`SymbolSearch` / `SearchRepo` / `FindFiles` / `LspInspect` /
+///   `ReadFileSkeleton` / `ListDirectory`）：全为只读操作，强制中止绝不破坏磁盘状态，
+///   可保证用户点击「停止生成」时立即响应，不再干等扫盘或冷启动结束。
 ///
-/// 其余工具刻意不 abort：
-/// - 文件类工具毫秒级完成，其 ToolResult 必须等到并落库以保持配对完整；
-/// - `RunSubagent` / `RunSubagentsSequentially` 已能感知取消（子代理循环的
-///   取消检查点、调度器的 select），会自行返回"已取消"，
-///   强行 abort 反而会让子代理的监控记录失去收口机会。
+/// 写文件类工具与子代理调度刻意不 abort：
+/// - 写文件类工具强行 abort 可能把写入留在中间态；
+/// - `RunSubagent` / `RunSubagentsSequentially` 已能自行感知取消令牌并优雅收口。
 fn is_abortable_on_cancel(name: &str) -> bool {
-    name == "RunCommand"
+    matches!(
+        name,
+        "RunCommand"
+            | "SymbolSearch"
+            | "SearchRepo"
+            | "FindFiles"
+            | "LspInspect"
+            | "ReadFileSkeleton"
+            | "ListDirectory"
+    )
 }
 
 /// 执行所有工具调用（并行模式）
@@ -391,6 +413,14 @@ pub async fn execute_tool_calls(
             },
         );
 
+        // 先按 UTF-8 字符边界安全截断，再分别推送给前端 UI 和大模型上下文：
+        // - 防止单次工具返回几十 MB 原始文本（如大日志/压缩产物）通过 agent-step 撑爆 WebView2；
+        // - 按字符边界截断，杜绝原 `&output[..50000]` 切在多字节中文字符中间触发 panic。
+        const MAX_TOOL_RESULT_CHARS: usize = 50000;
+        const MAX_UI_TOOL_OUTPUT_CHARS: usize = 16000;
+        let output = truncate_utf8_output(&result.output, MAX_TOOL_RESULT_CHARS);
+        let ui_output = truncate_utf8_output(&output, MAX_UI_TOOL_OUTPUT_CHARS);
+
         let ui_diffs_opt = if result.ui_diffs.is_empty() {
             None
         } else {
@@ -402,8 +432,8 @@ pub async fn execute_tool_calls(
             crate::infra::types::events::AgentStepEvent::ToolError {
                 tool: result.name.clone(),
                 tool_call_id: result.tool_use_id.clone(),
-                content: result.output.clone(),
-                error: Some(result.output.clone()),
+                content: ui_output.clone(),
+                error: Some(ui_output),
                 output_summary: None,
                 session_id: sid.to_string(),
                 loop_count,
@@ -412,7 +442,7 @@ pub async fn execute_tool_calls(
             crate::infra::types::events::AgentStepEvent::ToolResult {
                 tool: result.name.clone(),
                 tool_call_id: result.tool_use_id.clone(),
-                content: result.output.clone(),
+                content: ui_output,
                 error: None,
                 diffs: ui_diffs_opt.clone(),
                 session_id: sid.to_string(),
@@ -420,19 +450,6 @@ pub async fn execute_tool_calls(
             }
         };
         let _ = app.emit("agent-step", step_event);
-
-        // 截断超大工具结果，防止极长输出（如 node_modules 全量列目录）撑爆上下文
-        const MAX_TOOL_RESULT_LEN: usize = 50000;
-        let output = if result.output.len() > MAX_TOOL_RESULT_LEN {
-            let mut truncated = result.output[..MAX_TOOL_RESULT_LEN].to_string();
-            truncated.push_str(&format!(
-                "\n\n[输出已截断，省略 {} 字符]",
-                result.output.len() - MAX_TOOL_RESULT_LEN
-            ));
-            truncated
-        } else {
-            result.output
-        };
 
         // ui_diffs 随消息持久化到 session_messages.content_json（零改库），
         // 并在出网发给大模型前由 materialize_context_blocks_for_wire 强制剥离。

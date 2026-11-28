@@ -34,6 +34,10 @@ const { t } = useI18n();
 
 const toolKey = (tool: AgentToolCallView, index: number) => `${tool.id}-${index}`;
 
+/** 超过该字符数的工具输出改用轻量纯文本 `<pre>` 展示，避免重型 Markdown/高亮解析卡死 WebView2 */
+const LARGE_TOOL_OUTPUT_CHARS = 8000;
+const isLargeOutput = (text?: string) => Boolean(text && text.length > LARGE_TOOL_OUTPUT_CHARS);
+
 const technicalOpen = (group: ToolCallGroup) => group.status === "error";
 
 /**
@@ -132,7 +136,8 @@ const hasAnyToolDetails = (group: ToolCallGroup) => group.tools.some((tool) => h
           </div>
           <div v-if="tool.output" class="agent-tool-field">
             <span>{{ t('execution.output') }}</span>
-            <StreamingMarkdown :content="tool.output" />
+            <pre v-if="isLargeOutput(tool.output)" class="agent-tool-plain-output">{{ tool.output }}</pre>
+            <StreamingMarkdown v-else :content="tool.output" />
           </div>
           <div v-if="tool.error" class="agent-tool-field error">
             <span>{{ t('execution.error') }}</span>
@@ -246,5 +251,20 @@ const hasAnyToolDetails = (group: ToolCallGroup) => group.tools.some((tool) => h
 .agent-tool-child .agent-tool-field,
 .agent-tool-child .agent-tool-log {
   padding-left: 22px;
+}
+
+.agent-tool-plain-output {
+  margin: 4px 0 0;
+  padding: 10px 12px;
+  max-height: 360px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-mono, monospace);
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: var(--text-main);
+  background: var(--bg-soft, rgba(0, 0, 0, 0.03));
+  border-radius: 6px;
 }
 </style>

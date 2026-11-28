@@ -318,10 +318,17 @@ pub(super) fn normalize_line_endings(content: &str) -> String {
 }
 
 pub(super) fn is_ignored_entry_name(file_name: &str) -> bool {
-    file_name == "node_modules"
-        || file_name == "target"
-        || file_name == "dist"
-        || file_name.starts_with('.')
+    matches!(
+        file_name,
+        "node_modules"
+            | "target"
+            | "dist"
+            | "build"
+            | "out"
+            | "venv"
+            | "__pycache__"
+            | "site-packages"
+    ) || file_name.starts_with('.')
 }
 
 pub(super) fn is_static_asset_extension(ext: &str) -> bool {
@@ -588,6 +595,7 @@ pub(super) fn passes_file_filters(
 }
 
 /// 目录遍历时是否跳过该目录名（内置忽略名单 + 调用方自带名单）。
+#[allow(dead_code)]
 pub(super) fn is_skippable_dir_name(name: &str, ignore_dirs: &[String]) -> bool {
     is_ignored_entry_name(name) || ignore_dirs.iter().any(|ignored| ignored == name)
 }
