@@ -1,20 +1,24 @@
-# JarvisAgent v0.6.1
+# JarvisAgent v0.7.0
 
-本次更新是面向 v0.6.0 后的全栈架构深水区治理与性能优化版本，聚焦稳定性止血、后端并发解耦、前端流式渲染提速、跨端强类型契约与结构化错误收口。
+本次更新正式推出第一期 LSP 语言服务引擎，为代码定位、骨架提取与写盘即时诊断带来编译器级语义精度；同时上线文件写入精确行号 Diff 可视化、外观主题与离线预览体系，并将全仓搜索底层统一升级为 `.gitignore` 感知遍历引擎。
 
-## 稳定性与并发性能治理
+## LSP 语言服务引擎（第一期）
 
-- **配置持久化加固**：将 `app-config.json` 读写下沉至基础设施层，引入进程内互斥锁、临时文件原子替换与 JSON 损坏自动备份（`.corrupt.<timestamp>`），杜绝多命令并发覆盖与异常静默清零。
-- **SQLite 读写并发与阻塞隔离**：基于 WAL 模式引入轻量只读连接池，分离高频只读查询与写通道，并将历史分页、归档统计、冷会话初始化与快照 GC 下沉至 `spawn_blocking` 阻塞线程池；后台任务进程树查杀移出异步锁并优化为单次 PowerShell 快照遍历。
-- **缓存防击穿与有界回收**：`SessionManager` 与 `SnapshotManagerRegistry` 全面补齐按会话粒度的双检锁（Double-Check Lock）及基于最近访问时间的空闲 LRU 回收机制（活跃执行或外部引用中的会话受严格保护），配合后台定期清理避免长时运行内存累积。
-- **调试日志异步落盘**：将主循环调试日志写入改为有界异步通道后台线程，队列满时非阻塞背压计数，应用退出自动排空刷新；以零分配字节计数器替代请求体体积统计的冗余全量序列化。
+- **本地 LSP 协议栈与进程池**：全新实现 `core/lsp`（JSON-RPC 2.0 `Content-Length` 传输层、Windows 中文路径与 UTF-16 列偏移换算、`$/progress` 索引追踪、按 `(workspace_root, language)` 隔离的进程池），内置 LRU 上限淘汰、10 分钟空闲自动回收与应用退出自动清理，支持 Tauri 等混合仓库的 `src-tauri/Cargo.toml` 自动 `linkedProjects` 挂载与受管 `tsserver.js` 兜底。
+- **三大主力语言一键受管安装与设置页管理**：新增设置页「语言服务」页签，支持 TypeScript（`typescript-language-server`）、Rust（`rust-analyzer`）、Python（`basedpyright-langserver`）一键安装/卸载至受管目录 `data/lsp/` 与自定义路径配置；活跃进程按项目分组展示，支持单实例精准启停与点击切换操作项目。
+- **工具层透明增强与写盘实时诊断**：`SymbolSearch`（定义/引用）与 `ReadFileSkeleton`（层级骨架树）优先走本地 LSP 语义查询并在冷启动/未安装时无感降级；新增只读按需工具 `LspInspect`（编译诊断 + 悬停类型签名，已接入只读权限策略与子代理白名单）；`WriteFile` / `EditFile` / `ApplyPatch` 落盘后自动向已运行 LSP 同步 `didSave` 并附带实时 Error 诊断摘要。
 
-## 跨端契约、引擎复用与前端渲染优化
+## 文件写入精确行号 Diff 与界面体验升级
 
-- **流式 Markdown 增量渲染与界面流畅度提升**：重构 `StreamingMarkdown.vue` 为 `O(Δ)` 增量边界扫描 + `shallowRef` / `v-memo` 静态块缓存，大幅降低长文流式输出 CPU 开销；合并聊天区滚动调度至单一 `requestAnimationFrame`；对不可变历史消息与终态快照启用 `markRaw` 跳过深层代理；修复快速切会话时渲染节流锁死、监控窗口监听泄漏及过度订阅问题。
-- **前端强类型 IPC 层与结构化 `CommandError`**：建立 `src/api/` 强类型命令/事件契约层，清零 `invoke<any>` 与事件 `on<any>`；后端新增带 `ts-rs` 导出的 `ErrorCode` 与 `CommandError`，将 会话 / 项目 / 配置 / 权限 / 回滚 / MCP 六大核心域共 77 个命令统一迁移并完成全端可读错误提取。
-- **子代理引擎复用与架构守护**：抽离 `core/agent/subagent_runner.rs`，统一复用双协议请求体构建与主代理阶梯重试（1s/3s/5s）/ 429 `Retry-After` 限流策略；彻底切断 `infra` / `core` 对 `command` 的反向依赖并加入架构单测守卫。
-- **组件解耦与测试矩阵扩充**：将 `Sidebar.vue`、`ChatArea.vue` 核心状态分别下沉至 `useSessionSidebar`、`useChatScroll` 与 `UserMessageBubble`，将 `AgentPanel.vue` 权限状态由 2s 轮询升级为纯事件驱动；清理无用前端依赖并隔离浏览器与构建配置 TypeScript 类型域；全端单测扩展至后端 756 个用例 + 前端 26 个测试文件 / 121 个用例。
+- **精确行号 Diff 可视化**：全栈打通 `WriteFile` / `EditFile` / `ApplyPatch` / `EditNotebook` 的真实文件行号 Diff 通道，通过 `agent-step` 实时推送并零改库持久化（发往模型前强制剥离，零额外 Token 消耗）；新增 `InlineDiffView` 内联 Diff 与文末 `ChangedFilesSummary` 改动文件汇总卡片，并修复快照 `DiffViewer` 的行错位问题。
+- **外观主题、字体与离线预览**：新增「外观」设置页签，内置可变字体（Inter / Plus Jakarta Sans / JetBrains Mono / Noto Sans SC）与多套代码语法高亮配色；新增离线沙箱 HTML / SVG 实时预览；更新 2026-11-29 模型注册表。
+- **标题栏重构**：将窗口控制按钮切换为原生 Windows 11 右侧布局，标题相对整个窗口居中展示，移除工具栏冗余状态灯。
+
+## 搜索遍历引擎升级与稳定性加固
+
+- **统一 `.gitignore` 感知遍历（`ignore` crate）**：新增 `file_tools::walk`，将 `SearchRepo`、`SymbolSearch` 与 `FindFiles` 三大搜索工具统一迁至 `ripgrep` 同源目录遍历库，自动遵循根目录/嵌套子目录 `.gitignore`、`.ignore` 与 `.git/info/exclude`，同时支持显式点名被忽略目录（如 `dir: "doc"`）自动穿透与非 Git 目录兜底剪枝。
+- **性能、限流与防卡死保护**：修复 `SymbolSearch` 正则降级逐行重复编译的性能瓶颈；为 `SearchRepo` 增加单文件 1 MB、单行 300 字符与总输出 32 KB 硬熔断；`tools_runner` 将只读搜索/LSP 工具纳入「停止生成」即时中止名单并在事件推送前按 UTF-8 字符边界安全截断；前端对超 8000 字符工具输出切换轻量 `<pre>` 渲染防止 WebView2 卡顿。
+- **Windows 兼容修复与测试矩阵**：修复 `2>/dev/null` 重定向误拦与 MSYS2 `/c/...` 盘符路径归一化问题；全端单测扩充至后端 772 个用例 + 前端 28 个测试文件 / 129 个用例。
 
 ## 安装
 
