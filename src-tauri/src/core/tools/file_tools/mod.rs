@@ -28,6 +28,7 @@ pub mod workspace;
 mod write;
 
 pub use delete::delete_file;
+pub use diff::build_file_diff_view;
 pub use directory::{generate_repo_map, list_directory};
 pub use edit::edit_file;
 pub use patch::apply_patch;

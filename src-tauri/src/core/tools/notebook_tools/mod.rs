@@ -429,6 +429,11 @@ pub async fn notebook_edit(
             };
             let msg = Some(format!("NotebookEdit {}", path.display()));
             record_patch_to_snapshot(app, session_id, patch, msg).await;
+            let ui_diff = crate::core::tools::file_tools::build_file_diff_view(
+                &path.to_string_lossy(),
+                Some(&original_content),
+                &updated_content,
+            );
 
             framework::ToolCallResult::ok(match outcome.edit_mode.as_str() {
                 "replace" => format!(
@@ -451,6 +456,7 @@ pub async fn notebook_edit(
                 ),
                 _ => "NotebookEdit completed".to_string(),
             })
+            .with_ui_diffs(vec![ui_diff])
         }
         Err(e) => framework::ToolCallResult::error(format!("NotebookEdit 写入失败: {}", e)),
     }

@@ -9,6 +9,8 @@ pub mod registry;
 pub mod tool_call_logger;
 pub mod tool_search;
 
+use crate::infra::types::events::FileDiffView;
+
 /// 工具调用的结构化返回结果。
 ///
 /// 替代朴素的字符串关键词匹配来判断工具调用成败。
@@ -31,6 +33,8 @@ pub struct ToolCallResult {
     pub input_tokens: u64,
     /// 本次调用消耗的 output token（默认 0，见 [`Self::with_usage`]）
     pub output_tokens: u64,
+    /// 面向前端 UI 的文件精确行号 Diff 列表（绝不注入 LLM 上下文）
+    pub ui_diffs: Vec<FileDiffView>,
 }
 
 impl ToolCallResult {
@@ -43,6 +47,7 @@ impl ToolCallResult {
             break_loop: false,
             input_tokens: 0,
             output_tokens: 0,
+            ui_diffs: Vec::new(),
         }
     }
 
@@ -55,6 +60,7 @@ impl ToolCallResult {
             break_loop: false,
             input_tokens: 0,
             output_tokens: 0,
+            ui_diffs: Vec::new(),
         }
     }
 
@@ -67,6 +73,7 @@ impl ToolCallResult {
             break_loop: false,
             input_tokens: 0,
             output_tokens: 0,
+            ui_diffs: Vec::new(),
         }
     }
 
@@ -79,7 +86,14 @@ impl ToolCallResult {
             break_loop: true,
             input_tokens: 0,
             output_tokens: 0,
+            ui_diffs: Vec::new(),
         }
+    }
+
+    /// 附加面向前端 UI 展示的精确行号 Diff（不影响发给 LLM 的 output）
+    pub fn with_ui_diffs(mut self, diffs: Vec<FileDiffView>) -> Self {
+        self.ui_diffs = diffs;
+        self
     }
 
     /// 提取纯文本（丢弃错误标记），用于返回给 LLM

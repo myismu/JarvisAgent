@@ -38,6 +38,8 @@ struct ToolTaskResult {
     output: String,
     input_tokens: u64,
     output_tokens: u64,
+    /// 前端 UI 可视化 Diff 数据（仅随 agent-step 推送前端，不进入模型上下文）
+    ui_diffs: Vec<crate::infra::types::events::FileDiffView>,
 }
 
 /// 取消时需要"强行中止"的工具名单。
@@ -144,7 +146,7 @@ pub async fn execute_tool_calls(
                             output,
                             input_tokens: si,
                             output_tokens: so,
-                            // flags removed from ToolTaskResult
+                            ui_diffs: Vec::new(),
                         });
                         continue;
                     }
@@ -212,6 +214,7 @@ pub async fn execute_tool_calls(
                         output: failure,
                         input_tokens: 0,
                         output_tokens: 0,
+                        ui_diffs: Vec::new(),
                     });
                 }
             }
@@ -239,6 +242,7 @@ pub async fn execute_tool_calls(
                     output: "已取消（用户停止本轮执行）".to_string(),
                     input_tokens: 0,
                     output_tokens: 0,
+                    ui_diffs: Vec::new(),
                 });
             }
         } else {
@@ -269,9 +273,10 @@ pub async fn execute_tool_calls(
                             output: "已取消".to_string(),
                             input_tokens: 0,
                             output_tokens: 0,
+                            ui_diffs: Vec::new(),
                         };
                     }
-                    let (output, si, so) = handle_tool_call_owned(
+                    let (output, si, so, ui_diffs) = handle_tool_call_owned(
                         app_clone,
                         task.name.clone(),
                         task.input.clone(),
@@ -287,6 +292,7 @@ pub async fn execute_tool_calls(
                         output,
                         input_tokens: si,
                         output_tokens: so,
+                        ui_diffs,
                     }
                 });
                 if can_abort {
@@ -332,6 +338,7 @@ pub async fn execute_tool_calls(
                             output: "已取消（用户停止本轮执行）".to_string(),
                             input_tokens: 0,
                             output_tokens: 0,
+                            ui_diffs: Vec::new(),
                         });
                     }
                 }
@@ -384,6 +391,11 @@ pub async fn execute_tool_calls(
             },
         );
 
+        let ui_diffs_opt = if result.ui_diffs.is_empty() {
+            None
+        } else {
+            Some(result.ui_diffs)
+        };
         let is_error = status == "error";
         // 事件必须带调用 id，否则前端只能按工具名匹配，同一轮内同名工具会互相覆盖（2026-11 真实事故）。
         let step_event = if is_error {
@@ -402,6 +414,7 @@ pub async fn execute_tool_calls(
                 tool_call_id: result.tool_use_id.clone(),
                 content: result.output.clone(),
                 error: None,
+                diffs: ui_diffs_opt.clone(),
                 session_id: sid.to_string(),
                 loop_count,
             }
@@ -421,9 +434,12 @@ pub async fn execute_tool_calls(
             result.output
         };
 
+        // ui_diffs 随消息持久化到 session_messages.content_json（零改库），
+        // 并在出网发给大模型前由 materialize_context_blocks_for_wire 强制剥离。
         tool_results.push(ContentBlock::ToolResult {
             tool_use_id: result.tool_use_id,
             content: output,
+            ui_diffs: if is_error { None } else { ui_diffs_opt },
         });
     }
 

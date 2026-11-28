@@ -17,6 +17,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::core::rollback::patch::DiffHunk;
 use crate::infra::types::models::{TodoGroup, TodoItem};
 
 // ── 对话与流式事件 ──
@@ -110,6 +111,25 @@ pub struct ChatToolDebugEvent {
     pub loop_count: usize,
 }
 
+/// 文件变更可视化 Diff 视图（仅用于前端 UI 渲染增删行与精确行号，不进入 LLM 上下文）
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct FileDiffView {
+    /// 变更文件路径
+    pub path: String,
+    /// 变更类型：`"create"` / `"update"` / `"delete"`
+    pub kind: String,
+    /// 新增行数
+    pub additions: u32,
+    /// 删除行数
+    pub deletions: u32,
+    /// 是否因篇幅过大而截断展示
+    pub truncated: bool,
+    /// 按真实行号分组的差异块（hunks）
+    pub hunks: Vec<DiffHunk>,
+}
+
 // ── Agent 执行步骤判别联合事件 ──
 
 /// `agent-step`：Agent 主循环、工具执行、反思审查、重试与子代理关键步骤事件
@@ -131,6 +151,9 @@ pub enum AgentStepEvent {
         tool_call_id: String,
         content: String,
         error: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        diffs: Option<Vec<FileDiffView>>,
         session_id: String,
         loop_count: usize,
     },

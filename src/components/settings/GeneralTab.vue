@@ -12,30 +12,10 @@
       「界面长什么样 / Agent 怎么干活 / 消息怎么处理 / 数据安不安全 / 窗口怎么摆」。
     -->
     <div class="setting-card">
-      <!-- 外观：颜色、语言、字体、密度、消息气泡观感 -->
+      <!-- 语言偏好（颜色模式、字体、字号、主题色与消息气泡透明度已独立迁至「外观」页签） -->
       <div class="card-header">
         <svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M12,18V6L5,12L12,18M11,14.14L11,9.86L8.5,12L11,14.14M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M12,20A8,8 0 0,1 4,12A8,8 0 0,1 12,4A8,8 0 0,1 20,12A8,8 0 0,1 12,20Z"/></svg>
-        <h4>{{ t('settings.general.appearance') }}</h4>
-      </div>
-      <div class="setting-item">
-        <label>{{ t('settings.general.colorMode') }}</label>
-        <button class="theme-toggle-btn" @click="toggleTheme">
-          <svg v-if="isDark" viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="5"></circle>
-            <line x1="12" y1="1" x2="12" y2="3"></line>
-            <line x1="12" y1="21" x2="12" y2="23"></line>
-            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
-            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
-            <line x1="1" y1="12" x2="3" y2="12"></line>
-            <line x1="21" y1="12" x2="23" y2="12"></line>
-            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
-            <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
-          </svg>
-          <svg v-else viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
-          </svg>
-          <span>{{ isDark ? t('settings.general.darkMode') : t('settings.general.lightMode') }}</span>
-        </button>
+        <h4>{{ t('settings.general.language') }}</h4>
       </div>
       <div class="setting-item">
         <label>{{ t('settings.general.language') }}</label>
@@ -55,41 +35,6 @@
           </div>
         </div>
         <div class="setting-desc">{{ t('settings.general.languageDesc') }}</div>
-      </div>
-      <div class="setting-item">
-        <label>{{ t('settings.general.fontSize') }}</label>
-        <div class="display-mode-toggle">
-          <button
-            v-for="p in fontSizePresets"
-            :key="p.value"
-            class="display-mode-btn"
-            :class="{ active: fontSize === p.value }"
-            @click="setFontSize(p.value)"
-          >{{ t(p.label) }}</button>
-        </div>
-        <div class="setting-desc">{{ t('settings.general.fontSizeDesc') }}</div>
-      </div>
-      <div class="setting-item">
-        <label>{{ t('settings.general.agentMessageOpacity') }}</label>
-        <div class="font-size-control">
-          <div class="slider-track-wrap">
-            <input type="range" min="0" max="100" :value="agentMessageOpacity" class="font-size-slider"
-              :style="{ '--fill-pct': agentMessageOpacity + '%' }"
-              @input="setAgentMessageOpacity(Number(($event.target as HTMLInputElement).value))" />
-          </div>
-          <span class="font-size-value">{{ agentMessageOpacity }}%</span>
-        </div>
-      </div>
-      <div class="setting-item">
-        <label>{{ t('settings.general.userMessageOpacity') }}</label>
-        <div class="font-size-control">
-          <div class="slider-track-wrap">
-            <input type="range" min="0" max="100" :value="userMessageOpacity" class="font-size-slider"
-              :style="{ '--fill-pct': userMessageOpacity + '%' }"
-              @input="setUserMessageOpacity(Number(($event.target as HTMLInputElement).value))" />
-          </div>
-          <span class="font-size-value">{{ userMessageOpacity }}%</span>
-        </div>
       </div>
     </div>
 
@@ -341,10 +286,8 @@
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { useI18n } from 'vue-i18n'
-import { useTheme } from '../../composables/useTheme'
 import {
   usePreferences,
-  FONT_SIZE_PRESETS,
   type AgentPanelPosition,
   type ImageCompressTier,
 } from '../../composables/usePreferences'
@@ -363,7 +306,6 @@ const emit = defineEmits<{
 }>()
 
 const { t, locale } = useI18n()
-const { isDark, toggleTheme } = useTheme()
 const uiPrefs = usePreferences()
 const { notifyMonitorLocaleChanged } = useWindow()
 
@@ -441,17 +383,6 @@ const setAgentApprovalMode = (val: 'request_approval' | 'auto_approve') => {
   uiPrefs.setAgentApprovalMode(val)
 }
 
-const fontSize = computed(() => uiPrefs.fontSize)
-const setFontSize = (val: number) => uiPrefs.setFontSize(val)
-// 字号是离散偏好而非连续量：四档预设替代滑杆。
-// 挡位数值一律取自 usePreferences 的唯一出处，这里只负责挂文案。
-const fontSizePresets = [
-  { value: FONT_SIZE_PRESETS[0], label: 'settings.general.sizeS' },
-  { value: FONT_SIZE_PRESETS[1], label: 'settings.general.sizeM' },
-  { value: FONT_SIZE_PRESETS[2], label: 'settings.general.sizeL' },
-  { value: FONT_SIZE_PRESETS[3], label: 'settings.general.sizeXL' },
-]
-
 // 「运行中展开执行过程」：只管轮次运行期间的表现，本轮结束后一律收起
 const expandExecutionWhileRunning = computed(() => uiPrefs.expandExecutionWhileRunning)
 const setExpandExecutionWhileRunning = (val: boolean) => uiPrefs.setExpandExecutionWhileRunning(val)
@@ -462,10 +393,6 @@ const crashProtection = computed(() => uiPrefs.crashProtection)
 const setCrashProtection = (val: boolean) => uiPrefs.setCrashProtection(val)
 const agentPanelPosition = computed(() => uiPrefs.agentPanelPosition)
 const setAgentPanelPosition = (val: AgentPanelPosition) => uiPrefs.setAgentPanelPosition(val)
-const agentMessageOpacity = computed(() => uiPrefs.agentMessageOpacity)
-const setAgentMessageOpacity = (val: number) => uiPrefs.setAgentMessageOpacity(val)
-const userMessageOpacity = computed(() => uiPrefs.userMessageOpacity)
-const setUserMessageOpacity = (val: number) => uiPrefs.setUserMessageOpacity(val)
 const reflectionMode = computed(() => uiPrefs.reflectionMode)
 const setReflectionMode = (val: 'always' | 'smart' | 'off') => uiPrefs.setReflectionMode(val)
 
@@ -908,40 +835,49 @@ watch(
 }
 
 .toggle-switch input:checked + .toggle-slider {
-  background: var(--sel-fill);
-  border-color: var(--sel-fill);
+  background: var(--accent-blue);
+  border-color: var(--accent-blue);
 }
 
 .toggle-switch input:checked + .toggle-slider::before {
   transform: translateX(20px);
-  background: var(--surface-strong);
+  background: #ffffff;
 }
 
-/* 按钮组样式 */
+/* 分段选择器样式：与「外观」页签统一，采用灰底槽 + 选中项浮起亮面卡片 */
 .display-mode-toggle {
-  display: flex;
-  background: var(--glass-bg-light);
-  padding: 4px;
-  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--surface-1);
+  border: 1px solid var(--glass-border-subtle);
   width: fit-content;
 }
 
 .display-mode-btn {
-  padding: 6px 16px;
+  padding: 5px 14px;
   border: none;
   background: transparent;
-  border-radius: 6px;
-  font-size: 0.8667rem;
-  font-weight: 600;
+  border-radius: 7px;
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 500;
   color: var(--text-muted);
   cursor: pointer;
-  transition: all 0.2s;
+  transition: background var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.display-mode-btn:hover {
+  color: var(--text-main);
 }
 
 .display-mode-btn.active {
-  background: var(--sel-fill);
-  color: var(--surface-strong);
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+  background: var(--bg-panel);
+  color: var(--text-main);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
 }
 
 .theme-toggle-btn {

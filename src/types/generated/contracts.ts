@@ -241,6 +241,24 @@ export type ImageCompressConfig = { maxWidth: number, maxHeight: number, quality
 
 export type CustomWindowState = { width: number, height: number, x: number, y: number, maximized: boolean, fullscreen: boolean, decorated: boolean, updatedAt: number, };
 
+export type ThemeColorConfig = {
+/**
+ * 配色预设标识（"default" / 内置预设名 / "custom"）
+ */
+preset: string,
+/**
+ * 主背景色（Hex，如 "#FFFFFF"）
+ */
+background: string,
+/**
+ * 主前景色 / 主文字色（Hex，如 "#1A1A1A"）
+ */
+foreground: string,
+/**
+ * 强调色（Hex，如 "#2563EB"）
+ */
+accent: string, };
+
 export type UiPreferences = { fontSize: number, codeFontSize: number, autoScroll: boolean, defaultExpandThinking: boolean, agentPanelPosition: string,
 /**
  * 【已退役·保留字段不删】紧凑模式已从前端整体拆除。
@@ -351,7 +369,35 @@ inputDrafts: { [key in string]?: string },
 /**
  * 向后兼容：读取旧 agent_display_mode 字段
  */
-agentDisplayMode: string | null, agentMessageOpacity: number, userMessageOpacity: number, };
+agentDisplayMode: string | null, agentMessageOpacity: number, userMessageOpacity: number,
+/**
+ * 主题模式："system"（跟随系统）/ "light"（浅色，默认）/ "dark"（深色）
+ */
+themeMode: string,
+/**
+ * 界面对比度："default"（默认）/ "strong"（高对比）
+ */
+uiContrast: string,
+/**
+ * 界面字体方案："default" / "inter" / "system" / "mono" / "custom"
+ */
+fontFamily: string,
+/**
+ * 自定义本机字体名（仅当 font_family == "custom" 时优先使用）
+ */
+customFontFamily: string,
+/**
+ * 浅色模式主题色彩配置
+ */
+lightTheme: ThemeColorConfig,
+/**
+ * 深色模式主题色彩配置
+ */
+darkTheme: ThemeColorConfig,
+/**
+ * 代码块语法高亮风格："auto"（跟随主题）/ "github" / "one_dark" / "tokyo_night" / "catppuccin" / "nord" / "monokai"
+ */
+codeTheme: string, };
 
 export type PromptMeta = { path: string, displayName: string, description: string,
 /**
@@ -668,7 +714,11 @@ export type HistoryTextBlock = { id: string, loop: number, kind: string, content
 
 export type HistoryThinkingBlock = { id: string, loop: number, content: string, status: string, timestamp: number, };
 
-export type HistoryToolCallView = { id: string, loop: number, name: string, status: string, input?: string, output?: string, error?: string, logs: Array<string>, timestamp: number, updatedAt: number, };
+export type HistoryToolCallView = { id: string, loop: number, name: string, status: string, input?: string, output?: string, error?: string,
+/**
+ * 持久化在 `ContentBlock::ToolResult.ui_diffs` 中的精确行号 Diff 视图
+ */
+diffs?: Array<FileDiffView>, logs: Array<string>, timestamp: number, updatedAt: number, };
 
 export type HistoryExecutionLog = { id: string, loop: number, content: string, timestamp: number, };
 
@@ -974,7 +1024,33 @@ export type ChatToolStartEvent = { sessionId: string, loopCount: number, toolCal
 
 export type ChatToolDebugEvent = { kind?: string, status?: string, tool?: string, toolCallId?: string, content?: string, sessionId: string, loopCount: number, };
 
-export type AgentStepEvent = { "type": "tool_call", tool: string, content: string, sessionId: string, loopCount: number, } | { "type": "tool_result", tool: string, toolCallId: string, content: string, error: string | null, sessionId: string, loopCount: number, } | { "type": "tool_error", tool: string, toolCallId: string, error: string | null, content: string, outputSummary?: string, sessionId: string, loopCount: number, } | { "type": "notice_clear", kinds: Array<string>, sessionId: string, loopCount?: number, } | { "type": "waiting_hint", silentSecs: number, remainSecs: number, sessionId: string, loopCount: number, } | { "type": "retry", attempt: number, max: number, waitSecs: number, sessionId: string, } | { "type": "reflection", sessionId: string, loopCount: number, judgment: string, reason?: string, suggestion?: string, } | { "type": "interrupted", reason: string, sessionId: string, loopCount: number, } | { "type": "cancelled", sessionId: string, loopCount: number, } | { "type": "task_scheduled", taskId: number, subject: string, sessionId: string, } | { "type": "task_completed", taskId: number, status: string, sessionId: string, } | { "type": "subagent_start", task: string, sessionId: string, isSubAgent: boolean, } | { "type": "subagent_end", sessionId: string, isSubAgent: boolean, };
+export type FileDiffView = {
+/**
+ * 变更文件路径
+ */
+path: string,
+/**
+ * 变更类型：`"create"` / `"update"` / `"delete"`
+ */
+kind: string,
+/**
+ * 新增行数
+ */
+additions: number,
+/**
+ * 删除行数
+ */
+deletions: number,
+/**
+ * 是否因篇幅过大而截断展示
+ */
+truncated: boolean,
+/**
+ * 按真实行号分组的差异块（hunks）
+ */
+hunks: Array<DiffHunk>, };
+
+export type AgentStepEvent = { "type": "tool_call", tool: string, content: string, sessionId: string, loopCount: number, } | { "type": "tool_result", tool: string, toolCallId: string, content: string, error: string | null, diffs?: Array<FileDiffView>, sessionId: string, loopCount: number, } | { "type": "tool_error", tool: string, toolCallId: string, error: string | null, content: string, outputSummary?: string, sessionId: string, loopCount: number, } | { "type": "notice_clear", kinds: Array<string>, sessionId: string, loopCount?: number, } | { "type": "waiting_hint", silentSecs: number, remainSecs: number, sessionId: string, loopCount: number, } | { "type": "retry", attempt: number, max: number, waitSecs: number, sessionId: string, } | { "type": "reflection", sessionId: string, loopCount: number, judgment: string, reason?: string, suggestion?: string, } | { "type": "interrupted", reason: string, sessionId: string, loopCount: number, } | { "type": "cancelled", sessionId: string, loopCount: number, } | { "type": "task_scheduled", taskId: number, subject: string, sessionId: string, } | { "type": "task_completed", taskId: number, status: string, sessionId: string, } | { "type": "subagent_start", task: string, sessionId: string, isSubAgent: boolean, } | { "type": "subagent_end", sessionId: string, isSubAgent: boolean, };
 
 export type PermissionRequestEvent = { id: string, message: string, sessionId: string, kind: string, allowSession: boolean, warning: string | null, };
 

@@ -521,6 +521,7 @@ pub(super) fn fix_broken_tool_call_pairs(messages: &mut Vec<Message>) {
                               已自动补齐消息序列以保证请求合法。如需确认实际效果请让用户复查，\
                               必要时可让用户回复「继续」重新推进。]"
                         .to_string(),
+                    ui_diffs: None,
                 })
                 .collect();
             messages.insert(

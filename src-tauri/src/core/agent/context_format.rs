@@ -101,6 +101,7 @@ fn render_block(out: &mut String, block: &ContentBlock) {
         ContentBlock::ToolResult {
             tool_use_id,
             content,
+            ..
         } => {
             // 只对 id 取尾部 12 位做短标识，正文全量输出
             let short_id = &tool_use_id[tool_use_id.len().saturating_sub(12)..];

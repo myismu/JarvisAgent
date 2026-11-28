@@ -82,7 +82,11 @@ function cloneThinkingBlock(block: AgentThinkingBlock): AgentThinkingBlock {
 }
 
 function cloneToolCall(tool: AgentToolCallView): AgentToolCallView {
-  return { ...tool, logs: [...tool.logs] };
+  return {
+    ...tool,
+    logs: [...tool.logs],
+    diffs: tool.diffs ? tool.diffs.map((d) => ({ ...d })) : undefined,
+  };
 }
 
 function cloneLog(log: AgentExecutionLog): AgentExecutionLog {
@@ -296,6 +300,7 @@ export function applyAgentStepToCurrentTurn(
   } else if (step.type === "tool_result") {
     updateTool(turn, step.toolCallId, step.tool, {
       output: step.content,
+      diffs: step.diffs && step.diffs.length > 0 ? step.diffs : undefined,
       status: "completed",
     });
   } else if (step.type === "tool_error") {

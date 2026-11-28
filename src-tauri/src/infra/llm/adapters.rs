@@ -398,10 +398,17 @@ pub fn materialize_context_blocks_for_wire(messages: &mut [Message]) {
             continue;
         };
         for block in blocks.iter_mut() {
-            if let ContentBlock::Context { text } = block {
-                *block = ContentBlock::Text {
-                    text: std::mem::take(text),
-                };
+            match block {
+                ContentBlock::Context { text } => {
+                    *block = ContentBlock::Text {
+                        text: std::mem::take(text),
+                    };
+                }
+                // `ui_diffs` 仅供本地持久化与前端渲染精确行号 Diff，出网前强制剥离，绝不发给上游模型
+                ContentBlock::ToolResult { ui_diffs, .. } => {
+                    *ui_diffs = None;
+                }
+                _ => {}
             }
         }
     }
@@ -418,6 +425,16 @@ pub fn materialize_context_blocks_for_wire(messages: &mut [Message]) {
                 .iter()
                 .any(|b| matches!(b, ContentBlock::Context { .. })),
             "Context 块未在出网前翻译成 Text，这会把非法协议字段发给模型服务商"
+        );
+        assert!(
+            !blocks.iter().any(|b| matches!(
+                b,
+                ContentBlock::ToolResult {
+                    ui_diffs: Some(_),
+                    ..
+                }
+            )),
+            "ToolResult.ui_diffs 未在出网前剥离，这会把仅供 UI 展示的字段发给模型服务商"
         );
     }
 }
@@ -483,6 +500,7 @@ pub fn translate_messages_to_openai_with_reasoning_backfill(
                             ContentBlock::ToolResult {
                                 tool_use_id,
                                 content,
+                                ..
                             } => {
                                 openai_msgs.push(OpenAIMessage::Tool {
                                     content: content.clone(),
@@ -764,6 +782,14 @@ mod tests {
                 ContentBlock::ToolResult {
                     tool_use_id: "call_00_test".to_string(),
                     content: "已从 plan 模式切换到 edit 模式。".to_string(),
+                    ui_diffs: Some(vec![crate::infra::types::events::FileDiffView {
+                        path: "src/demo.rs".to_string(),
+                        kind: "update".to_string(),
+                        additions: 1,
+                        deletions: 0,
+                        truncated: false,
+                        hunks: vec![],
+                    }]),
                 },
                 ContentBlock::Context {
                     text: "<context_snapshot seq=\"3\" mode=\"edit\" />".to_string(),

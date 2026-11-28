@@ -62,7 +62,7 @@ use crate::core::session::{
     SessionUsageView, UsageBreakdown, UsageSource, UsageSourceBreakdown, UsageSourceView,
 };
 use crate::infra::background::{BackgroundTask, Notification as BackgroundTaskNotification};
-use crate::infra::config::app_config::{CustomWindowState, UiPreferences};
+use crate::infra::config::app_config::{CustomWindowState, ThemeColorConfig, UiPreferences};
 use crate::infra::config::config::{AgentConfig, AppConfig, ModelProfile};
 use crate::infra::llm::registry::{ModelCapabilities, ModelRegistryEntry};
 use crate::infra::shell_dialect::{ShellMode, ShellResolution, ShellSettings};
@@ -71,7 +71,7 @@ use crate::infra::types::events::{
     AgentReadOnlyChangedEvent, AgentStepEvent, AgentWorkModeChangedEvent, ApprovalModeChangedEvent,
     BackgroundFailedEvent, BgCompactingChangedEvent, ChatContentEvent, ChatStreamEvent,
     ChatThinkingEvent, ChatToolDebugEvent, ChatToolStartEvent, ChatTurnEndEvent,
-    ChatTurnStartEvent, CheckpointCreatedEvent, McpServerStatusEvent, MemoryUpdatedEvent,
+    ChatTurnStartEvent, CheckpointCreatedEvent, FileDiffView, McpServerStatusEvent, MemoryUpdatedEvent,
     PermissionRequestEvent, PermissionResolvedEvent, PlanProposalEvent, PlanProposalStreamEvent,
     ResolveUserQuestionResult, SessionAllowancesChangedEvent, SessionMessagesChangedEvent,
     SessionThinkingModeChangedEvent, SnapshotCreatedEvent, SubagentTraceUpdatedEvent,
@@ -109,6 +109,7 @@ fn render_contracts_ts() -> String {
         AppConfig::decl(),
         ImageCompressConfig::decl(),
         CustomWindowState::decl(),
+        ThemeColorConfig::decl(),
         UiPreferences::decl(),
         // 提示词、工具、技能与模型能力注册表契约
         PromptMeta::decl(),
@@ -202,6 +203,7 @@ fn render_contracts_ts() -> String {
         ChatStreamEvent::decl(),
         ChatToolStartEvent::decl(),
         ChatToolDebugEvent::decl(),
+        FileDiffView::decl(),
         AgentStepEvent::decl(),
         PermissionRequestEvent::decl(),
         PermissionResolvedEvent::decl(),

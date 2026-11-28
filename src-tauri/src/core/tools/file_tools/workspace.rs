@@ -43,13 +43,14 @@ pub(super) async fn get_workspace(
 // 可见性放宽到 pub(crate)：shell_tools 的 RunCommand 解析 dir 参数时要复用同一套基准，
 // 否则又会踩"校验按 ws join、执行按进程 CWD"的沙箱逃逸（本函数文档注释里那条）。
 pub(crate) fn resolve_exec_path(raw: &str, ws: Option<&std::path::Path>) -> String {
-    let path = std::path::Path::new(raw);
+    let normalized = crate::core::tools::framework::permission::normalize_tool_path(raw);
+    let path = std::path::Path::new(&normalized);
     if path.is_absolute() {
-        return raw.to_string();
+        return normalized;
     }
     match ws {
         Some(ws) => ws.join(path).to_string_lossy().into_owned(),
-        None => raw.to_string(),
+        None => normalized,
     }
 }
 

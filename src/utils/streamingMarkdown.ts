@@ -21,6 +21,9 @@
 import { marked } from "marked";
 // 确保全局 marked 实例已挂载自定义图片协议（attachment:// / asset://）渲染器
 import "./markdown";
+import { i18n } from "../i18n";
+import { isPreviewableCodeLang } from "./htmlPreview";
+import { highlightCodeToHtml } from "./codeHighlight";
 
 /** 已冻结的静态 Markdown 渲染块（一经生成即不可变） */
 export interface FrozenMarkdownBlock {
@@ -204,11 +207,21 @@ function renderTokenToHtml(token: MarkedTokenLike, allowRawFallback: boolean): s
     }
     case "code": {
       const lang = String(token.lang || "").trim();
+      const langLabel = lang || "code";
       const langClass = lang ? ` class="language-${escapeAttr(lang)}"` : "";
-      const header = lang
-        ? `<div class="md-code-header"><span class="md-code-lang">${escapeHtml(lang)}</span></div>`
+      const previewable = isPreviewableCodeLang(lang);
+      const t = i18n.global.t;
+      const copyLabel = String(t("common.copy"));
+      const copyTitle = String(t("execution.copyCode"));
+      const viewToggle = previewable
+        ? `<div class="md-code-view-toggle" role="tablist"><button type="button" class="md-code-view-btn active" data-md-action="view-code" role="tab" aria-selected="true">${escapeHtml(String(t("execution.viewCode")))}</button><button type="button" class="md-code-view-btn" data-md-action="view-preview" role="tab" aria-selected="false">${escapeHtml(String(t("execution.viewPreview")))}</button></div>`
         : "";
-      return `<div class="md-code-block">${header}<pre><code${langClass}>${escapeHtml(String(token.text ?? ""))}</code></pre></div>`;
+      const copyBtn = `<button type="button" class="md-code-copy-btn" data-md-action="copy" title="${escapeAttr(copyTitle)}" aria-label="${escapeAttr(copyTitle)}">${escapeHtml(copyLabel)}</button>`;
+      const header = `<div class="md-code-header"><span class="md-code-lang">${escapeHtml(langLabel)}</span><div class="md-code-actions">${viewToggle}${copyBtn}</div></div>`;
+      const previewHost = previewable ? '<div class="md-code-preview-host" hidden></div>' : "";
+      const previewAttr = previewable ? ` data-preview-lang="${escapeAttr(lang.toLowerCase())}"` : "";
+      const highlightedCode = highlightCodeToHtml(String(token.text ?? ""), lang);
+      return `<div class="md-code-block"${previewAttr}>${header}<pre><code${langClass}>${highlightedCode}</code></pre>${previewHost}</div>`;
     }
     case "list": {
       const itemsHtml = (token.items || [])

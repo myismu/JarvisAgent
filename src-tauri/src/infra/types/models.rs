@@ -290,6 +290,10 @@ pub enum ContentBlock {
     ToolResult {
         tool_use_id: String,
         content: String,
+        /// 仅用于持久化与前端 UI 展示的精确行号 Diff 视图。
+        /// 出网发给大模型前由 `materialize_context_blocks_for_wire` 统一置空剥离，不消耗任何 LLM Token。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ui_diffs: Option<Vec<crate::infra::types::events::FileDiffView>>,
     },
     #[serde(rename = "image")]
     Image { source: ImageSource },

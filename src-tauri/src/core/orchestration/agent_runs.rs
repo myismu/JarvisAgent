@@ -1156,6 +1156,7 @@ mod recovery_closure_tests {
                 content: Content::Multiple(vec![ContentBlock::ToolResult {
                     tool_use_id: "call_00_x".to_string(),
                     content: "ok".to_string(),
+                    ui_diffs: None,
                 }]),
             },
         ];
@@ -1278,6 +1279,7 @@ mod loop_rebuild_tests {
                 vec![ContentBlock::ToolResult {
                     tool_use_id: "t1".into(),
                     content: "结果1".into(),
+                    ui_diffs: None,
                 }],
             ),
             (
@@ -1483,6 +1485,7 @@ mod loop_rebuild_tests {
                 content: Content::Multiple(vec![ContentBlock::ToolResult {
                     tool_use_id: "t1".into(),
                     content: "工具结果".into(),
+                    ui_diffs: None,
                 }]),
             },
             Message::Assistant {

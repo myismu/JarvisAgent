@@ -1,0 +1,18 @@
+/* ============================
+   JarvisAgent 内置离线字体入口
+   ============================
+   采用全开源（SIL OFL 1.1）可变字体（Variable Font），由 Vite 直接打包为本地 .woff2 资源，
+   Tauri 桌面端离线加载，彻底消除 Windows 下 Segoe UI + 微软雅黑的跨平台与字重断层问题。
+   通过 global.css 统一导入，自动覆盖主窗口（index.html）与监控窗口（monitor.html）。
+
+   字体分工（拉丁在前、中文在后，系统字体兜底）：
+   1. Plus Jakarta Sans Variable（字重 200~800）：圆润现代几何无衬线体（默认拉丁主字体）
+   2. Inter Variable（字重 100~900）：极简科技风无衬线体（供设置页「极简科技」字体预设切换）
+   3. Noto Sans SC Variable（字重 100~900）：思源黑体可变版，按 unicode-range 切片按需加载，负责中文字符
+   4. JetBrains Mono Variable（字重 100~800）：现代高辨识度等宽字体，负责代码块、工具参数与 Diff 视图
+   ============================ */
+
+@import "@fontsource-variable/plus-jakarta-sans";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/noto-sans-sc";
+@import "@fontsource-variable/jetbrains-mono";

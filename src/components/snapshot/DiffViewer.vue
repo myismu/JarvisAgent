@@ -1,27 +1,39 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import type { Patch } from "../../types";
+import { highlightCodeToHtml } from "../../utils/codeHighlight";
+import { inferLangFromPath } from "../../utils/diffFallback";
 import { getFileOpPaths } from "../../utils/timeline";
 
 const props = defineProps<{
   patch: Patch;
 }>();
 
-interface DiffLine {
-  type: "context" | "added" | "removed" | "empty";
+interface DiffLineRow {
+  type: "context" | "added" | "removed" | "separator" | "empty";
   content: string;
+  html?: string;
   oldLineNum?: number;
   newLineNum?: number;
 }
 
-const diffLines = computed(() => {
+const patchLang = computed(() => {
+  if (props.patch.type === "rename_file") {
+    return inferLangFromPath(props.patch.new_path);
+  }
+  return inferLangFromPath(props.patch.path);
+});
+
+const diffLines = computed<DiffLineRow[]>(() => {
   const patch = props.patch;
+  const lang = patchLang.value;
 
   if (patch.type === "create_file") {
     const lines = (patch.content || "").split("\n");
     return lines.map((line, i) => ({
       type: "added" as const,
       content: line,
+      html: highlightCodeToHtml(line, lang),
       newLineNum: i + 1,
     }));
   }
@@ -33,9 +45,52 @@ const diffLines = computed(() => {
   }
 
   if (patch.type === "update_file") {
+    // 优先消费后端由 similar 算法计算出的真实 hunks（避免逐行下标比对导致顶部插入 1 行后整文件错位）
+    if (patch.diff && patch.diff.hunks && patch.diff.hunks.length > 0) {
+      const result: DiffLineRow[] = [];
+      patch.diff.hunks.forEach((hunk, hunkIdx) => {
+        if (hunkIdx > 0) {
+          result.push({
+            type: "separator",
+            content: `@@ -${hunk.old_start + 1},${hunk.old_lines} +${hunk.new_start + 1},${hunk.new_lines} @@`,
+          });
+        }
+        let oldNum = hunk.old_start + 1;
+        let newNum = hunk.new_start + 1;
+        for (const line of hunk.lines) {
+          const html = highlightCodeToHtml(line.content, lang);
+          if (line.type === "Context") {
+            result.push({
+              type: "context",
+              content: line.content,
+              html,
+              oldLineNum: oldNum++,
+              newLineNum: newNum++,
+            });
+          } else if (line.type === "Addition") {
+            result.push({
+              type: "added",
+              content: line.content,
+              html,
+              newLineNum: newNum++,
+            });
+          } else if (line.type === "Deletion") {
+            result.push({
+              type: "removed",
+              content: line.content,
+              html,
+              oldLineNum: oldNum++,
+            });
+          }
+        }
+      });
+      return result;
+    }
+
+    // 兜底：若极早期快照未落盘 diff.hunks，保留原逐行比对逻辑
     const oldLines = (patch.old_content || "").split("\n");
     const newLines = (patch.new_content || "").split("\n");
-    const result: DiffLine[] = [];
+    const result: DiffLineRow[] = [];
 
     const maxLen = Math.max(oldLines.length, newLines.length);
     let oldIdx = 0;
@@ -49,6 +104,7 @@ const diffLines = computed(() => {
         result.push({
           type: "context",
           content: oldLine,
+          html: highlightCodeToHtml(oldLine, lang),
           oldLineNum: oldIdx + 1,
           newLineNum: newIdx + 1,
         });
@@ -59,6 +115,7 @@ const diffLines = computed(() => {
           result.push({
             type: "removed",
             content: oldLine,
+            html: highlightCodeToHtml(oldLine, lang),
             oldLineNum: oldIdx + 1,
           });
           oldIdx++;
@@ -67,6 +124,7 @@ const diffLines = computed(() => {
           result.push({
             type: "added",
             content: newLine,
+            html: highlightCodeToHtml(newLine, lang),
             newLineNum: newIdx + 1,
           });
           newIdx++;
@@ -143,22 +201,26 @@ const patchIconPaths = computed(() => getFileOpPaths(props.patch.type));
     <div class="diff-body">
       <table class="diff-table">
         <tbody>
-          <tr
-            v-for="(line, idx) in diffLines"
-            :key="idx"
-            :class="['diff-line', line.type]"
-          >
-            <td class="line-num old-num">
-              {{ line.type !== "added" ? line.oldLineNum ?? "" : "" }}
-            </td>
-            <td class="line-num new-num">
-              {{ line.type !== "removed" ? line.newLineNum ?? "" : "" }}
-            </td>
-            <td class="line-prefix">
-              {{ line.type === "added" ? "+" : line.type === "removed" ? "-" : " " }}
-            </td>
-            <td class="line-content">{{ line.content }}</td>
-          </tr>
+          <template v-for="(line, idx) in diffLines" :key="idx">
+            <tr v-if="line.type === 'separator'" class="diff-line separator">
+              <td colspan="4" class="diff-separator-cell">{{ line.content }}</td>
+            </tr>
+            <tr v-else :class="['diff-line', line.type]">
+              <td class="line-num old-num">
+                {{ line.type !== "added" ? line.oldLineNum ?? "" : "" }}
+              </td>
+              <td class="line-num new-num">
+                {{ line.type !== "removed" ? line.newLineNum ?? "" : "" }}
+              </td>
+              <td class="line-prefix">
+                {{ line.type === "added" ? "+" : line.type === "removed" ? "-" : " " }}
+              </td>
+              <td class="line-content">
+                <code v-if="line.html !== undefined" class="hljs" v-html="line.html || ' '" />
+                <template v-else>{{ line.content }}</template>
+              </td>
+            </tr>
+          </template>
         </tbody>
       </table>
     </div>
@@ -261,6 +323,15 @@ const patchIconPaths = computed(() => getFileOpPaths(props.patch.type));
   color: var(--text-main);
 }
 
+.line-content code.hljs {
+  background: transparent;
+  padding: 0;
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+  white-space: pre;
+}
+
 .diff-line.context {
   background: transparent;
 }
@@ -271,27 +342,31 @@ const patchIconPaths = computed(() => getFileOpPaths(props.patch.type));
 }
 
 .diff-line.added {
-  background: color-mix(in srgb, var(--accent-green) 8%, transparent);
+  background: color-mix(in srgb, var(--accent-green) 10%, transparent);
 }
 
-.diff-line.added .line-prefix {
-  color: var(--accent-green);
-}
-
-.diff-line.added .line-content {
+.diff-line.added .line-prefix,
+.diff-line.added .line-num {
   color: var(--accent-green);
 }
 
 .diff-line.removed {
-  background: color-mix(in srgb, var(--accent-red) 8%, transparent);
+  background: color-mix(in srgb, var(--accent-red) 10%, transparent);
 }
 
-.diff-line.removed .line-prefix {
+.diff-line.removed .line-prefix,
+.diff-line.removed .line-num {
   color: var(--accent-red);
 }
 
-.diff-line.removed .line-content {
-  color: var(--accent-red);
+.diff-line.separator .diff-separator-cell {
+  padding: 2px 10px;
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  background: color-mix(in srgb, var(--text-muted) 8%, transparent);
+  border-top: 1px solid color-mix(in srgb, var(--text-muted) 12%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--text-muted) 12%, transparent);
+  user-select: none;
 }
 
 .diff-line.empty td {

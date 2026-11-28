@@ -9,6 +9,25 @@ import type {
 } from "../types";
 import { DEFAULT_LOCALE, normalizeLocale, type AppLocale } from "../i18n";
 import { parseThinkingDefault, type ThinkingDefault } from "../utils/thinking";
+import {
+  applyCodeThemeToDom,
+  applyFontFamilyToDom,
+  applyThemeAppearanceToDom,
+  DARK_THEME_PRESETS,
+  DEFAULT_DARK_THEME,
+  DEFAULT_LIGHT_THEME,
+  LIGHT_THEME_PRESETS,
+  normalizeCodeThemePreset,
+  normalizeFontFamilyPreset,
+  normalizeThemeColorConfig,
+  normalizeThemeMode,
+  normalizeUiContrast,
+  type CodeThemePreset,
+  type FontFamilyPreset,
+  type ThemeColorConfig,
+  type ThemeMode,
+  type UiContrast,
+} from "../utils/appearance";
 
 export type AgentPanelPosition = "left" | "right";
 
@@ -91,6 +110,20 @@ interface UiPreferences {
   locale: AppLocale;
   agentMessageOpacity: number;
   userMessageOpacity: number;
+  /** 主题模式：跟随系统 / 浅色 / 深色 */
+  themeMode: ThemeMode;
+  /** 界面对比度：默认 / 高对比 */
+  uiContrast: UiContrast;
+  /** 界面字体方案 */
+  fontFamily: FontFamilyPreset;
+  /** 自定义本机字体名（fontFamily === "custom" 时生效） */
+  customFontFamily: string;
+  /** 浅色模式自定义主题色 */
+  lightTheme: ThemeColorConfig;
+  /** 深色模式自定义主题色 */
+  darkTheme: ThemeColorConfig;
+  /** 代码块语法高亮风格 */
+  codeTheme: CodeThemePreset;
   reflectionMode: "always" | "smart" | "off";
   /**
    * 崩溃保护（实时保存）。
@@ -129,14 +162,10 @@ interface UiPreferences {
 }
 
 /**
- * 界面字号挡位（px）。**这里是唯一出处** —— 设置面板的按钮与 normalizePrefs 的吸附共用它。
- *
- * 基准 15 必须是「标准」档：`defaults.fontSize` 是 15，MessageRail 的缩放换算也写的是
- * `fontSize / 15`（注释原文：基准 15px）。此前挡位写成 12/14/16/18，把真正的基准挤到了
- * 缝里 —— 严格相等的高亮判定（`fontSize === p.value`）因此一个都不亮，而 setFontSize
- * 只有这四个按钮一个入口，用户点过一次就再也回不到默认值。
+ * 界面字号挡位（px，12~18 逐像素可选）。**这里是唯一出处** —— 设置面板下拉选项与 normalizePrefs 吸附共用它。
+ * 默认基准为 15px。
  */
-export const FONT_SIZE_PRESETS = [13, 15, 17, 19] as const;
+export const FONT_SIZE_PRESETS = [12, 13, 14, 15, 16, 17, 18] as const;
 
 // 曾经还有一档「代码字体大小」（CODE_FONT_SIZE_PRESETS = [11, 13, 15, 17]），已移除：
 // 它存绝对 px、与界面字号脱钩，而且只覆盖 9 条 CSS 规则 —— diff 视图、权限弹窗的命令
@@ -171,6 +200,13 @@ const defaults: UiPreferences = {
   agentMessageOpacity: 0,
   // 用户消息默认显示实心浅灰气泡（Codex 风格），与无底色的 Agent 回复形成主次
   userMessageOpacity: 100,
+  themeMode: "light",
+  uiContrast: "default",
+  fontFamily: "default",
+  customFontFamily: "",
+  lightTheme: { ...DEFAULT_LIGHT_THEME },
+  darkTheme: { ...DEFAULT_DARK_THEME },
+  codeTheme: "auto",
   reflectionMode: "smart",
   // 默认关：绝大多数场景下"进程崩溃"不是常态，没必要让每一轮都背上帧级写库的开销
   crashProtection: false,
@@ -234,6 +270,13 @@ function normalizePrefs(
   // —— 旧版默认 15 落在旧挡位 12/14/16/18 之外，正是这个状态。
   // 口径与 normalizeImageCompress 一致：以落库的数值为准，反推出最接近的挡位。
   result.fontSize = snapToNearestPreset(Number(result.fontSize) || defaults.fontSize, FONT_SIZE_PRESETS);
+  result.themeMode = normalizeThemeMode(result.themeMode);
+  result.uiContrast = normalizeUiContrast(result.uiContrast);
+  result.fontFamily = normalizeFontFamilyPreset(result.fontFamily);
+  result.customFontFamily = typeof result.customFontFamily === "string" ? result.customFontFamily.slice(0, 120) : "";
+  result.lightTheme = normalizeThemeColorConfig(result.lightTheme, DEFAULT_LIGHT_THEME, LIGHT_THEME_PRESETS);
+  result.darkTheme = normalizeThemeColorConfig(result.darkTheme, DEFAULT_DARK_THEME, DARK_THEME_PRESETS);
+  result.codeTheme = normalizeCodeThemePreset(result.codeTheme);
   normalizeInputDrafts(result);
   return result;
 }
@@ -311,6 +354,35 @@ let watchersInitialized = false;
 
 // ── DOM 应用 ──
 
+/** 跟踪操作系统当前的浅/深色偏好，供 themeMode === "system" 实时响应 */
+const systemPrefersDark = ref(
+  typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? window.matchMedia("(prefers-color-scheme: dark)").matches
+    : false,
+);
+
+let mediaQueryBound = false;
+function ensureSystemThemeListener() {
+  if (mediaQueryBound || typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+  mediaQueryBound = true;
+  const mq = window.matchMedia("(prefers-color-scheme: dark)");
+  const onChange = (e: MediaQueryListEvent) => {
+    systemPrefersDark.value = e.matches;
+    if (prefs.value.themeMode === "system") {
+      applyAppearance(prefs.value);
+    }
+  };
+  if (typeof mq.addEventListener === "function") {
+    mq.addEventListener("change", onChange);
+  }
+}
+
+export function isResolvedDarkMode(mode: ThemeMode): boolean {
+  if (mode === "dark") return true;
+  if (mode === "system") return systemPrefersDark.value;
+  return false;
+}
+
 function applyFontSize(size: number) {
   document.documentElement.style.fontSize = `${size}px`;
 }
@@ -320,9 +392,26 @@ function applyMessageOpacity() {
   document.documentElement.style.setProperty("--user-message-opacity", String(prefs.value.userMessageOpacity ?? 100));
 }
 
+function applyAppearance(p: UiPreferences) {
+  const dark = isResolvedDarkMode(p.themeMode);
+  if (document.body) {
+    document.body.classList.toggle("dark-mode", dark);
+  }
+  try {
+    localStorage.setItem("darkMode", String(dark));
+  } catch {
+    // ignore storage errors in restricted environments
+  }
+  applyFontFamilyToDom(p.fontFamily, p.customFontFamily);
+  const activeTheme = dark ? p.darkTheme : p.lightTheme;
+  applyThemeAppearanceToDom(dark, activeTheme, p.uiContrast);
+  applyCodeThemeToDom(p.codeTheme, activeTheme.preset);
+}
+
 function applyAll(p: UiPreferences) {
   applyFontSize(p.fontSize);
   applyMessageOpacity();
+  applyAppearance(p);
 }
 
 // ── 持久化（Rust 后端 → data/app-config.json） ──
@@ -449,6 +538,14 @@ function startWatchers() {
   watch(() => prefs.value.autoScroll, () => scheduleSave());
   watch(() => prefs.value.agentMessageOpacity, () => { applyMessageOpacity(); scheduleSave(); });
   watch(() => prefs.value.userMessageOpacity, () => { applyMessageOpacity(); scheduleSave(); });
+  watch(() => prefs.value.themeMode, () => { applyAppearance(prefs.value); scheduleSave(); });
+  watch(() => prefs.value.uiContrast, () => { applyAppearance(prefs.value); scheduleSave(); });
+  watch(() => prefs.value.fontFamily, () => { applyAppearance(prefs.value); scheduleSave(); });
+  watch(() => prefs.value.customFontFamily, () => { applyAppearance(prefs.value); scheduleSave(); });
+  // 浅/深色主题对象均通过整体替换写入，不开启 deep，避免跨窗口快照触发保存闭环
+  watch(() => prefs.value.lightTheme, () => { applyAppearance(prefs.value); scheduleSave(); });
+  watch(() => prefs.value.darkTheme, () => { applyAppearance(prefs.value); scheduleSave(); });
+  watch(() => prefs.value.codeTheme, () => { applyAppearance(prefs.value); scheduleSave(); });
   // 图片压缩档位是唯一"档位→数值"的写入点：改档位必须同时把三组数值写进去，
   // 否则后端拿到的是旧数值、界面显示的是新档位。
   // 档位与数值是两个独立字段，两者都会随 prefs 整体落库。
@@ -478,6 +575,7 @@ let initStarted = false;
 function ensureInit() {
   if (initStarted) return;
   initStarted = true;
+  ensureSystemThemeListener();
 
   // 先用默认值渲染，避免阻塞 UI
   applyAll(defaults);
@@ -591,6 +689,25 @@ export function usePreferences() {
     setAgentMessageOpacity: (val: number) => { prefs.value.agentMessageOpacity = Math.round(val); },
     get userMessageOpacity() { return prefs.value.userMessageOpacity; },
     setUserMessageOpacity: (val: number) => { prefs.value.userMessageOpacity = Math.round(val); },
+    get themeMode() { return prefs.value.themeMode; },
+    setThemeMode: (val: ThemeMode) => { prefs.value.themeMode = normalizeThemeMode(val); },
+    get resolvedDark() { return isResolvedDarkMode(prefs.value.themeMode); },
+    get uiContrast() { return prefs.value.uiContrast; },
+    setUiContrast: (val: UiContrast) => { prefs.value.uiContrast = normalizeUiContrast(val); },
+    get fontFamily() { return prefs.value.fontFamily; },
+    setFontFamily: (val: FontFamilyPreset) => { prefs.value.fontFamily = normalizeFontFamilyPreset(val); },
+    get customFontFamily() { return prefs.value.customFontFamily; },
+    setCustomFontFamily: (val: string) => { prefs.value.customFontFamily = val.slice(0, 120); },
+    get lightTheme() { return prefs.value.lightTheme; },
+    setLightTheme: (val: Partial<ThemeColorConfig>) => {
+      prefs.value.lightTheme = normalizeThemeColorConfig(val, DEFAULT_LIGHT_THEME, LIGHT_THEME_PRESETS);
+    },
+    get darkTheme() { return prefs.value.darkTheme; },
+    setDarkTheme: (val: Partial<ThemeColorConfig>) => {
+      prefs.value.darkTheme = normalizeThemeColorConfig(val, DEFAULT_DARK_THEME, DARK_THEME_PRESETS);
+    },
+    get codeTheme() { return prefs.value.codeTheme; },
+    setCodeTheme: (val: CodeThemePreset) => { prefs.value.codeTheme = normalizeCodeThemePreset(val); },
     get reflectionMode() { return prefs.value.reflectionMode; },
     setReflectionMode: (val: "always" | "smart" | "off") => { prefs.value.reflectionMode = val; },
     get crashProtection() { return prefs.value.crashProtection; },

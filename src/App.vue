@@ -7,8 +7,6 @@
 - `App`: 应用根界面与会话工作区
 
 ## Constraints
-- 状态灯四态：running=蓝（执行中）、waiting=琥珀（等待授权/方案审批）、finish=绿、error=红；
-  interrupted / cancelled / idle 保持中性灰（它们不是“结果”，不应用语义色）
 - 子 Agent 列表按当前会话的持久化轨迹索引恢复，详细事件按选中项懒加载
 -->
 <script setup lang="ts">
@@ -25,7 +23,6 @@ import { useSessionStore } from "./stores/session";
 import { useChatStore } from "./stores/chat";
 import { useAgentStore } from "./stores/agent";
 import { useAppViewStore } from "./stores/appView";
-import { usePermissionStore } from "./stores/permission";
 
 import TitleBar from "./components/layout/TitleBar.vue";
 import Sidebar from "./components/layout/Sidebar.vue";
@@ -66,7 +63,6 @@ const session = useSessionStore();
 const chat = useChatStore();
 const agent = useAgentStore();
 const appView = useAppViewStore();
-const permission = usePermissionStore();
 const { initListeners, loadSubAgentRunsFromBackend, loadSubAgentTraceFromBackend } = useAgentEvents();
 const {
   openMonitorWindow,
@@ -82,7 +78,6 @@ const projectName = computed(() => {
   return parts[parts.length - 1] || dir;
 });
 
-const hasUnseenFinish = ref(false);
 let unlistenMonitorWindowClosed: (() => void) | null = null;
 let unwatchWindowState: (() => void) | null = null;
 let unlistenSessionCompacted: UnlistenFn | null = null;
@@ -194,65 +189,6 @@ const toggleAgentMonitor = async () => {
   }
 };
 
-const rawStatus = computed(() => {
-  // 等待决策优先：权限请求与方案审批期间 status 仍是 RUNNING，
-  // 按「执行中」显示会让用户以为系统在转，实际卡住的是人。
-  if (permission.permissionRequest || permission.userQuestion || permission.planProposal) return 'waiting';
-  if (session.isCurrentSessionRunning) return 'running';
-  if (session.currentSessionStatus === 'INTERRUPTED') return 'interrupted';
-  if (session.currentSessionStatus === 'ERROR') return 'error';
-  if (session.currentSessionStatus === 'FINISH') return 'finish';
-  return 'idle';
-});
-
-const displayStatus = computed(() => {
-  if (rawStatus.value === 'finish' && !hasUnseenFinish.value) return 'idle';
-  return rawStatus.value;
-});
-
-const acknowledgeFinish = () => {
-  if (rawStatus.value === 'finish') {
-    hasUnseenFinish.value = false;
-  }
-};
-
-const acknowledgeFinishOnVisible = () => {
-  if (!document.hidden) {
-    acknowledgeFinish();
-  }
-};
-
-const addFinishAcknowledgementListeners = () => {
-  window.addEventListener('focus', acknowledgeFinish);
-  document.addEventListener('visibilitychange', acknowledgeFinishOnVisible);
-  document.addEventListener('pointerdown', acknowledgeFinish);
-  document.addEventListener('pointermove', acknowledgeFinish, { passive: true });
-  document.addEventListener('wheel', acknowledgeFinish, { passive: true });
-  document.addEventListener('keydown', acknowledgeFinish);
-  document.addEventListener('touchstart', acknowledgeFinish, { passive: true });
-};
-
-const removeFinishAcknowledgementListeners = () => {
-  window.removeEventListener('focus', acknowledgeFinish);
-  document.removeEventListener('visibilitychange', acknowledgeFinishOnVisible);
-  document.removeEventListener('pointerdown', acknowledgeFinish);
-  document.removeEventListener('pointermove', acknowledgeFinish);
-  document.removeEventListener('wheel', acknowledgeFinish);
-  document.removeEventListener('keydown', acknowledgeFinish);
-  document.removeEventListener('touchstart', acknowledgeFinish);
-};
-
-watch([rawStatus, () => session.activeSessionId], ([status, activeSessionId], [prevStatus, prevActiveSessionId]) => {
-  const sessionChanged = activeSessionId !== prevActiveSessionId;
-  if (status === 'finish' && prevStatus === 'running' && !sessionChanged) {
-    hasUnseenFinish.value = true;
-    return;
-  }
-  if (status !== 'finish' || sessionChanged) {
-    hasUnseenFinish.value = false;
-  }
-});
-
 // 侧栏折叠的持久化已由上面的 computed setter 负责，不再需要单独的 watch
 
 // 持久化 Agent 面板可见性
@@ -263,7 +199,6 @@ watch(() => agent.showAgentPanel, (val) => {
 onMounted(async () => {
   await restoreCurrentWindowState();
   unwatchWindowState = await watchCurrentWindowState();
-  addFinishAcknowledgementListeners();
   unlistenMonitorWindowClosed = await onMonitorWindowClosed(() => {
     agent.showAgentPanel = false;
   });
@@ -306,7 +241,6 @@ onBeforeUnmount(() => {
     clearTimeout(updateCheckTimer);
     updateCheckTimer = null;
   }
-  removeFinishAcknowledgementListeners();
   unlistenMonitorWindowClosed?.();
   unwatchWindowState?.();
   unlistenSessionCompacted?.();
@@ -339,14 +273,6 @@ onBeforeUnmount(() => {
                 <path d="M7 11V7a5 5 0 0 1 9.9-1" />
               </svg>
               <span>{{ t('app.noSandbox') }}</span>
-            </div>
-            <div class="tab-bar-center">
-              <div class="status-indicator" :class="displayStatus">
-                <svg class="status-light" viewBox="0 0 24 24" width="20" height="20">
-                  <circle class="status-glow" cx="12" cy="12" r="10" />
-                  <circle class="status-core" cx="12" cy="12" r="5" />
-                </svg>
-              </div>
             </div>
             <button
               class="agent-panel-toggle"
@@ -592,72 +518,6 @@ onBeforeUnmount(() => {
   border-color: color-mix(in srgb, var(--text-warning) 36%, transparent);
 }
 
-.status-indicator {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: all var(--transition-fast);
-}
-
-.tab-bar-center {
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
-  display: flex;
-  justify-content: center;
-  align-items: center;
-}
-
-.status-light {
-  flex-shrink: 0;
-  overflow: visible;
-}
-
-.status-glow {
-  display: none;
-}
-
-.status-core {
-  fill: currentColor;
-  opacity: 0.9;
-}
-
-.status-indicator.finish { color: var(--accent-green); }
-
-.status-indicator.error { color: var(--accent-red); }
-
-/* 等待决策：节奏压到 1.4s、幅度更大 —— 「它在等你」需要比「它在干活」更抓眼 */
-.status-indicator.waiting { color: var(--text-warning); }
-.status-indicator.waiting .status-glow {
-  display: block;
-  fill: currentColor;
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: statusGlowWide 1.4s ease-out infinite;
-}
-.status-indicator.waiting .status-core { animation: statusBreathe 1.4s ease-in-out infinite; }
-
-/* 执行中：蓝点 + 2s 呼吸外圈。用蓝不用绿 —— 绿色已被「完成」占用 */
-.status-indicator.running { color: var(--accent-blue); }
-.status-indicator.running .status-glow {
-  display: block;
-  fill: currentColor;
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: statusGlow 2s ease-out infinite;
-}
-.status-indicator.running .status-core { animation: statusBreathe 2s ease-in-out infinite; }
-
-/* 中断 / 取消 / 空闲：不是「结果」，保持中性灰，不抢语义色 */
-.status-indicator.interrupted { color: var(--text-muted); }
-.status-indicator.interrupted .status-core { opacity: 0.85; }
-
-.status-indicator.cancelled { color: var(--text-muted); }
-.status-indicator.cancelled .status-core { opacity: 0.85; }
-
-.status-indicator.idle { color: var(--text-muted); }
-.status-indicator.idle .status-core { opacity: 0.4; }
-
 .agent-panel-toggle {
   background: transparent;
   border: 1px solid transparent;
@@ -700,35 +560,5 @@ onBeforeUnmount(() => {
 .floating-terminal-container > * {
   pointer-events: auto;
   width: 100%;
-}
-
-/* 内核呼吸：只改透明度不改尺寸，避免 5px 的实心点边绿发虚 */
-@keyframes statusBreathe {
-  0%, 100% { opacity: 0.9; }
-  50% { opacity: 0.45; }
-}
-
-/* 外圈扩散：从紧贴内核（r=5）扩到整个 viewBox 直径（r=10）后淡出。
-   两态共用同一套动作，只是时长不同 —— 差异本身已经在传递语义，
-   不需要再为等待态写一个形状不同的动画。 */
-@keyframes statusGlow {
-  0% { transform: scale(0.55); opacity: 0.3; }
-  70%, 100% { transform: scale(1.05); opacity: 0; }
-}
-
-@keyframes statusGlowWide {
-  0% { transform: scale(0.5); opacity: 0.4; }
-  60%, 100% { transform: scale(1.12); opacity: 0; }
-}
-
-/* 系统开了「减少动态效果」：四态靠颜色区分已经足够，光晕直接收起 */
-@media (prefers-reduced-motion: reduce) {
-  .status-indicator .status-core,
-  .status-indicator .status-glow {
-    animation: none;
-  }
-  .status-indicator .status-glow {
-    display: none;
-  }
 }
 </style>

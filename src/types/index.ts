@@ -138,6 +138,7 @@ import type {
   ChatStreamEvent,
   ChatToolStartEvent,
   ChatToolDebugEvent,
+  FileDiffView,
   AgentStepEvent,
   PermissionRequestEvent,
   PermissionResolvedEvent,
@@ -269,6 +270,7 @@ export type {
   ChatStreamEvent,
   ChatToolStartEvent,
   ChatToolDebugEvent,
+  FileDiffView,
   AgentStepEvent,
   PermissionRequestEvent,
   PermissionResolvedEvent,
@@ -401,6 +403,8 @@ export interface AgentStep {
   toolCallId?: string;
   content?: string;
   error?: string;
+  /** 文件写入/编辑类工具由后端附带的精确行号 Diff 视图（仅 UI 展示） */
+  diffs?: FileDiffView[];
   task?: string;
   taskId?: number;
   subject?: string;
@@ -510,6 +514,8 @@ export interface AgentToolCallView {
   input?: string;
   output?: string;
   error?: string;
+  /** 文件写入/编辑类工具由后端附带的精确行号 Diff 视图（仅 UI 展示） */
+  diffs?: FileDiffView[];
   logs: string[];
   timestamp: number;
   updatedAt: number;

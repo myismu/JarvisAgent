@@ -67,6 +67,7 @@ describe("SettingsPanel.vue", () => {
         plugins,
         stubs: {
           GeneralTab: true,
+          AppearanceTab: true,
           PromptsTab: true,
           ToolsPanel: true,
           AboutTab: true,
@@ -86,8 +87,8 @@ describe("SettingsPanel.vue", () => {
 
     const wrapper = await mountSettings(true);
     expect(wrapper.find(".settings-overlay").exists()).toBe(true);
-    // 五页签：常规 / 预设 / 提示词 / 工具 / 关于
-    expect(wrapper.findAll(".sidebar-nav .nav-item")).toHaveLength(5);
+    // 六页签：常规 / 外观 / 预设 / 提示词 / 工具 / 关于
+    expect(wrapper.findAll(".sidebar-nav .nav-item")).toHaveLength(6);
 
     await wrapper.find(".close-btn").trigger("click");
     expect(wrapper.emitted("update:modelValue")).toEqual([[false]]);
@@ -100,9 +101,9 @@ describe("SettingsPanel.vue", () => {
     await flushPromises();
     await nextTick();
 
-    // 点击第二个导航项（预设）
+    // 点击第三个导航项（预设）
     const navItems = wrapper.findAll(".sidebar-nav .nav-item");
-    await navItems[1].trigger("click");
+    await navItems[2].trigger("click");
     await flushPromises();
     await nextTick();
 

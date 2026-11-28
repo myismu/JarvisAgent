@@ -1,6 +1,6 @@
 {
   "_comment": "模型能力注册表 - 使用 include_str!() 编译时内嵌，无需运行时文件。参数依据 doc/ai-models-guide.md 同步；maxTokens 表示最大输出，maxContextTokens 表示最大上下文窗口。",
-  "_lastUpdated": "2026-09-19",
+  "_lastUpdated": "2026-11-29",
   "models": [
     {
       "id": "deepseek-v4-pro",
@@ -65,7 +65,7 @@
         ],
         "temperature": false,
         "maxTokens": 384000,
-        "notes": "官方 2026-09-15 口径：官方推荐模型名（对应 DeepSeek-V4.1-Flash），1M 上下文 / 最大 384K 输出，原生多模态视觉理解，思考模式默认开启（官方默认 effort=high，档位 low/high/max），FIM 仅非思考模式；价格（元/百万 tokens）输入缓存命中 0.02（空闲）/0.04（高峰）、未命中 1/2、输出 4/8；并发 2500。maxTokens 现按官方同表的 384K 填写；此前取的是常量兜底值 8192，实测会让 ProposePlan 这类大参数工具调用被 max_tokens 截断（2026-09-21 会话 4dd11079：completion_tokens 正好打满 8192、finish_reason=length，方案参数写到一半），故改为官方值。思考链回传：Agent 场景始终带 tools，官方要求把之前所有轮次的思考完整回传（OpenAI 格式 reasoning_content；Anthropic 格式 thinking 块+签名），否则报 content[].thinking in the thinking mode must be passed back to the API，故标为 thinkingForced 由界面锁定为常开。Anthropic 端点 https://api.deepseek.com/anthropic 忽略 budget_tokens，思考强度用 output_config.effort；传入不支持的模型名会被后端映射到本模型。",
+        "notes": "官方 2026-11-29 复核口径：官方推荐模型名（底层版本已升级至 DeepSeek-V4.1-Flash-1017），1M 上下文 / 最大 384K 输出，原生多模态视觉理解，思考模式默认开启（官方默认 effort=high，档位 low/high/max），FIM 仅非思考模式；分时价格（USD/1M tokens，空闲/高峰）：缓存命中 $0.003/$0.006、未命中 $0.15/$0.30、输出 $0.60/$1.20（人民币口径：缓存命中 0.02/0.04、未命中 1/2、输出 4/8 元）；并发 2500。maxTokens 按官方同表填 384K，防止 ProposePlan 等大参数工具调用被截断。思考链回传：Agent 场景始终带 tools，官方要求完整回传历史轮次思考内容（OpenAI reasoning_content / Anthropic thinking+签名），故标为 thinkingForced 锁定常开。",
         "vision": true,
         "maxContextTokens": 1000000
       }
@@ -103,6 +103,99 @@
         "maxContextTokens": 128000,
         "status": "retired",
         "statusNote": "官方 updates：2026-04-24 公告、2026-07-24 停用"
+      }
+    },
+    {
+      "id": "claude-fable-5-2",
+      "provider": "Anthropic",
+      "displayName": "Claude Fable 5.2",
+      "apiFormat": "anthropic",
+      "capabilities": {
+        "streaming": true,
+        "thinking": true,
+        "thinkingParam": "thinking",
+        "thinkingMode": "adaptive_only",
+        "thinkingForced": true,
+        "thinkingEffortValues": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "temperature": false,
+        "maxTokens": 131072,
+        "vision": true,
+        "maxContextTokens": 1000000,
+        "notes": "2026-11-29 核对官方模型页：顶级推理、深度研究与长周期 Agent 旗舰；1M 上下文 / 128K 输出；Adaptive Thinking 恒开，深度用 output_config.effort 调节；输入 $8.00/1M，输出 $40.00/1M。"
+      }
+    },
+    {
+      "id": "claude-opus-5-5",
+      "provider": "Anthropic",
+      "displayName": "Claude Opus 5.5",
+      "apiFormat": "anthropic",
+      "capabilities": {
+        "streaming": true,
+        "thinking": true,
+        "thinkingParam": "thinking",
+        "thinkingMode": "adaptive_default",
+        "thinkingEffortValues": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "temperature": false,
+        "maxTokens": 131072,
+        "vision": true,
+        "maxContextTokens": 1000000,
+        "notes": "2026-11-29 核对官方模型页：长程 Agentic 编码与企业级主力旗舰；1M 上下文 / 128K 输出；Adaptive Thinking 默认开启；输入 $4.00/1M，输出 $20.00/1M。"
+      }
+    },
+    {
+      "id": "claude-sonnet-5-5",
+      "provider": "Anthropic",
+      "displayName": "Claude Sonnet 5.5",
+      "apiFormat": "anthropic",
+      "capabilities": {
+        "streaming": true,
+        "thinking": true,
+        "thinkingParam": "thinking",
+        "thinkingMode": "adaptive_default",
+        "thinkingEffortValues": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "temperature": false,
+        "maxTokens": 131072,
+        "vision": true,
+        "maxContextTokens": 1000000,
+        "notes": "2026-11-29 核对官方模型页：智能与速度最佳平衡主力；1M 上下文 / 128K 输出；Adaptive Thinking 默认开启；输入 $2.00/1M，输出 $10.00/1M。"
+      }
+    },
+    {
+      "id": "claude-haiku-5-5",
+      "provider": "Anthropic",
+      "displayName": "Claude Haiku 5.5",
+      "apiFormat": "anthropic",
+      "capabilities": {
+        "streaming": true,
+        "thinking": true,
+        "thinkingParam": "thinking",
+        "thinkingMode": "adaptive_default",
+        "thinkingEffortValues": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "temperature": false,
+        "maxTokens": 131072,
+        "vision": true,
+        "maxContextTokens": 1000000,
+        "notes": "2026-11-29 核对官方模型页：超低延迟与高并发子代理/分类/路由模型；1M 上下文 / 128K 输出；Adaptive Thinking 支持；输入 $0.10/1M 起（≤100K），输出 $0.50/1M 起。"
       }
     },
     {
@@ -351,6 +444,101 @@
         "maxContextTokens": 200000,
         "status": "retired",
         "statusNote": "Anthropic model-deprecations 页：2026-02-19 退役，请求会失败"
+      }
+    },
+    {
+      "id": "gpt-6.2-astra",
+      "provider": "OpenAI",
+      "displayName": "GPT-6.2 Astra",
+      "apiFormat": "openai",
+      "capabilities": {
+        "streaming": true,
+        "thinking": true,
+        "thinkingParam": "reasoning_effort",
+        "thinkingEffortValues": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "temperature": false,
+        "maxTokens": 131072,
+        "vision": true,
+        "maxContextTokens": 1050000,
+        "notes": "2026-11-29 核对 OpenAI 官方模型页：GPT-6.2 旗舰模型，面向复杂推理、编码与重型 Agent 工作流；1.05M 上下文 / 128K 输出；通过 reasoning_effort 调节推理强度，温度不可调。"
+      }
+    },
+    {
+      "id": "gpt-6.2-sol",
+      "provider": "OpenAI",
+      "displayName": "GPT-6.2 Sol",
+      "apiFormat": "openai",
+      "capabilities": {
+        "streaming": true,
+        "thinking": true,
+        "thinkingParam": "reasoning_effort",
+        "thinkingEffortValues": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "temperature": false,
+        "maxTokens": 131072,
+        "vision": true,
+        "maxContextTokens": 1050000,
+        "notes": "2026-11-29 核对 OpenAI 官方模型页：GPT-6.2 通用平衡主力，适合日常开发与规模化 Agent 部署；1.05M 上下文 / 128K 输出；reasoning_effort 支持多档位。"
+      }
+    },
+    {
+      "id": "gpt-6.1-terra",
+      "provider": "OpenAI",
+      "displayName": "GPT-6.1 Terra",
+      "apiFormat": "openai",
+      "capabilities": {
+        "streaming": true,
+        "thinking": true,
+        "thinkingParam": "reasoning_effort",
+        "thinkingEffortValues": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "temperature": false,
+        "maxTokens": 131072,
+        "vision": true,
+        "maxContextTokens": 1050000,
+        "notes": "2026-11-29 核对 OpenAI 官方模型页：面向高速视觉推理与精准 Computer Use 优化；1.05M 上下文 / 128K 输出。"
+      }
+    },
+    {
+      "id": "gpt-6-luna",
+      "provider": "OpenAI",
+      "displayName": "GPT-6 Luna",
+      "apiFormat": "openai",
+      "capabilities": {
+        "streaming": true,
+        "thinking": true,
+        "thinkingParam": "reasoning_effort",
+        "thinkingEffortValues": [
+          "none",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "temperature": false,
+        "maxTokens": 131072,
+        "vision": true,
+        "maxContextTokens": 1050000,
+        "notes": "2026-11-29 核对 OpenAI 官方模型页：GPT-6 系列低成本高吞吐档位，适合分类、提取与轻量 Agent 任务；1.05M 上下文 / 128K 输出。"
       }
     },
     {
@@ -766,6 +954,81 @@
       }
     },
     {
+      "id": "gemini-4-argon",
+      "provider": "Google",
+      "displayName": "Gemini 4 Argon",
+      "apiFormat": "openai",
+      "capabilities": {
+        "streaming": true,
+        "thinking": false,
+        "temperature": true,
+        "maxTokens": 65536,
+        "vision": true,
+        "maxContextTokens": 1048576,
+        "notes": "2026-11-29 核对 Gemini API 官方文档：Gemini 4 系列主力型号，1,048,576 共享上下文窗口（输入+思考+输出共享，长解码最高可扩展至 1M 窗口余量，常规默认按 64K 注册）；原生多模态。官方使用 thinkingLevel 参数，OpenAI 兼容端点透传字段未实测前保持 thinking=false 以防 400。"
+      }
+    },
+    {
+      "id": "gemini-4-carbon",
+      "provider": "Google",
+      "displayName": "Gemini 4 Carbon",
+      "apiFormat": "openai",
+      "capabilities": {
+        "streaming": true,
+        "thinking": false,
+        "temperature": true,
+        "maxTokens": 65536,
+        "vision": true,
+        "maxContextTokens": 1048576,
+        "notes": "2026-11-29 核对 Gemini API 官方文档：Gemini 4 系列型号，1,048,576 共享上下文窗口，原生多模态；OpenAI 兼容端点思考参数透传未实测前保持 thinking=false。"
+      }
+    },
+    {
+      "id": "gemini-4-neon",
+      "provider": "Google",
+      "displayName": "Gemini 4 Neon",
+      "apiFormat": "openai",
+      "capabilities": {
+        "streaming": true,
+        "thinking": false,
+        "temperature": true,
+        "maxTokens": 65536,
+        "vision": true,
+        "maxContextTokens": 1048576,
+        "notes": "2026-11-29 核对 Gemini API 官方文档：Gemini 4 系列型号，1,048,576 共享上下文窗口，原生多模态；OpenAI 兼容端点思考参数透传未实测前保持 thinking=false。"
+      }
+    },
+    {
+      "id": "gemini-4-hydrogen",
+      "provider": "Google",
+      "displayName": "Gemini 4 Hydrogen",
+      "apiFormat": "openai",
+      "capabilities": {
+        "streaming": true,
+        "thinking": false,
+        "temperature": true,
+        "maxTokens": 65536,
+        "vision": true,
+        "maxContextTokens": 1048576,
+        "notes": "2026-11-29 核对 Gemini API 官方文档：Gemini 4 系列轻量/高速型号，1,048,576 共享上下文窗口，原生多模态；OpenAI 兼容端点思考参数透传未实测前保持 thinking=false。"
+      }
+    },
+    {
+      "id": "gemini-3.5-flash-lite",
+      "provider": "Google",
+      "displayName": "Gemini 3.5 Flash-Lite",
+      "apiFormat": "openai",
+      "capabilities": {
+        "streaming": true,
+        "thinking": false,
+        "temperature": true,
+        "maxTokens": 65536,
+        "vision": true,
+        "maxContextTokens": 1048576,
+        "notes": "2026-11-29 核对 Gemini API 官方文档：轻量高速模型，1,048,576 上下文 / 65,536 最大输出，原生多模态；同时作为 gemini-2.5-flash 自动路由承接目标。"
+      }
+    },
+    {
       "id": "gemini-2.5-pro",
       "provider": "Google",
       "displayName": "Gemini 2.5 Pro",
@@ -776,9 +1039,11 @@
         "thinkingParam": "thinkingBudget",
         "temperature": true,
         "maxTokens": 65536,
-        "notes": "谷歌旗舰推理模型，原生多模态；1M+ 上下文；使用 thinkingBudget 参数（128-32768），思考模式无法关闭；参数表未给出最大输出",
+        "notes": "谷歌前代旗舰推理模型，原生多模态；1M+ 上下文；使用 thinkingBudget 参数（128-32768），思考模式无法关闭",
         "vision": true,
-        "maxContextTokens": 1048576
+        "maxContextTokens": 1048576,
+        "status": "deprecated",
+        "statusNote": "Gemini API 官方公告：2026-12-01 起退役并自动路由至新代模型"
       }
     },
     {
@@ -792,9 +1057,11 @@
         "thinkingParam": "thinkingBudget",
         "temperature": true,
         "maxTokens": 65536,
-        "notes": "高速推理模型，原生多模态；1M+ 上下文；使用 thinkingBudget 参数（0-24576），0 表示关闭思考；参数表未给出最大输出",
+        "notes": "谷歌前代高速推理模型，原生多模态；1M+ 上下文；使用 thinkingBudget 参数（0-24576），0 表示关闭思考",
         "vision": true,
-        "maxContextTokens": 1048576
+        "maxContextTokens": 1048576,
+        "status": "deprecated",
+        "statusNote": "Gemini API 官方公告：2026-12-01 起退役并自动路由至新代模型"
       }
     },
     {
@@ -896,6 +1163,22 @@
       }
     },
     {
+      "id": "qwen4-max",
+      "provider": "Alibaba",
+      "displayName": "Qwen4 Max",
+      "apiFormat": "openai",
+      "capabilities": {
+        "streaming": true,
+        "thinking": true,
+        "thinkingParam": "extra_enable_thinking",
+        "temperature": true,
+        "maxTokens": 393216,
+        "vision": true,
+        "maxContextTokens": 1000000,
+        "notes": "2026-11-29 核对阿里云百炼官方文档：新一代旗舰多模态大模型，1M 上下文 / 最大输出 393,216（思考与最终回答共享输出预算），原生支持文本/图片/视频输入，默认开启深度思考；qwen4-max-preview 已于 2026-11-25 平滑升级至本正式版。"
+      }
+    },
+    {
       "id": "qwen-max",
       "provider": "Alibaba",
       "displayName": "Qwen Max",
@@ -923,8 +1206,8 @@
         "notes": "通义千问视觉专用模型，128K 上下文；参数表未给出最大输出，沿用 32K 注册上限",
         "vision": true,
         "maxContextTokens": 128000,
-        "status": "deprecated",
-        "statusNote": "阿里云下线公告（2026-07-06）：2026-10-10 下线"
+        "status": "retired",
+        "statusNote": "阿里云下线公告（2026-07-06）：2026-10-10 已下线"
       }
     },
     {
@@ -959,8 +1242,8 @@
         "notes": "阿里旗舰 MoE 推理模型，使用 extra_body:{enable_thinking:bool} 控制深度思考；参数表未单列 Qwen3，保留现有 32K 输出注册上限",
         "vision": false,
         "maxContextTokens": 128000,
-        "status": "deprecated",
-        "statusNote": "阿里云下线公告（2026-07-06）：2026-10-10 下线"
+        "status": "retired",
+        "statusNote": "阿里云下线公告（2026-07-06）：2026-10-10 已下线"
       }
     },
     {
@@ -977,8 +1260,8 @@
         "notes": "通义千问 3 稠密旗舰，支持思考模式；参数表未单列 Qwen3，保留现有 32K 输出注册上限",
         "vision": false,
         "maxContextTokens": 128000,
-        "status": "deprecated",
-        "statusNote": "阿里云下线公告（2026-07-06）：2026-10-10 下线"
+        "status": "retired",
+        "statusNote": "阿里云下线公告（2026-07-06）：2026-10-10 已下线"
       }
     },
     {
@@ -995,8 +1278,8 @@
         "notes": "中量级推理模型；参数表未单列 Qwen3，保留现有 32K 输出注册上限",
         "vision": false,
         "maxContextTokens": 128000,
-        "status": "deprecated",
-        "statusNote": "阿里云下线公告（2026-07-06）：2026-10-10 下线"
+        "status": "retired",
+        "statusNote": "阿里云下线公告（2026-07-06）：2026-10-10 已下线"
       }
     },
     {
@@ -1028,8 +1311,8 @@
         "notes": "通义千问快速模型，128K 上下文；支持视觉；参数表未给出最大输出，沿用 16K 注册上限；无思考参数",
         "vision": false,
         "maxContextTokens": 128000,
-        "status": "deprecated",
-        "statusNote": "阿里云下线公告（2026-07-06）：2026-10-10 下线",
+        "status": "retired",
+        "statusNote": "阿里云下线公告（2026-07-06）：2026-10-10 已下线",
         "thinkingParam": "extra_enable_thinking"
       }
     },
@@ -1044,9 +1327,9 @@
         "thinkingParam": "extra_enable_thinking",
         "temperature": true,
         "maxTokens": 32768,
-        "vision": false,
+        "vision": true,
         "maxContextTokens": 1000000,
-        "notes": "2026-09-19 核对阿里云百炼「文本生成」模型总表（help.aliyun.com/zh/model-studio/text-generation-model，2026-09-11 更新）：上下文 1M、思考模式支持。**最大输出与输入模态未在该表列出**，按文本模型保守填 32768 / 无视觉，待逐模型核实。思考参数 enable_thinking 非 OpenAI 标准字段，Python SDK 需走 extra_body。"
+        "notes": "2026-11-29 核对阿里云百炼官方文档：前代旗舰 MoE 模型，1M 上下文、原生支持图文视频多模态输入与深度思考；思考参数 enable_thinking 需经 extra_body 传递。"
       }
     },
     {
@@ -1060,9 +1343,9 @@
         "thinkingParam": "extra_enable_thinking",
         "temperature": true,
         "maxTokens": 32768,
-        "vision": false,
+        "vision": true,
         "maxContextTokens": 1000000,
-        "notes": "2026-09-19 核对阿里云百炼「文本生成」模型总表（help.aliyun.com/zh/model-studio/text-generation-model，2026-09-11 更新）：上下文 1M、思考模式支持。**最大输出与输入模态未在该表列出**，按文本模型保守填 32768 / 无视觉，待逐模型核实。思考参数 enable_thinking 非 OpenAI 标准字段，Python SDK 需走 extra_body。"
+        "notes": "2026-11-29 核对阿里云百炼官方文档：面向高并发低成本场景的高速多模态模型，1M 上下文、原生支持图文视频输入与深度思考；思考参数 enable_thinking 需经 extra_body 传递。"
       }
     },
     {
@@ -1161,6 +1444,54 @@
       }
     },
     {
+      "id": "doubao-seed-2-1-pro-260915",
+      "provider": "ByteDance",
+      "displayName": "豆包 Seed 2.1 Pro",
+      "apiFormat": "openai",
+      "capabilities": {
+        "streaming": true,
+        "thinking": true,
+        "thinkingParam": "thinking",
+        "temperature": true,
+        "maxTokens": 262144,
+        "vision": true,
+        "maxContextTokens": 256000,
+        "notes": "2026-11-29 核对火山方舟官方文档：字节跳动旗舰深度思考与全能模型，面向高复杂度推理、长链路 Agent 与高级编程；256K 上下文 / 256K 输出，支持原生多模态与 thinking:{type:enabled}。"
+      }
+    },
+    {
+      "id": "doubao-seed-2-1-turbo",
+      "provider": "ByteDance",
+      "displayName": "豆包 Seed 2.1 Turbo",
+      "apiFormat": "openai",
+      "capabilities": {
+        "streaming": true,
+        "thinking": true,
+        "thinkingParam": "thinking",
+        "temperature": true,
+        "maxTokens": 262144,
+        "vision": true,
+        "maxContextTokens": 256000,
+        "notes": "2026-11-29 核对火山方舟官方文档：高性价比平衡推理模型，256K 上下文 / 256K 输出，支持多模态与深度思考。"
+      }
+    },
+    {
+      "id": "doubao-seed-evolving",
+      "provider": "ByteDance",
+      "displayName": "豆包 Seed Evolving",
+      "apiFormat": "openai",
+      "capabilities": {
+        "streaming": true,
+        "thinking": true,
+        "thinkingParam": "thinking",
+        "temperature": true,
+        "maxTokens": 262144,
+        "vision": true,
+        "maxContextTokens": 1024000,
+        "notes": "2026-11-29 核对火山方舟官方文档：Agent 与 Coding 持续演进模型，1024K (1M) 上下文 / 256K 输出，原生支持深度思考与复杂工具编排。"
+      }
+    },
+    {
       "id": "doubao-seed-2-0",
       "provider": "ByteDance",
       "displayName": "豆包 Seed 2.0 Pro",
@@ -1190,6 +1521,54 @@
         "notes": "轻量版豆包，支持深度思考、多模态理解、结构化输出；参数表记录豆包通用/深度思考均支持视觉，本注册项保留当前 Seed 2.0 Lite ID；256K 上下文，128K 输出注册上限",
         "vision": true,
         "maxContextTokens": 256000
+      }
+    },
+    {
+      "id": "mimo-v2.6-pro",
+      "provider": "XiaoMi",
+      "displayName": "MiMo V2.6 Pro",
+      "apiFormat": "openai",
+      "capabilities": {
+        "streaming": true,
+        "thinking": true,
+        "thinkingParam": "thinking_type",
+        "temperature": false,
+        "maxTokens": 131072,
+        "vision": true,
+        "maxContextTokens": 1000000,
+        "notes": "2026-11-29 核对小米 MiMo 官方文档：V2.6 旗舰模型，1M 上下文 / 128K 输出，全模态理解（文本/图像/音频/视频）+ 深度思考 + 工具调用；替代已于 2026-10-21 下线的 V2.5 Pro。"
+      }
+    },
+    {
+      "id": "mimo-v2.6-flash",
+      "provider": "XiaoMi",
+      "displayName": "MiMo V2.6 Flash",
+      "apiFormat": "openai",
+      "capabilities": {
+        "streaming": true,
+        "thinking": true,
+        "thinkingParam": "thinking_type",
+        "temperature": false,
+        "maxTokens": 131072,
+        "vision": true,
+        "maxContextTokens": 1000000,
+        "notes": "2026-11-29 核对小米 MiMo 官方文档：V2.6 高性价比主力模型，1M 上下文 / 128K 输出，全模态理解 + 深度思考；替代已于 2026-10-21 下线的 V2.5。"
+      }
+    },
+    {
+      "id": "mimo-v2.6-pro-ultraspeed",
+      "provider": "XiaoMi",
+      "displayName": "MiMo V2.6 Pro UltraSpeed",
+      "apiFormat": "openai",
+      "capabilities": {
+        "streaming": true,
+        "thinking": true,
+        "thinkingParam": "thinking_type",
+        "temperature": false,
+        "maxTokens": 131072,
+        "vision": true,
+        "maxContextTokens": 1000000,
+        "notes": "2026-11-29 核对小米 MiMo 官方文档：V2.6 Pro 超高速定制版，1M 上下文 / 128K 输出，面向强实时低延迟交互场景。"
       }
     },
     {
@@ -1231,7 +1610,7 @@
     {
       "id": "mimo-v2.5-pro",
       "provider": "XiaoMi",
-      "displayName": "MIMO V2.5 Pro",
+      "displayName": "MIMO V2.5 Pro（已下线）",
       "apiFormat": "openai",
       "capabilities": {
         "streaming": true,
@@ -1239,9 +1618,11 @@
         "thinkingParam": "thinking_type",
         "temperature": false,
         "maxTokens": 131072,
-        "notes": "小米 MiMo 最新旗舰，兼容 OpenAI 格式 reasoning_effort 控制深度思考；默认关闭，需手动开启",
+        "notes": "【已下线】2026-10-21 小米官方下线 MiMo-V2.5 系列（mimo-v2.5 / mimo-v2.5-pro）。",
         "vision": false,
-        "maxContextTokens": 1000000
+        "maxContextTokens": 1000000,
+        "status": "retired",
+        "statusNote": "小米 MiMo 官方文档：2026-10-21 已下线"
       }
     },
     {
@@ -1265,7 +1646,7 @@
     {
       "id": "mimo-v2.5",
       "provider": "XiaoMi",
-      "displayName": "MIMO V2.5",
+      "displayName": "MIMO V2.5（已下线）",
       "apiFormat": "openai",
       "capabilities": {
         "streaming": true,
@@ -1275,7 +1656,47 @@
         "maxTokens": 131072,
         "vision": true,
         "maxContextTokens": 1000000,
-        "notes": "2026-09-19 核对小米官方模型列表（mimo.mi.com/docs/zh-CN/quick-start/model，2026-07-15 更新）：上下文窗口 1M / 最大输出 128K；能力列表含「**全模态理解**」（文本/图像/音频/视频），这是它区别于 mimo-v2.5-pro 的关键项（后者只有文本生成）。它是已下线的 mimo-v2-omni 与 mimo-v2-flash 的官方继任者。深度思考参数为顶层 thinking:{type:enabled|disabled}，**默认开启**；思考开启时 temperature/top_p 被强制 1.0/0.95，故 temperature=false。多轮工具调用时历史 assistant 消息必须带完整 reasoning_content，否则 400。"
+        "notes": "【已下线】2026-10-21 小米官方下线 MiMo-V2.5 系列。",
+        "status": "retired",
+        "statusNote": "小米 MiMo 官方文档：2026-10-21 已下线"
+      }
+    },
+    {
+      "id": "ernie-5.5-flash-preview",
+      "provider": "Baidu",
+      "displayName": "文心 ERNIE 5.5 Flash Preview",
+      "apiFormat": "openai",
+      "capabilities": {
+        "streaming": true,
+        "thinking": true,
+        "thinkingParam": "extra_enable_thinking",
+        "thinkingForced": true,
+        "temperature": true,
+        "maxTokens": 65536,
+        "vision": true,
+        "maxContextTokens": 1000000,
+        "notes": "2026-11-29 核对百度千帆官方文档：最新预览旗舰，1M 上下文 / 默认输出 64K（上限 1M），固定高强度深度思考与研究优化。"
+      }
+    },
+    {
+      "id": "ernie-light-dt-1.0",
+      "provider": "Baidu",
+      "displayName": "文心 ERNIE-Light-DT-1.0",
+      "apiFormat": "openai",
+      "capabilities": {
+        "streaming": true,
+        "thinking": true,
+        "thinkingParam": "extra_enable_thinking",
+        "thinkingEffortValues": [
+          "low",
+          "high",
+          "max"
+        ],
+        "temperature": true,
+        "maxTokens": 131072,
+        "vision": false,
+        "maxContextTokens": 1000000,
+        "notes": "2026-11-29 核对百度千帆官方文档：采用 BSA 稀疏注意力架构，1M 上下文 / 128K 最大输出，深度思考可开可关且支持档位调节。"
       }
     },
     {
@@ -1357,6 +1778,50 @@
       }
     },
     {
+      "id": "glm-5.4",
+      "provider": "ZhipuAI",
+      "displayName": "智谱 GLM-5.4",
+      "apiFormat": "openai",
+      "capabilities": {
+        "streaming": true,
+        "thinking": true,
+        "thinkingParam": "thinking_type",
+        "thinkingForced": true,
+        "thinkingEffortValues": [
+          "low",
+          "high",
+          "max"
+        ],
+        "temperature": true,
+        "maxTokens": 131072,
+        "vision": true,
+        "maxContextTokens": 1000000,
+        "notes": "2026-11-29 核对智谱 BigModel 官方文档：最新旗舰（Loop Transformer 架构），1M 上下文 / 128K 输出，原生支持视频/图像/文本/文件全模态；强制开启思考（传 thinking:{type:disabled} 会报错），支持 reasoning_effort: low/high/max 以及交错式/保留式思考。"
+      }
+    },
+    {
+      "id": "glm-5.3",
+      "provider": "ZhipuAI",
+      "displayName": "智谱 GLM-5.3",
+      "apiFormat": "openai",
+      "capabilities": {
+        "streaming": true,
+        "thinking": true,
+        "thinkingParam": "thinking_type",
+        "thinkingForced": true,
+        "thinkingEffortValues": [
+          "low",
+          "high",
+          "max"
+        ],
+        "temperature": true,
+        "maxTokens": 131072,
+        "vision": false,
+        "maxContextTokens": 1000000,
+        "notes": "2026-11-29 核对智谱 BigModel 官方文档：上下文 1M / 最大输出 128K，文本模态；官方明确 GLM-5.3 及以上默认且强制开启思考（传 thinking:{type:disabled} 报错），支持 reasoning_effort: low/high/max 及保留式思考。"
+      }
+    },
+    {
       "id": "glm-5.1",
       "provider": "ZhipuAI",
       "displayName": "智谱 GLM-5.1",
@@ -1370,22 +1835,6 @@
         "notes": "智谱AI最新旗舰，使用 extra_body:{thinking:bool} 控制深度思考；默认关闭；上下文窗口 200K（2026-09-17 核对，智谱官方文档；阿里云百炼页标注实测上限 202745）",
         "vision": false,
         "maxContextTokens": 200000
-      }
-    },
-    {
-      "id": "glm-5.3",
-      "provider": "ZhipuAI",
-      "displayName": "智谱 GLM-5.3",
-      "apiFormat": "openai",
-      "capabilities": {
-        "streaming": true,
-        "thinking": true,
-        "temperature": true,
-        "maxTokens": 131072,
-        "vision": false,
-        "maxContextTokens": 1000000,
-        "notes": "2026-09-19 核对智谱模型概览 + 定价页：上下文 1M / 最大输出 131072；输入模态 文本。深度思考为顶层 `thinking:{\"type\":\"enabled\"|\"disabled\"}`（见 glm-5.1 官方调用示例），走 thinking_type 通道只发 type、不带 budget_tokens。",
-        "thinkingParam": "thinking_type"
       }
     },
     {
@@ -1503,6 +1952,26 @@
       }
     },
     {
+      "id": "hy4",
+      "provider": "Tencent",
+      "displayName": "混元 Hy4",
+      "apiFormat": "openai",
+      "capabilities": {
+        "streaming": true,
+        "thinking": true,
+        "thinkingParam": "thinking_type",
+        "thinkingEffortValues": [
+          "low",
+          "high"
+        ],
+        "temperature": true,
+        "maxTokens": 65536,
+        "vision": true,
+        "maxContextTokens": 1000000,
+        "notes": "2026-11-29 核对腾讯云混元官方文档：新一代 770B MoE（激活 49B）旗舰生产力模型，1M 上下文 / 64K 最大输出，首次原生支持视觉理解；默认开启保留式深度思考，支持 thinking.type 开关与 reasoning_effort: low/high。"
+      }
+    },
+    {
       "id": "hy4-preview",
       "provider": "Tencent",
       "displayName": "混元 Hy4 Preview",
@@ -1581,6 +2050,21 @@
       }
     },
     {
+      "id": "MiniMax-M3.1-Flash",
+      "provider": "MiniMax",
+      "displayName": "MiniMax M3.1 Flash",
+      "apiFormat": "openai",
+      "capabilities": {
+        "streaming": true,
+        "thinking": false,
+        "temperature": true,
+        "maxTokens": 131072,
+        "vision": true,
+        "maxContextTokens": 1000000,
+        "notes": "2026-11-29 核对 MiniMax 开放平台官方文档：基于 MSA 稀疏注意力架构，1M 上下文（保障 512K 有效召回），原生支持文本/图像/视频多模态与可调思考深度（Tunable thinking depth）；接口思考参数字段待实测确认前暂不下发。"
+      }
+    },
+    {
       "id": "MiniMax-M3",
       "provider": "MiniMax",
       "displayName": "MiniMax M3",
@@ -1608,6 +2092,50 @@
         "vision": false,
         "maxContextTokens": 200000,
         "notes": "2026-09-19 核对 MiniMax 官方模型概览（platform.minimaxi.com/docs/guides/models-intro.md）与腾讯云 TokenHub 列表：上下文 200k、文本。**官方概览页未给出思考参数的接口写法**（其文档指向 Anthropic 兼容端点），未核实前不下发，故 thinking=false。"
+      }
+    },
+    {
+      "id": "kimi-k3.1-pro",
+      "provider": "Moonshot",
+      "displayName": "Kimi K3.1 Pro",
+      "apiFormat": "openai",
+      "capabilities": {
+        "streaming": true,
+        "thinking": true,
+        "thinkingParam": "reasoning_effort",
+        "thinkingForced": true,
+        "thinkingEffortValues": [
+          "low",
+          "high",
+          "max"
+        ],
+        "temperature": false,
+        "maxTokens": 131072,
+        "vision": true,
+        "maxContextTokens": 1048576,
+        "notes": "2026-11-29 核对 Moonshot 官方文档：最新 3T 级旗舰模型，面向长程编程、Agent 与复杂推理；1M (1,048,576) 上下文，原生支持文本/图片/视频；始终开启 Preserved Thinking，通过顶层 reasoning_effort: low/high/max 调节（默认 max），不使用旧版 thinking 字段。"
+      }
+    },
+    {
+      "id": "kimi-k3.1-pro-highspeed",
+      "provider": "Moonshot",
+      "displayName": "Kimi K3.1 Pro HighSpeed",
+      "apiFormat": "openai",
+      "capabilities": {
+        "streaming": true,
+        "thinking": true,
+        "thinkingParam": "reasoning_effort",
+        "thinkingForced": true,
+        "thinkingEffortValues": [
+          "low",
+          "high",
+          "max"
+        ],
+        "temperature": false,
+        "maxTokens": 131072,
+        "vision": true,
+        "maxContextTokens": 1048576,
+        "notes": "2026-11-29 核对 Moonshot 官方文档：Kimi K3.1 Pro 高速版，速度约 2~3 倍，1M 上下文，原生支持文本/图片/视频，参数约束与 kimi-k3.1-pro 一致。"
       }
     },
     {
@@ -1646,7 +2174,9 @@
         "maxTokens": 32768,
         "notes": "2026-09-17 核对（platform.moonshot.cn「Kimi K2.7 Code」「模型参数参考」）：Kimi 最强 Coding 模型，上下文 262144，输出默认 32768。思考与 Preserved Thinking 均强制开启且不可关闭（thinking.type 只接受 enabled，传 disabled 报 400），不支持 reasoning_effort；多轮与工具调用须原样回传含 reasoning_content 的完整 assistant 消息。temperature 固定 1.0、top_p 0.95，传入其他值报错；tool_choice 仅支持 auto/none，不支持 required。⚠️ 本条目走注册表 thinking 通道，该通道会额外附带 budget_tokens:1024，Moonshot 文档未定义此字段——接入前建议实测一次确认不被拒。价格（元/百万 tokens）缓存命中 1.30、未命中 6.50、输出 27.00；高速变体 kimi-k2.7-code-highspeed 参数约束完全一致、仅速度不同。",
         "vision": true,
-        "maxContextTokens": 262144
+        "maxContextTokens": 262144,
+        "status": "deprecated",
+        "statusNote": "Moonshot 官方公告：K2 系列于 2026 年底逐步停新并安排下线"
       }
     },
     {
@@ -1662,7 +2192,9 @@
         "maxTokens": 32768,
         "notes": "2026-09-17 核对（platform.moonshot.cn「模型参数参考」「思考模型」）：通用模型，支持视觉与文本输入，上下文 262144，输出默认 32768。思考默认开启、可关闭（thinking.type = enabled/disabled），并支持 thinking.keep:\"all\" 保留历史推理（本注册表未下发该字段）；不支持 reasoning_effort。temperature 固定（思考模式 1.0、非思考模式 0.6），传入其他值报错；tool_choice 不支持 required。⚠️ 同 kimi-k2.7-code：走注册表 thinking 通道会额外附带 budget_tokens:1024，Moonshot 未定义该字段，建议实测。价格（元/百万 tokens）缓存命中 1.10、未命中 6.50、输出 27.00。",
         "vision": true,
-        "maxContextTokens": 262144
+        "maxContextTokens": 262144,
+        "status": "deprecated",
+        "statusNote": "Moonshot 官方公告：K2 系列于 2026 年底逐步停新并安排下线"
       }
     },
     {
@@ -1678,7 +2210,9 @@
         "vision": true,
         "maxContextTokens": 262144,
         "notes": "2026-09-19 核对腾讯云 TokenHub 列表：该变体在售，上下文 256k，与 kimi-k2.7-code 参数约束一致、仅速度不同。最大输出沿用同族 kimi-k2.7-code 的注册值 32768（Moonshot 官方文档口径），TokenHub 侧标注上限 256k 属其平台封顶，非模型参数默认值。",
-        "thinkingParam": "thinking"
+        "thinkingParam": "thinking",
+        "status": "deprecated",
+        "statusNote": "Moonshot 官方公告：K2 系列于 2026 年底逐步停新并安排下线"
       }
     }
   ]

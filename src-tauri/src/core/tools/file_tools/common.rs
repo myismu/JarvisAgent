@@ -28,19 +28,14 @@ pub(super) const MAX_FILE_SIZE_BYTES: u64 = 256 * 1024;
 pub(super) const MAX_LINES_DEFAULT: usize = 2000;
 
 /// 从工具调用参数中提取 file path，兼容 path / file_path / filePath 三种命名
-/// 自动剥离 \\?\ 前缀（Windows 扩展长度路径前缀，文件系统不识别）
+/// 自动剥离 \\?\ 前缀，并在 Windows 下将 Git Bash `/c/...` 挂载路径归一化为 `C:\...`
 pub(super) fn resolve_path(input: &serde_json::Value) -> String {
     let raw = input["path"]
         .as_str()
         .or_else(|| input["file_path"].as_str())
         .or_else(|| input["filePath"].as_str())
         .unwrap_or("");
-    strip_extended_path_prefix(raw)
-}
-
-/// 剥离 Windows 扩展长度路径前缀 \\?\
-fn strip_extended_path_prefix(path: &str) -> String {
-    path.strip_prefix("\\\\?\\").unwrap_or(path).to_string()
+    crate::core::tools::framework::permission::normalize_tool_path(raw)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

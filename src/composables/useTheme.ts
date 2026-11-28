@@ -1,61 +1,33 @@
 // --- 主题切换 composable ---
-// 管理亮色/暗色模式切换，持久化到 localStorage
+// 基于 usePreferences 统一管理浅色 / 深色 / 跟随系统模式，并保持对历史 toggleTheme / isDark 接口的兼容
 
-import { ref, onMounted, onUnmounted } from "vue";
+import { computed } from "vue";
+import { usePreferences } from "./usePreferences";
 import { useWindow } from "./useWindow";
-
-// 全局单例状态
-const isDark = ref(false);
-
-// 确保监听器只绑定一次
-let isListening = false;
+import type { ThemeMode } from "../utils/appearance";
 
 export function useTheme() {
-  const { notifyMonitorThemeChanged, onMonitorThemeChanged } = useWindow();
+  const uiPrefs = usePreferences();
+  const { notifyMonitorThemeChanged } = useWindow();
 
-  // 初始化：从 localStorage 读取用户偏好
-  onMounted(async () => {
-    const saved = localStorage.getItem("darkMode");
-    if (saved === "true") {
-      isDark.value = true;
-      document.body.classList.add("dark-mode");
-    }
+  const isDark = computed(() => uiPrefs.resolvedDark);
+  const themeMode = computed<ThemeMode>(() => uiPrefs.themeMode);
 
-    if (!isListening) {
-      isListening = true;
-      const unlisten = await onMonitorThemeChanged((dark) => {
-        if (isDark.value !== dark) {
-          isDark.value = dark;
-          if (dark) {
-            document.body.classList.add("dark-mode");
-          } else {
-            document.body.classList.remove("dark-mode");
-          }
-          localStorage.setItem("darkMode", String(dark));
-        }
-      });
-      
-      onUnmounted(() => {
-        unlisten();
-        isListening = false;
-      });
-    }
-  });
+  const setThemeMode = async (mode: ThemeMode) => {
+    uiPrefs.setThemeMode(mode);
+    await notifyMonitorThemeChanged(uiPrefs.resolvedDark);
+  };
 
-  // 切换主题
+  // 快捷切换浅/深色（供侧边栏/快捷按钮等保留接口使用）
   const toggleTheme = async () => {
-    isDark.value = !isDark.value;
-    if (isDark.value) {
-      document.body.classList.add("dark-mode");
-    } else {
-      document.body.classList.remove("dark-mode");
-    }
-    localStorage.setItem("darkMode", String(isDark.value));
-    await notifyMonitorThemeChanged(isDark.value);
+    const next: ThemeMode = uiPrefs.resolvedDark ? "light" : "dark";
+    await setThemeMode(next);
   };
 
   return {
     isDark,
+    themeMode,
+    setThemeMode,
     toggleTheme,
   };
 }

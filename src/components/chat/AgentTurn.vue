@@ -26,6 +26,7 @@ import type {
 import { usePreferences } from "../../composables/usePreferences";
 import ExecutionPanel from "./ExecutionPanel.vue";
 import ExecutionTimeline from "./ExecutionTimeline.vue";
+import ChangedFilesSummary from "./ChangedFilesSummary.vue";
 import StreamingMarkdown from "../common/StreamingMarkdown.vue";
 
 const props = defineProps<{
@@ -246,6 +247,9 @@ const executionSummaryText = computed(() => {
       />
       <StreamingMarkdown v-if="hasAssistantText" class="agent-turn-answer" :content="assistantText" />
     </template>
+
+    <!-- 本轮文件改动汇总卡片：仅在本轮正文输出完成后（!isLive）且存在文件变更时渲染，默认收起 -->
+    <ChangedFilesSummary v-if="!isLive" :tool-calls="turn.toolCalls" />
   </div>
 </template>
 

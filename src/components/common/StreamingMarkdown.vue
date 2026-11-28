@@ -13,7 +13,8 @@
 - 冻结块与活跃块均通过 `v-html` 渲染，样式统一使用 `:deep(.md-*)` 保持与原有 `(0,2,0)` 特异性一致
 -->
 <script setup lang="ts">
-import { shallowRef, watch } from 'vue';
+import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
 import {
   advanceSafeBoundary,
   createIncrementalScanState,
@@ -21,10 +22,17 @@ import {
   renderMarkdownSliceToHtml,
   type FrozenMarkdownBlock,
 } from '../../utils/streamingMarkdown';
+import {
+  buildSandboxedPreviewSrcdoc,
+  parsePreviewHeightMessage,
+} from '../../utils/htmlPreview';
 
 const props = defineProps<{
   content: string;
 }>();
+
+const { t } = useI18n();
+const rootRef = ref<HTMLElement | null>(null);
 
 /** 已冻结的静态块列表（使用 shallowRef 避免 Vue 对只读 HTML 块做深层 Proxy 包装） */
 const frozenBlocks = shallowRef<FrozenMarkdownBlock[]>([]);
@@ -36,6 +44,8 @@ let scanState = createIncrementalScanState();
 let frozenBoundary = 0;
 let lastContent = '';
 let nextBlockId = 1;
+let previewSeq = 1;
+const copyTimers = new WeakMap<HTMLButtonElement, ReturnType<typeof setTimeout>>();
 
 function resetIncrementalState() {
   scanState = createIncrementalScanState();
@@ -44,6 +54,123 @@ function resetIncrementalState() {
   frozenBlocks.value = [];
   activeHtml.value = '';
 }
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // 降级到传统 execCommand 兜底
+    }
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+/** 统一事件委托：处理所有代码块的「复制」与 HTML/SVG 的「代码 / 预览」视图切换 */
+async function handleContainerClick(event: MouseEvent) {
+  const target = event.target as HTMLElement | null;
+  const actionBtn = target?.closest<HTMLButtonElement>('button[data-md-action]');
+  if (!actionBtn) return;
+
+  const codeBlock = actionBtn.closest<HTMLElement>('.md-code-block');
+  if (!codeBlock) return;
+  const action = actionBtn.dataset.mdAction;
+
+  if (action === 'copy') {
+    const codeEl = codeBlock.querySelector('pre > code');
+    const rawText = codeEl?.textContent ?? '';
+    const copied = await copyTextToClipboard(rawText);
+    if (!copied) return;
+    const prevTimer = copyTimers.get(actionBtn);
+    if (prevTimer) clearTimeout(prevTimer);
+    actionBtn.textContent = t('common.copied');
+    actionBtn.classList.add('copied');
+    const timer = setTimeout(() => {
+      actionBtn.textContent = t('common.copy');
+      actionBtn.classList.remove('copied');
+      copyTimers.delete(actionBtn);
+    }, 1500);
+    copyTimers.set(actionBtn, timer);
+    return;
+  }
+
+  if (action === 'view-code' || action === 'view-preview') {
+    const preEl = codeBlock.querySelector<HTMLElement>('pre');
+    const hostEl = codeBlock.querySelector<HTMLElement>('.md-code-preview-host');
+    if (!preEl || !hostEl) return;
+
+    const codeBtn = codeBlock.querySelector<HTMLButtonElement>('button[data-md-action="view-code"]');
+    const previewBtn = codeBlock.querySelector<HTMLButtonElement>('button[data-md-action="view-preview"]');
+
+    if (action === 'view-code') {
+      preEl.hidden = false;
+      hostEl.hidden = true;
+      codeBtn?.classList.add('active');
+      codeBtn?.setAttribute('aria-selected', 'true');
+      previewBtn?.classList.remove('active');
+      previewBtn?.setAttribute('aria-selected', 'false');
+      return;
+    }
+
+    // 切到预览：首次或源码有变化时惰性挂载严格沙箱 iframe（仅 allow-scripts，禁同源与外网）
+    const rawCode = codeBlock.querySelector('pre > code')?.textContent ?? '';
+    const lang = codeBlock.dataset.previewLang || 'html';
+    let iframe = hostEl.querySelector<HTMLIFrameElement>('iframe.md-code-preview-frame');
+    if (!iframe || hostEl.dataset.renderedSource !== rawCode) {
+      const previewId = `md-preview-${Date.now()}-${previewSeq++}`;
+      iframe = document.createElement('iframe');
+      iframe.className = 'md-code-preview-frame';
+      iframe.setAttribute('sandbox', 'allow-scripts');
+      iframe.setAttribute('referrerpolicy', 'no-referrer');
+      iframe.setAttribute('title', t('execution.viewPreview'));
+      iframe.dataset.previewId = previewId;
+      iframe.srcdoc = buildSandboxedPreviewSrcdoc(rawCode, lang, previewId);
+      hostEl.innerHTML = '';
+      hostEl.appendChild(iframe);
+      hostEl.dataset.renderedSource = rawCode;
+    }
+
+    preEl.hidden = true;
+    hostEl.hidden = false;
+    codeBtn?.classList.remove('active');
+    codeBtn?.setAttribute('aria-selected', 'false');
+    previewBtn?.classList.add('active');
+    previewBtn?.setAttribute('aria-selected', 'true');
+  }
+}
+
+/** 接收沙箱 iframe 上报的真实高度，动态撑开预览区域 */
+function handleWindowMessage(event: MessageEvent) {
+  const parsed = parsePreviewHeightMessage(event.data);
+  if (!parsed || !rootRef.value) return;
+  const frame = rootRef.value.querySelector<HTMLIFrameElement>(
+    `iframe.md-code-preview-frame[data-preview-id="${CSS.escape(parsed.previewId)}"]`,
+  );
+  if (!frame || frame.contentWindow !== event.source) return;
+  frame.style.height = `${parsed.height}px`;
+}
+
+onMounted(() => {
+  window.addEventListener('message', handleWindowMessage);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('message', handleWindowMessage);
+});
 
 watch(
   () => props.content,
@@ -82,7 +209,7 @@ watch(
 </script>
 
 <template>
-  <div class="streaming-markdown">
+  <div ref="rootRef" class="streaming-markdown" @click="handleContainerClick">
     <!-- 冻结区：已完成段落已固化为不可变 HTML 块，v-memo 锁定后流式期间零重绘 -->
     <div
       v-for="block in frozenBlocks"
@@ -112,6 +239,7 @@ watch(
   color: var(--text-main);
   font-size: 1.32rem;
   font-weight: var(--fw-bold);
+  letter-spacing: -0.015em;
   line-height: 1.32;
   border-bottom: 1px solid var(--glass-border-subtle);
 }
@@ -123,6 +251,7 @@ watch(
   color: var(--text-main);
   font-size: 1.06rem;
   font-weight: var(--fw-bold);
+  letter-spacing: -0.012em;
   line-height: 1.35;
 }
 
@@ -139,7 +268,7 @@ watch(
 :deep(.md-h6) {
   margin: 14px 0 6px;
   color: var(--text-main);
-  font-weight: 700;
+  font-weight: var(--fw-semibold);
   line-height: 1.4;
 }
 
@@ -225,6 +354,84 @@ watch(
   font-family: var(--font-mono);
 }
 
+:deep(.md-code-actions) {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+:deep(.md-code-view-toggle) {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--surface-1);
+  border: 1px solid var(--glass-border-subtle);
+}
+
+:deep(.md-code-view-btn) {
+  padding: 2px 9px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 0.76rem;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+:deep(.md-code-view-btn:hover) {
+  color: var(--text-main);
+}
+
+:deep(.md-code-view-btn.active) {
+  background: var(--bg-panel);
+  color: var(--text-main);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+:deep(.md-code-copy-btn) {
+  padding: 2px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--glass-border);
+  background: var(--bg-panel);
+  color: var(--text-soft);
+  font-family: var(--font-sans);
+  font-size: 0.76rem;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), color var(--transition-fast), background var(--transition-fast);
+}
+
+:deep(.md-code-copy-btn:hover) {
+  border-color: var(--border-strong);
+  color: var(--text-main);
+}
+
+:deep(.md-code-copy-btn.copied) {
+  border-color: var(--accent-blue);
+  color: var(--accent-blue);
+}
+
+:deep(.md-code-preview-host) {
+  background: #ffffff;
+  border-top: 1px solid var(--glass-border-subtle);
+}
+
+:deep(.md-code-preview-frame) {
+  display: block;
+  width: 100%;
+  height: 240px;
+  border: 0;
+  background: #ffffff;
+}
+
 :deep(.md-code-block pre) {
   margin: 0;
   padding: 14px 16px;
@@ -298,9 +505,10 @@ watch(
   text-decoration: underline;
 }
 
+/* 正文内加粗使用 600（SemiBold）而非 700，配合可变字体避免中文强调发闷成黑块 */
 .streaming-markdown :deep(strong) {
   color: var(--text-main);
-  font-weight: var(--fw-bold);
+  font-weight: var(--fw-semibold);
 }
 
 .streaming-markdown :deep(em) {

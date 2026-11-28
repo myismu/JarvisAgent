@@ -725,6 +725,7 @@ pub async fn apply_patch(
         }
     }
 
+    let mut ui_diffs = Vec::new();
     for plan in planned {
         let resolved = resolve_patch_path(&plan.loaded.path, ws.as_deref());
         // 写入成功 → 刷新认知为补丁后的新版本（新建文件同样记录），
@@ -736,6 +737,15 @@ pub async fn apply_patch(
             &plan.new_content,
         )
         .await;
+        ui_diffs.push(super::diff::build_file_diff_view(
+            &plan.loaded.path,
+            if plan.loaded.existed {
+                Some(plan.loaded.old_content.as_str())
+            } else {
+                None
+            },
+            &plan.new_content,
+        ));
         let patch = if plan.loaded.existed {
             Patch::update_file_patch(
                 session_id,
@@ -759,7 +769,7 @@ pub async fn apply_patch(
         .await;
     }
 
-    framework::ToolCallResult::ok(format_preview(&previews, false))
+    framework::ToolCallResult::ok(format_preview(&previews, false)).with_ui_diffs(ui_diffs)
 }
 
 #[cfg(test)]

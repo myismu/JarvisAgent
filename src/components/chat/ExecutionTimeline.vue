@@ -15,8 +15,10 @@
 import type { DevTimelineItem } from '../../utils/agentTurnRender';
 import { describeThinkingStatic, summarizeLogLine } from '../../utils/agentTurnRender';
 
-import type { AgentToolCallView } from '../../types';
+import type { AgentToolCallView, FileDiffView } from '../../types';
+import { buildFallbackDiffsFromTool } from '../../utils/diffFallback';
 import { toolActionLabel, unwrapDeferredTool, toolDisplayCategory } from '../../utils/toolDisplay';
+import InlineDiffView from '../common/InlineDiffView.vue';
 import StreamingMarkdown from '../common/StreamingMarkdown.vue';
 import ExecutionRowIcon from './ExecutionRowIcon.vue';
 import type { ExecutionRowIconKind } from './ExecutionRowIcon.vue';
@@ -47,7 +49,7 @@ const toolDisplayName = (tool: AgentToolCallView) => unwrapDeferredTool(tool).di
  * 都用这个判断，行首的类型图标则始终保留（图标表达的是「这一行是什么」，与能否展开无关）。
  */
 function hasToolBody(tool: AgentToolCallView): boolean {
-  return Boolean(tool.input || tool.output || tool.error);
+  return Boolean(tool.input || tool.output || tool.error || (tool.diffs && tool.diffs.length > 0));
 }
 
 /**
@@ -75,7 +77,50 @@ function toolStatusLabel(status: string): string {
  */
 
 /** 文件类工具里，写入/编辑用"笔"图标，其余（读取/列目录等）用"文档"。 */
-const FILE_EDIT_TOOLS = new Set(['writefile', 'editfile', 'editnotebook', 'applypatch']);
+const FILE_EDIT_TOOLS = new Set([
+  'writefile',
+  'editfile',
+  'editnotebook',
+  'notebook_edit',
+  'applypatch',
+]);
+
+interface ResolvedToolDiff {
+  diffs: FileDiffView[];
+  /** 是否具备真实文件行号（后端实时推送、ApplyPatch 与 WriteFile 为精确行号；历史 EditFile 降级无偏移量） */
+  isExact: boolean;
+  additions: number;
+  deletions: number;
+}
+
+/**
+ * 解析工具条目的可视化 Diff：
+ * 优先使用后端通过 `agent-step` 推送的精确行号 `tool.diffs`，
+ * 历史会话缺失该字段时自动降级从 `tool.input` 兜底解析。
+ */
+function resolveToolDiff(tool: AgentToolCallView): ResolvedToolDiff | null {
+  if (tool.diffs && tool.diffs.length > 0) {
+    let additions = 0;
+    let deletions = 0;
+    for (const d of tool.diffs) {
+      additions += d.additions;
+      deletions += d.deletions;
+    }
+    return { diffs: tool.diffs, isExact: true, additions, deletions };
+  }
+  const fallback = buildFallbackDiffsFromTool(tool);
+  if (fallback.length === 0) return null;
+  const unwrapped = unwrapDeferredTool(tool);
+  const name = (unwrapped.innerName ?? tool.name).toLowerCase();
+  const isExact = name === 'writefile' || name === 'applypatch';
+  let additions = 0;
+  let deletions = 0;
+  for (const d of fallback) {
+    additions += d.additions;
+    deletions += d.deletions;
+  }
+  return { diffs: fallback, isExact, additions, deletions };
+}
 
 /** 行首图标：按条目类型 / 工具分类选择（纯视觉识别，不承载状态）。 */
 function rowIconKind(item: DevTimelineItem): ExecutionRowIconKind {
@@ -118,10 +163,24 @@ function rowIconKind(item: DevTimelineItem): ExecutionRowIconKind {
       <!-- 工具行同理：autoExpandRows 且正在流式、且确实可展开时才自动展开。
            rowExpandable 同时控制箭头渲染与 :open：有正文才展开，失败行即便正文全空也保留入口。 -->
       <details v-else-if="item.type === 'tool'" class="dev-tool" :class="[item.tool.status]" :open="autoExpandRows && item.streaming && rowExpandable(item.tool)">
-        <summary class="dev-tool-summary"><span class="dev-row-icon-wrap"><ExecutionRowIcon class="dev-row-kind-icon" :kind="rowIconKind(item)" /><ExecutionRowIcon v-if="rowExpandable(item.tool)" class="dev-row-chevron" kind="chevron" /></span><code class="dev-tool-name" :class="{ 'is-pseudo-task': item.tool.id.startsWith('task_') }">{{ toolDisplayName(item.tool) }}</code><span class="dev-row-dot" aria-hidden="true"></span><span class="dev-tool-action">{{ toolActionLabel(item.tool.name, item.tool.status, item.tool) }}</span><span class="dev-tool-status">{{ toolStatusLabel(item.tool.status) }}</span></summary>
-        <div v-if="rowExpandable(item.tool)" class="dev-tool-body">
-          <div v-if="item.tool.input" class="dev-tool-section"><div class="dev-tool-section-label">参数</div><StreamingMarkdown :content="item.tool.input" /></div>
-          <div v-if="item.tool.output && !item.tool.error" class="dev-tool-section"><div class="dev-tool-section-label">输出</div><StreamingMarkdown :content="item.tool.output" /></div>
+        <summary class="dev-tool-summary"><span class="dev-row-icon-wrap"><ExecutionRowIcon class="dev-row-kind-icon" :kind="rowIconKind(item)" /><ExecutionRowIcon v-if="rowExpandable(item.tool)" class="dev-row-chevron" kind="chevron" /></span><code class="dev-tool-name" :class="{ 'is-pseudo-task': item.tool.id.startsWith('task_') }">{{ toolDisplayName(item.tool) }}</code><span class="dev-row-dot" aria-hidden="true"></span><span class="dev-tool-action">{{ toolActionLabel(item.tool.name, item.tool.status, item.tool) }}</span><span v-if="resolveToolDiff(item.tool)" class="dev-tool-diff-badges"><span v-if="resolveToolDiff(item.tool)!.additions > 0" class="diff-badge-add">+{{ resolveToolDiff(item.tool)!.additions }}</span><span v-if="resolveToolDiff(item.tool)!.deletions > 0" class="diff-badge-del">-{{ resolveToolDiff(item.tool)!.deletions }}</span></span><span class="dev-tool-status">{{ toolStatusLabel(item.tool.status) }}</span></summary>
+        <div v-if="rowExpandable(item.tool)" class="dev-tool-body" :class="{ 'has-diff': Boolean(resolveToolDiff(item.tool)) }">
+          <!-- 文件编辑类工具优先渲染精确行号红绿 Diff 视图，原始 JSON 参数与输出折叠到二级详情中 -->
+          <template v-if="resolveToolDiff(item.tool)">
+            <InlineDiffView
+              :diffs="resolveToolDiff(item.tool)!.diffs"
+              :show-line-numbers="resolveToolDiff(item.tool)!.isExact"
+            />
+            <details v-if="item.tool.input || (item.tool.output && !item.tool.error)" class="dev-tool-raw-details">
+              <summary class="dev-tool-raw-summary">查看原始参数与输出</summary>
+              <div v-if="item.tool.input" class="dev-tool-section"><div class="dev-tool-section-label">参数</div><StreamingMarkdown :content="item.tool.input" /></div>
+              <div v-if="item.tool.output && !item.tool.error" class="dev-tool-section"><div class="dev-tool-section-label">输出</div><StreamingMarkdown :content="item.tool.output" /></div>
+            </details>
+          </template>
+          <template v-else>
+            <div v-if="item.tool.input" class="dev-tool-section"><div class="dev-tool-section-label">参数</div><StreamingMarkdown :content="item.tool.input" /></div>
+            <div v-if="item.tool.output && !item.tool.error" class="dev-tool-section"><div class="dev-tool-section-label">输出</div><StreamingMarkdown :content="item.tool.output" /></div>
+          </template>
           <div v-if="item.tool.error" class="dev-tool-section error"><div class="dev-tool-section-label">未成功</div><StreamingMarkdown :content="item.tool.error" /></div>
           <!-- 三段全空（典型是后端只记了失败状态、没记任何内容）：给出说明，避免点开一片空白 -->
           <div v-if="!hasToolBody(item.tool)" class="dev-tool-missing">后端未记录本次调用的详细信息（参数 / 输出 / 错误均为空）。</div>
@@ -348,6 +407,40 @@ function rowIconKind(item: DevTimelineItem): ExecutionRowIconKind {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.dev-tool-diff-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+.diff-badge-add {
+  color: var(--accent-green);
+}
+.diff-badge-del {
+  color: var(--accent-red);
+}
+.dev-tool-raw-details {
+  margin-top: 8px;
+}
+.dev-tool-raw-summary {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.dev-tool-raw-summary::-webkit-details-marker {
+  display: none;
+}
+.dev-tool-raw-summary:hover {
+  color: var(--text-soft);
+}
 .dev-tool-status {
   margin-left: auto;
   font-size: 0.7rem;
@@ -376,6 +469,10 @@ function rowIconKind(item: DevTimelineItem): ExecutionRowIconKind {
   background: var(--msg-block-tint);
   max-width: 100%;
   overflow: hidden;
+}
+/* 含 Diff 视图时收紧外层留白，避免外框套内框显得松散 */
+.dev-tool-body.has-diff {
+  padding: 8px;
 }
 .dev-tool-section {
   margin-top: 4px;

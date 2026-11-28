@@ -152,6 +152,7 @@ pub async fn tool_filter_for(
 }
 
 /// 工具调用路由：根据工具名分发到对应模块
+/// 返回 `(输出文本, 子代理输入 token, 子代理输出 token, 前端 UI 可视化 Diff 列表)`
 pub async fn handle_tool_call(
     app: &tauri::AppHandle,
     name: &str,
@@ -159,7 +160,12 @@ pub async fn handle_tool_call(
     session_id: &str,
     intent: &str,
     work_mode: &str,
-) -> (String, u64, u64) {
+) -> (
+    String,
+    u64,
+    u64,
+    Vec<crate::infra::types::events::FileDiffView>,
+) {
     // 说明：RunSubagent 曾在这里有一条独家的"直调分支"（自己接模式拦截与权限判定，
     // 绕开 dispatch）。该分支已退役——它现在是普通按需工具，与其他所有工具走同一条路：
     // ExecuteTool → dispatch_tool_call。退役理由见 dispatch_tool_call 里该工具分支的注释。
@@ -179,7 +185,12 @@ pub async fn handle_tool_call(
             let mut flags = ctx.tool_result_flags.lock().await;
             flags.insert(name.to_string(), (result.break_loop, result.is_error));
         }
-        (result.output, result.input_tokens, result.output_tokens)
+        (
+            result.output,
+            result.input_tokens,
+            result.output_tokens,
+            result.ui_diffs,
+        )
     } else {
         // 拦截直接调用动态 MCP 工具：MCP 工具一律为按需工具，须经 ExecuteTool 执行
         if crate::core::mcp::is_mcp_tool_name(name) {
@@ -191,6 +202,7 @@ pub async fn handle_tool_call(
                     ),
                     0,
                     0,
+                    Vec::new(),
                 );
             }
             return (
@@ -201,6 +213,7 @@ pub async fn handle_tool_call(
                 ),
                 0,
                 0,
+                Vec::new(),
             );
         }
 
@@ -216,7 +229,7 @@ pub async fn handle_tool_call(
                     tool_def, intent, work_mode, &filter,
                 ) {
                     if let Some(message) = mode_block_message(name, intent, work_mode) {
-                        return (message, 0, 0);
+                        return (message, 0, 0, Vec::new());
                     }
                 }
                 let available = get_deferred_tool_list(intent, work_mode, &filter);
@@ -236,6 +249,7 @@ pub async fn handle_tool_call(
                     ),
                     0,
                     0,
+                    Vec::new(),
                 );
             }
         }
@@ -286,7 +300,12 @@ pub async fn handle_tool_call(
             let mut flags = ctx.tool_result_flags.lock().await;
             flags.insert(name.to_string(), (result.break_loop, result.is_error));
         }
-        (result.output, result.input_tokens, result.output_tokens)
+        (
+            result.output,
+            result.input_tokens,
+            result.output_tokens,
+            result.ui_diffs,
+        )
     }
 }
 
@@ -298,7 +317,12 @@ pub async fn handle_tool_call_owned(
     session_id: String,
     intent: String,
     work_mode: String,
-) -> (String, u64, u64) {
+) -> (
+    String,
+    u64,
+    u64,
+    Vec<crate::infra::types::events::FileDiffView>,
+) {
     handle_tool_call(&app, &name, &input, &session_id, &intent, &work_mode).await
 }
 

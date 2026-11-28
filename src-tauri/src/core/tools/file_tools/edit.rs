@@ -502,22 +502,28 @@ pub async fn edit_file(
                     record_patch_to_snapshot(app, session_id, patch, msg).await;
                     // 写入成功 → 刷新认知为编辑后的新版本，连续编辑不会被误判为"外部修改"
                     record_file_read(app, session_id, &path, &updated_content).await;
+                    let ui_diff = super::diff::build_file_diff_view(
+                        &path,
+                        Some(&content),
+                        &updated_content,
+                    );
 
-                    if is_batch {
-                        framework::ToolCallResult::ok(format!(
+                    let ok_msg = if is_batch {
+                        format!(
                             "成功: 在 {} 中批量替换了 {} 处（{} 条编辑）",
                             path,
                             total_replacements,
                             edits.len()
-                        ))
+                        )
                     } else if total_replacements > 1 {
-                        framework::ToolCallResult::ok(format!(
+                        format!(
                             "成功: 在 {} 中替换了 {} 处匹配",
                             path, total_replacements
-                        ))
+                        )
                     } else {
-                        framework::ToolCallResult::ok(format!("成功编辑 {}", path))
-                    }
+                        format!("成功编辑 {}", path)
+                    };
+                    framework::ToolCallResult::ok(ok_msg).with_ui_diffs(vec![ui_diff])
                 }
                 Err(e) => {
                     let err_msg = e.to_string();

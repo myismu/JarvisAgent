@@ -1536,6 +1536,7 @@ pub async fn run_subagent(
             tool_results.push(ContentBlock::ToolResult {
                 tool_use_id: result.tool_use_id,
                 content: result.output,
+                ui_diffs: None,
             });
         }
 

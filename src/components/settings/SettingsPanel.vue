@@ -35,6 +35,18 @@
             </div>
             <div
               class="nav-item"
+              :class="{ active: activeTab === 'appearance' }"
+              @click="activeTab = 'appearance'"
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 3v18" />
+                <path d="M12 8l6.5 4L12 16" />
+              </svg>
+              <span>{{ t('settings.tabs.appearance') }}</span>
+            </div>
+            <div
+              class="nav-item"
               :class="{ active: activeTab === 'presets' }"
               @click="activeTab = 'presets'"
             >
@@ -147,6 +159,11 @@
                 :action-loading="actionLoading"
                 @reset-windows="resetDefaultWindows"
               />
+            </div>
+
+            <!-- 外观与主题设置页 -->
+            <div v-else-if="activeTab === 'appearance'" class="tab-content">
+              <AppearanceTab />
             </div>
 
             <!-- 提示词管理页：列表 + 编辑器 + 拼装预览（独立 tab，即时生效型，无"保存全部"按钮） -->
@@ -377,6 +394,7 @@ import { useWindow } from '../../composables/useWindow'
 import { useProfilesEditor } from '../../composables/settings/useProfilesEditor'
 import ConfirmModal from '../common/ConfirmModal.vue'
 import GeneralTab from './GeneralTab.vue'
+import AppearanceTab from './AppearanceTab.vue'
 import PromptsTab from './PromptsTab.vue'
 import ToolsPanel from './ToolsPanel.vue'
 import AboutTab from './AboutTab.vue'
@@ -392,7 +410,7 @@ const emit = defineEmits<{
   (e: 'update:modelValue', value: boolean): void
 }>()
 
-const activeTab = ref<'general' | 'presets' | 'prompts' | 'tools' | 'about'>('general')
+const activeTab = ref<'general' | 'appearance' | 'presets' | 'prompts' | 'tools' | 'about'>('general')
 
 const {
   savedConfig,
@@ -688,8 +706,8 @@ const resetDefaultWindows = async () => {
   border-radius: 50%;
 }
 
-.sidebar-switch input:checked + .slider { background-color: var(--sel-fill); }
-.sidebar-switch input:checked + .slider:before { transform: translateX(10px); background-color: var(--surface-strong); }
+.sidebar-switch input:checked + .slider { background-color: var(--accent-blue); }
+.sidebar-switch input:checked + .slider:before { transform: translateX(10px); background-color: #ffffff; }
 
 .copy-btn, .delete-btn {
   background: transparent;

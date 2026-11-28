@@ -509,7 +509,7 @@ onMounted(() => {
   transition: background var(--transition-fast);
 }
 .tool-switch.on {
-  background: var(--sel-fill);
+  background: var(--accent-blue);
 }
 .knob {
   position: absolute;
@@ -518,7 +518,7 @@ onMounted(() => {
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: var(--surface-strong);
+  background: #ffffff;
   transition: transform var(--transition-fast);
 }
 .tool-switch.on .knob {

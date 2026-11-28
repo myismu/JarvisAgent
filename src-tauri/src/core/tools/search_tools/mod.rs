@@ -91,14 +91,15 @@ fn default_base(workspace: Option<&Path>) -> PathBuf {
 fn resolve_path(path: Option<&str>, workspace: Option<&Path>) -> Result<PathBuf, String> {
     let raw = path.unwrap_or(".").trim();
     let raw = if raw.is_empty() { "." } else { raw };
-    if !is_path_safe(raw) {
+    let normalized = crate::core::tools::framework::permission::normalize_tool_path(raw);
+    if !is_path_safe(&normalized) {
         return Err("路径不安全：包含 '..' 遍历".to_string());
     }
 
-    let path = Path::new(raw);
+    let path = Path::new(&normalized);
     if path.is_absolute() {
         Ok(path.to_path_buf())
-    } else if raw == "." && workspace.is_some() {
+    } else if normalized == "." && workspace.is_some() {
         Ok(default_base(workspace))
     } else {
         Ok(default_base(workspace).join(path))

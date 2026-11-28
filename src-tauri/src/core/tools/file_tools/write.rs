@@ -130,8 +130,10 @@ pub async fn write_file(
             // 写入成功 → 记录认知为写入后的新版本（创建/覆盖都算"看过"），
             // 后续 EditFile 不会因这条写入被误判为外部修改
             record_file_read(app, session_id, &path, &content).await;
+            let ui_diff = super::diff::build_file_diff_view(&path, old_content.as_deref(), &content);
 
             framework::ToolCallResult::ok(format!("成功{} {}", action, path))
+                .with_ui_diffs(vec![ui_diff])
         }
         Err(e) => {
             let err_msg = e.to_string();

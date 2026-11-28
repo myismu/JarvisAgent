@@ -483,9 +483,6 @@ const handleRecallEdit = async () => {
             class="profile-btn"
             @click="showWorkModeMenu = false; showOptionsMenu = false; showProfileMenu = !showProfileMenu; showProfileMenu && openProfileMenuLayout()"
           >
-            <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round" class="profile-icon">
-              <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"></path>
-            </svg>
             {{ appConfig?.profiles.find((p: any) => p.id === appConfig?.activeProfileId)?.name || t('input.selectModel') }}
             <svg viewBox="0 0 24 24" width="11" height="11" stroke="currentColor" stroke-width="2" fill="none"><polyline points="6 9 12 15 18 9"></polyline></svg>
           </button>
@@ -853,12 +850,6 @@ const handleRecallEdit = async () => {
   border-color: transparent;
 }
 
-.profile-icon {
-  flex-shrink: 0;
-  color: var(--accent-blue);
-  opacity: 0.8;
-}
-
 .profile-menu {
   position: absolute;
   bottom: calc(100% + 12px);
@@ -906,8 +897,12 @@ const handleRecallEdit = async () => {
 }
 
 .profile-menu-item.active {
-  background: color-mix(in srgb, var(--text-muted) 16%, transparent);
-  border: 1px solid var(--glass-border);
+  background: color-mix(in srgb, var(--accent-blue) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-blue) 32%, transparent);
+}
+
+.profile-menu-item.active .profile-menu-name {
+  color: var(--accent-blue);
 }
 
 .profile-menu-name {
@@ -1054,13 +1049,13 @@ const handleRecallEdit = async () => {
 }
 
 .action-toggle-btn .mini-switch.on {
-  background: var(--text-main);
-  border-color: var(--text-main);
+  background: var(--accent-blue);
+  border-color: var(--accent-blue);
 }
 
 .action-toggle-btn .mini-switch.on::after {
   transform: translateX(10px);
-  background: var(--bg-panel);
+  background: #ffffff;
 }
 
 .toolbar-spacer {
@@ -1695,13 +1690,13 @@ const handleRecallEdit = async () => {
 }
 
 .options-toggle-row .mini-switch.on {
-  background: var(--text-main);
-  border-color: var(--text-main);
+  background: var(--accent-blue);
+  border-color: var(--accent-blue);
 }
 
 .options-toggle-row .mini-switch.on::after {
   transform: translateX(11px);
-  background: var(--bg-panel);
+  background: #ffffff;
 }
 
 /* ── Token 统计栏（外置到卡片正下方，与输入框等宽对齐）── */

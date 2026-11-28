@@ -42,18 +42,38 @@ pub(super) fn has_file_redirect(cmd: &str) -> bool {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'>' {
-            // `>>` 追加写：跳过第二个 '>' 再看后面是否是 '&'
+            // `>>` 追加写：跳过第二个 '>' 再看后面是否是 '&' 或空设备
             let after = if b.get(i + 1) == Some(&b'>') {
                 i + 2
             } else {
                 i + 1
             };
-            if b.get(after) != Some(&b'&') {
-                return true;
+            if b.get(after) == Some(&b'&') {
+                // `1>&2` / `2>&1`：复制型重定向，不落盘，跳过
+                i = after + 1;
+                continue;
             }
-            // `1>&2` / `2>&1`：复制型重定向，不落盘，跳过
-            i = after + 1;
-            continue;
+            // 跳过重定向符与目标之间的空白，提取目标 token
+            let mut start = after;
+            while start < b.len() && b[start].is_ascii_whitespace() {
+                start += 1;
+            }
+            let mut end = start;
+            while end < b.len()
+                && !b[end].is_ascii_whitespace()
+                && !matches!(b[end], b';' | b'|' | b'&' | b')' | b'\r' | b'\n')
+            {
+                end += 1;
+            }
+            let target = cmd[start..end]
+                .trim_matches(|c| c == '"' || c == '\'')
+                .to_ascii_lowercase();
+            // 丢弃输出的空设备重定向（`/dev/null` / `nul` / `$null`）不写盘，放行后继续扫描后续命令
+            if matches!(target.as_str(), "/dev/null" | "nul" | "$null") {
+                i = end;
+                continue;
+            }
+            return true;
         }
         i += 1;
     }
@@ -850,6 +870,32 @@ mod file_mutation_tests {
     #[test]
     fn posix_read_only_sed_is_allowed() {
         assert!(is_file_mutation_command("sed -n '1,5p' file.txt").is_none());
+    }
+
+    /// 丢弃 stderr/stdout 到空设备（/dev/null、NUL、$null）不落盘，不应被误拦
+    #[test]
+    fn allows_null_device_redirects() {
+        for cmd in [
+            r#"ls -d ~/Desktop "$USERPROFILE/Desktop" 2>/dev/null; echo "HOME=$HOME""#,
+            "which python 2> /dev/null",
+            "dir foo 2>NUL",
+            "chcp 65001 > $null",
+        ] {
+            assert!(
+                is_file_mutation_command(cmd).is_none(),
+                "空设备重定向不应被拦为写文件：{}",
+                cmd
+            );
+        }
+    }
+
+    /// 前半段带 /dev/null 但后半段真正重定向写文件的命令仍必须拦下
+    #[test]
+    fn still_blocks_real_redirect_after_dev_null() {
+        assert!(
+            is_file_mutation_command("ls 2>/dev/null && echo hi > out.txt").is_some(),
+            "后续包含真实落盘重定向时必须拦截"
+        );
     }
 }
 

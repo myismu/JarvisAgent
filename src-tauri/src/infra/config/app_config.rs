@@ -56,6 +56,21 @@ pub struct CustomWindowState {
     pub updated_at: u64,
 }
 
+/// 主题色彩自定义配置（浅色 / 深色各自独立落盘）
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct ThemeColorConfig {
+    /// 配色预设标识（"default" / 内置预设名 / "custom"）
+    pub preset: String,
+    /// 主背景色（Hex，如 "#FFFFFF"）
+    pub background: String,
+    /// 主前景色 / 主文字色（Hex，如 "#1A1A1A"）
+    pub foreground: String,
+    /// 强调色（Hex，如 "#2563EB"）
+    pub accent: String,
+}
+
 /// UI 偏好设置（与前端 usePreferences.ts 对应）
 #[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
@@ -182,6 +197,27 @@ pub struct UiPreferences {
     pub agent_message_opacity: i32,
     #[serde(default = "default_opacity")]
     pub user_message_opacity: i32,
+    /// 主题模式："system"（跟随系统）/ "light"（浅色，默认）/ "dark"（深色）
+    #[serde(default = "default_theme_mode")]
+    pub theme_mode: String,
+    /// 界面对比度："default"（默认）/ "strong"（高对比）
+    #[serde(default = "default_ui_contrast")]
+    pub ui_contrast: String,
+    /// 界面字体方案："default" / "inter" / "system" / "mono" / "custom"
+    #[serde(default = "default_font_family")]
+    pub font_family: String,
+    /// 自定义本机字体名（仅当 font_family == "custom" 时优先使用）
+    #[serde(default)]
+    pub custom_font_family: String,
+    /// 浅色模式主题色彩配置
+    #[serde(default = "default_light_theme")]
+    pub light_theme: ThemeColorConfig,
+    /// 深色模式主题色彩配置
+    #[serde(default = "default_dark_theme")]
+    pub dark_theme: ThemeColorConfig,
+    /// 代码块语法高亮风格："auto"（跟随主题）/ "github" / "one_dark" / "tokyo_night" / "catppuccin" / "nord" / "monokai"
+    #[serde(default = "default_code_theme")]
+    pub code_theme: String,
 }
 
 fn default_font_size() -> i32 {
@@ -235,6 +271,34 @@ fn default_opacity() -> i32 {
 fn default_agent_opacity() -> i32 {
     0
 }
+fn default_theme_mode() -> String {
+    "light".to_string()
+}
+fn default_ui_contrast() -> String {
+    "default".to_string()
+}
+fn default_font_family() -> String {
+    "default".to_string()
+}
+fn default_light_theme() -> ThemeColorConfig {
+    ThemeColorConfig {
+        preset: "default".to_string(),
+        background: "#FFFFFF".to_string(),
+        foreground: "#1A1A1A".to_string(),
+        accent: "#2563EB".to_string(),
+    }
+}
+fn default_dark_theme() -> ThemeColorConfig {
+    ThemeColorConfig {
+        preset: "default".to_string(),
+        background: "#0F0F0F".to_string(),
+        foreground: "#E5E5E5".to_string(),
+        accent: "#60A5FA".to_string(),
+    }
+}
+fn default_code_theme() -> String {
+    "auto".to_string()
+}
 
 impl Default for UiPreferences {
     fn default() -> Self {
@@ -264,6 +328,13 @@ impl Default for UiPreferences {
             agent_display_mode: None,
             agent_message_opacity: 0,
             user_message_opacity: 100,
+            theme_mode: default_theme_mode(),
+            ui_contrast: default_ui_contrast(),
+            font_family: default_font_family(),
+            custom_font_family: String::new(),
+            light_theme: default_light_theme(),
+            dark_theme: default_dark_theme(),
+            code_theme: default_code_theme(),
         }
     }
 }

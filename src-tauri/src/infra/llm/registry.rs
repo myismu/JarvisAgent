@@ -741,10 +741,18 @@ mod status_tests {
         // DeepSeek：2026-07-24 停用
         "deepseek-chat",
         "deepseek-reasoner",
-        // 小米：2026-06-30 下线
+        // 阿里云：2026-10-10 下线
+        "qwen-vl-max",
+        "qwen-turbo",
+        "qwen3-235b-a22b",
+        "qwen3-32b",
+        "qwen3-14b",
+        // 小米：V2 系列 2026-06-30 下线；V2.5 系列 2026-10-21 下线
         "mimo-v2-flash",
         "mimo-v2-pro",
         "mimo-v2-omni",
+        "mimo-v2.5",
+        "mimo-v2.5-pro",
     ];
 
     /// **查不到 ≠ 退役**。这些条目在官方当前目录里找不到，但官方从未公告退役，
@@ -799,14 +807,14 @@ mod status_tests {
 
     #[test]
     fn deprecated_models_are_still_usable() {
-        // 阿里云公告 2026-07-06，2026-10-10 下线。公告已发但尚未生效，
-        // 当前仍可正常调用，因此只能告警、不能拦。
+        // Google Gemini 2.5（2026-12-01 起自动路由）与 Moonshot Kimi K2（2026 年底逐步下线）：
+        // 公告已发但尚未关停，当前仍可调用，因此只能告警、不能拦。
         for id in [
-            "qwen-vl-max",
-            "qwen-turbo",
-            "qwen3-235b-a22b",
-            "qwen3-32b",
-            "qwen3-14b",
+            "gemini-2.5-pro",
+            "gemini-2.5-flash",
+            "kimi-k2.7-code",
+            "kimi-k2.7-code-highspeed",
+            "kimi-k2.6",
         ] {
             assert_eq!(
                 model_status(id).as_deref(),

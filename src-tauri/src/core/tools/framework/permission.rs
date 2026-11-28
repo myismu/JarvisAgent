@@ -165,8 +165,43 @@ fn normalize_path(path: &Path) -> PathBuf {
 }
 
 /// 检查路径是否在工作目录沙箱内（解析 `.` 和 `..` 后比较前缀）
+/// 统一规范化文件/搜索工具入参路径：
+/// 1. 剥离 Windows 扩展长度路径前缀 `\\?\`；
+/// 2. 在 Windows 平台上，将 Git Bash / MSYS2 盘符挂载路径（如 `/c/Users/...`、`/e/demo`）
+///    转换为 Windows 原生绝对路径（`C:\Users\...`、`E:\demo`），确保权限校验与 `std::fs`
+///    执行层看到完全一致的物理路径。
+pub fn normalize_tool_path(raw: &str) -> String {
+    let stripped = raw.strip_prefix("\\\\?\\").unwrap_or(raw);
+    #[cfg(windows)]
+    {
+        if let Some(converted) = convert_msys_drive_path(stripped) {
+            return converted;
+        }
+    }
+    stripped.to_string()
+}
+
+/// 将 MSYS2/Git Bash 盘符路径（`/c/...` 或 `/c`）转为 Windows 盘符路径（`C:\...`）。
+/// 仅匹配 `/<单个英文字母>` 后紧跟 `/` 或字符串结尾的形态，不误伤 `//server/share` 或 `/usr/bin`。
+#[cfg(any(windows, test))]
+fn convert_msys_drive_path(path: &str) -> Option<String> {
+    let bytes = path.as_bytes();
+    if bytes.len() >= 2 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() {
+        let drive = (bytes[1] as char).to_ascii_uppercase();
+        if bytes.len() == 2 {
+            return Some(format!("{}:\\", drive));
+        }
+        if bytes[2] == b'/' {
+            let rest = path[3..].replace('/', "\\");
+            return Some(format!("{}:\\{}", drive, rest));
+        }
+    }
+    None
+}
+
 pub fn is_within_workspace(path_str: &str, workspace_dir: Option<&Path>) -> bool {
-    if !is_path_safe(path_str) {
+    let normalized_input = normalize_tool_path(path_str);
+    if !is_path_safe(&normalized_input) {
         return false;
     }
     // 无沙箱限制时直接放行
@@ -174,7 +209,7 @@ pub fn is_within_workspace(path_str: &str, workspace_dir: Option<&Path>) -> bool
         Some(d) => d,
         None => return true,
     };
-    let path = Path::new(path_str);
+    let path = Path::new(&normalized_input);
     // 相对路径基于沙箱目录解析（而非进程 CWD）
     let resolved = if path.is_absolute() {
         normalize_path(path)
@@ -567,5 +602,25 @@ mod decision_tests {
             .status_label(),
             "interrupted"
         );
+    }
+
+    #[test]
+    fn converts_msys_drive_paths_only_when_single_letter_drive() {
+        assert_eq!(
+            super::convert_msys_drive_path("/c/Users/沐/Desktop/hello.txt"),
+            Some("C:\\Users\\沐\\Desktop\\hello.txt".to_string())
+        );
+        assert_eq!(
+            super::convert_msys_drive_path("/e/demo"),
+            Some("E:\\demo".to_string())
+        );
+        assert_eq!(
+            super::convert_msys_drive_path("/d"),
+            Some("D:\\".to_string())
+        );
+        // UNC 路径与普通 POSIX 多字符根目录不误伤
+        assert_eq!(super::convert_msys_drive_path("//server/share"), None);
+        assert_eq!(super::convert_msys_drive_path("/usr/bin/env"), None);
+        assert_eq!(super::convert_msys_drive_path("src/main.rs"), None);
     }
 }

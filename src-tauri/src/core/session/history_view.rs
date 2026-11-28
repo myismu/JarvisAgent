@@ -166,6 +166,10 @@ pub struct AgentToolCallView {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     error: Option<String>,
+    /// 持久化在 `ContentBlock::ToolResult.ui_diffs` 中的精确行号 Diff 视图
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    diffs: Option<Vec<crate::infra::types::events::FileDiffView>>,
     logs: Vec<String>,
     #[ts(type = "number")]
     timestamp: u64,
@@ -362,6 +366,7 @@ fn append_assistant_content(
                             input: Some(input_json),
                             output: None,
                             error: None,
+                            diffs: None,
                             logs: vec![],
                             timestamp: ts,
                             updated_at: ts,
@@ -378,11 +383,17 @@ fn append_tool_result(
     target: &mut AgentTurnSnapshot,
     tool_use_id: &str,
     content: &str,
+    ui_diffs: Option<&[crate::infra::types::events::FileDiffView]>,
     timestamp: u64,
 ) {
     if let Some(tool) = target.tool_calls.iter_mut().find(|t| t.id == tool_use_id) {
         tool.status = "completed".to_string();
         tool.output = Some(content.trim().to_string());
+        if let Some(diffs) = ui_diffs {
+            if !diffs.is_empty() {
+                tool.diffs = Some(diffs.to_vec());
+            }
+        }
         tool.updated_at = timestamp;
     }
 }
@@ -586,12 +597,14 @@ fn extract_session_messages_window_blocking(
                         if let ContentBlock::ToolResult {
                             tool_use_id,
                             content: res_content,
+                            ui_diffs,
                         } = block
                         {
                             append_tool_result(
                                 &mut pending_assistant,
                                 tool_use_id,
                                 res_content,
+                                ui_diffs.as_deref(),
                                 current_ts,
                             );
                         }
@@ -910,6 +923,7 @@ mod tool_result_carrier_tests {
             ContentBlock::ToolResult {
                 tool_use_id: "call_1".to_string(),
                 content: "已重新加载图片".to_string(),
+                ui_diffs: None,
             },
             image_block(),
         ]);

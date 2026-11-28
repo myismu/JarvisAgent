@@ -1,0 +1,246 @@
+/* ============================
+   JarvisAgent 代码语法高亮多主题色表（CSS 变量驱动）
+   ============================
+   通过 body[data-code-theme="..."] 结合 body.dark-mode 即时切换 6 套官方风格，
+   无需重渲染 Markdown 冻结块即可毫秒级生效。
+
+   支持风格：
+   - github      : GitHub Light / GitHub Dark
+   - one_dark    : Atom One Light / One Dark Pro
+   - tokyo_night : Tokyo Night Light / Tokyo Night
+   - catppuccin  : Catppuccin Latte / Catppuccin Mocha
+   - nord        : Nord Light / Nord
+   - monokai     : Monokai Light / Monokai
+   ============================ */
+
+/* 默认兜底：GitHub Light */
+:root {
+  --hl-comment: #6e7781;
+  --hl-keyword: #cf222e;
+  --hl-string: #0a3069;
+  --hl-number: #0550ae;
+  --hl-title: #8250df;
+  --hl-type: #953800;
+  --hl-attr: #0550ae;
+  --hl-tag: #116329;
+  --hl-built-in: #953800;
+  --hl-addition-bg: rgba(26, 127, 55, 0.14);
+  --hl-addition-fg: #116329;
+  --hl-deletion-bg: rgba(207, 34, 46, 0.14);
+  --hl-deletion-fg: #82071e;
+}
+
+/* 默认暗色兜底：GitHub Dark */
+body.dark-mode {
+  --hl-comment: #8b949e;
+  --hl-keyword: #ff7b72;
+  --hl-string: #a5d6ff;
+  --hl-number: #79c0ff;
+  --hl-title: #d2a8ff;
+  --hl-type: #ffa657;
+  --hl-attr: #79c0ff;
+  --hl-tag: #7ee787;
+  --hl-built-in: #ffa657;
+  --hl-addition-bg: rgba(46, 160, 67, 0.2);
+  --hl-addition-fg: #aff5b4;
+  --hl-deletion-bg: rgba(248, 81, 73, 0.2);
+  --hl-deletion-fg: #ffdcd7;
+}
+
+/* --- 1. One Dark Pro --- */
+body[data-code-theme="one_dark"] {
+  --hl-comment: #a0a1a7;
+  --hl-keyword: #a626a4;
+  --hl-string: #50a14f;
+  --hl-number: #986801;
+  --hl-title: #4078f2;
+  --hl-type: #c18401;
+  --hl-attr: #986801;
+  --hl-tag: #e45649;
+  --hl-built-in: #0184bc;
+}
+body.dark-mode[data-code-theme="one_dark"] {
+  --hl-comment: #5c6370;
+  --hl-keyword: #c678dd;
+  --hl-string: #98c379;
+  --hl-number: #d19a66;
+  --hl-title: #61afef;
+  --hl-type: #e5c07b;
+  --hl-attr: #d19a66;
+  --hl-tag: #e06c75;
+  --hl-built-in: #56b6c2;
+}
+
+/* --- 2. Tokyo Night --- */
+body[data-code-theme="tokyo_night"] {
+  --hl-comment: #848cb5;
+  --hl-keyword: #7847bd;
+  --hl-string: #387068;
+  --hl-number: #b15c00;
+  --hl-title: #2e7de9;
+  --hl-type: #007197;
+  --hl-attr: #587539;
+  --hl-tag: #c64343;
+  --hl-built-in: #007197;
+}
+body.dark-mode[data-code-theme="tokyo_night"] {
+  --hl-comment: #565f89;
+  --hl-keyword: #bb9af7;
+  --hl-string: #9ece6a;
+  --hl-number: #ff9e64;
+  --hl-title: #7aa2f7;
+  --hl-type: #2ac3de;
+  --hl-attr: #73daca;
+  --hl-tag: #f7768e;
+  --hl-built-in: #2ac3de;
+}
+
+/* --- 3. Catppuccin (Latte / Mocha) --- */
+body[data-code-theme="catppuccin"] {
+  --hl-comment: #8c8fa1;
+  --hl-keyword: #8839ef;
+  --hl-string: #40a02b;
+  --hl-number: #fe640b;
+  --hl-title: #1e66f5;
+  --hl-type: #df8e1d;
+  --hl-attr: #179299;
+  --hl-tag: #d20f39;
+  --hl-built-in: #e64553;
+}
+body.dark-mode[data-code-theme="catppuccin"] {
+  --hl-comment: #7f849c;
+  --hl-keyword: #cba6f7;
+  --hl-string: #a6e3a1;
+  --hl-number: #fab387;
+  --hl-title: #89b4fa;
+  --hl-type: #f9e2af;
+  --hl-attr: #94e2d5;
+  --hl-tag: #f38ba8;
+  --hl-built-in: #eba0ac;
+}
+
+/* --- 4. Nord --- */
+body[data-code-theme="nord"] {
+  --hl-comment: #7b88a1;
+  --hl-keyword: #5e81ac;
+  --hl-string: #5f8757;
+  --hl-number: #9c5d87;
+  --hl-title: #3b6ea5;
+  --hl-type: #397a8c;
+  --hl-attr: #4c7899;
+  --hl-tag: #a84852;
+  --hl-built-in: #397a8c;
+}
+body.dark-mode[data-code-theme="nord"] {
+  --hl-comment: #616e88;
+  --hl-keyword: #81a1c1;
+  --hl-string: #a3be8c;
+  --hl-number: #b48ead;
+  --hl-title: #88c0d0;
+  --hl-type: #8fbcbb;
+  --hl-attr: #8fbcbb;
+  --hl-tag: #bf616a;
+  --hl-built-in: #88c0d0;
+}
+
+/* --- 5. Monokai --- */
+body[data-code-theme="monokai"] {
+  --hl-comment: #858173;
+  --hl-keyword: #c41a5c;
+  --hl-string: #8a6d0b;
+  --hl-number: #6f42c1;
+  --hl-title: #3d7a14;
+  --hl-type: #0c7792;
+  --hl-attr: #3d7a14;
+  --hl-tag: #c41a5c;
+  --hl-built-in: #0c7792;
+}
+body.dark-mode[data-code-theme="monokai"] {
+  --hl-comment: #75715e;
+  --hl-keyword: #f92672;
+  --hl-string: #e6db74;
+  --hl-number: #ae81ff;
+  --hl-title: #a6e22e;
+  --hl-type: #66d9ef;
+  --hl-attr: #a6e22e;
+  --hl-tag: #f92672;
+  --hl-built-in: #66d9ef;
+}
+
+/* --- highlight.js 语义 Token 映射 --- */
+.hljs-comment,
+.hljs-quote {
+  color: var(--hl-comment);
+  font-style: italic;
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-doctag,
+.hljs-meta .hljs-keyword {
+  color: var(--hl-keyword);
+}
+
+.hljs-string,
+.hljs-regexp,
+.hljs-template-tag,
+.hljs-meta .hljs-string {
+  color: var(--hl-string);
+}
+
+.hljs-number,
+.hljs-literal,
+.hljs-symbol,
+.hljs-bullet {
+  color: var(--hl-number);
+}
+
+.hljs-title,
+.hljs-title.function_,
+.hljs-section {
+  color: var(--hl-title);
+}
+
+.hljs-type,
+.hljs-title.class_,
+.hljs-class .hljs-title,
+.hljs-params {
+  color: var(--hl-type);
+}
+
+.hljs-attr,
+.hljs-attribute,
+.hljs-property,
+.hljs-variable,
+.hljs-template-variable {
+  color: var(--hl-attr);
+}
+
+.hljs-name,
+.hljs-tag {
+  color: var(--hl-tag);
+}
+
+.hljs-built_in,
+.hljs-builtin-name,
+.hljs-meta {
+  color: var(--hl-built-in);
+}
+
+.hljs-addition {
+  color: var(--hl-addition-fg);
+  background-color: var(--hl-addition-bg);
+}
+
+.hljs-deletion {
+  color: var(--hl-deletion-fg);
+  background-color: var(--hl-deletion-bg);
+}
+
+.hljs-emphasis {
+  font-style: italic;
+}
+
+.hljs-strong {
+  font-weight: var(--fw-semibold);
+}
