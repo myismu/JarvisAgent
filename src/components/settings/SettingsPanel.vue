@@ -82,6 +82,17 @@
             </div>
             <div
               class="nav-item"
+              :class="{ active: activeTab === 'lsp' }"
+              @click="activeTab = 'lsp'"
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="16 18 22 12 16 6" />
+                <polyline points="8 6 2 12 8 18" />
+              </svg>
+              <span>{{ t('settings.tabs.lsp') }}</span>
+            </div>
+            <div
+              class="nav-item"
               :class="{ active: activeTab === 'about' }"
               @click="activeTab = 'about'"
             >
@@ -176,6 +187,10 @@
                  字节恒定，否则 prompt cache 失效。要立刻生效点页内「应用到当前会话」。 -->
             <div v-else-if="activeTab === 'tools'" class="tab-content">
               <ToolsPanel />
+            </div>
+
+            <div v-else-if="activeTab === 'lsp'" class="tab-content">
+              <LspTab />
             </div>
 
             <div v-else-if="activeTab === 'about'" class="tab-content">
@@ -397,6 +412,7 @@ import GeneralTab from './GeneralTab.vue'
 import AppearanceTab from './AppearanceTab.vue'
 import PromptsTab from './PromptsTab.vue'
 import ToolsPanel from './ToolsPanel.vue'
+import LspTab from './LspTab.vue'
 import AboutTab from './AboutTab.vue'
 
 const { t } = useI18n()
@@ -410,7 +426,7 @@ const emit = defineEmits<{
   (e: 'update:modelValue', value: boolean): void
 }>()
 
-const activeTab = ref<'general' | 'appearance' | 'presets' | 'prompts' | 'tools' | 'about'>('general')
+const activeTab = ref<'general' | 'appearance' | 'presets' | 'prompts' | 'tools' | 'lsp' | 'about'>('general')
 
 const {
   savedConfig,

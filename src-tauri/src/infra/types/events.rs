@@ -17,8 +17,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::core::rollback::patch::DiffHunk;
-use crate::infra::types::models::{TodoGroup, TodoItem};
+use crate::infra::types::models::{DiffHunk, TodoGroup, TodoItem};
 
 // ── 对话与流式事件 ──
 

@@ -15,6 +15,7 @@ pub const DIR_GLOBAL: &str = "global";
 pub const DIR_LOGS: &str = "logs";
 pub const DIR_CACHE: &str = "cache";
 pub const DIR_TMP: &str = "tmp";
+pub const DIR_LSP: &str = "lsp";
 
 pub fn data_root() -> PathBuf {
     get_agent_home().clone()
@@ -75,6 +76,16 @@ pub fn mcp_cache_path() -> PathBuf {
 /// MCP 子进程日志目录（`data/logs/mcp/`）
 pub fn mcp_logs_dir() -> PathBuf {
     ensure_dir(logs_dir().join("mcp"))
+}
+
+/// 受管 LSP Server 安装根目录（`data/lsp/`）
+pub fn lsp_dir() -> PathBuf {
+    ensure_dir(data_root().join(DIR_LSP))
+}
+
+/// LSP 子进程日志目录（`data/logs/lsp/`）
+pub fn lsp_logs_dir() -> PathBuf {
+    ensure_dir(logs_dir().join("lsp"))
 }
 
 pub fn ensure_base_layout() {

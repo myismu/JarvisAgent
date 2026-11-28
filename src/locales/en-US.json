@@ -637,6 +637,7 @@
       "presets": "Model Presets",
       "prompts": "Prompts",
       "tools": "Tools",
+      "lsp": "Language Services",
       "about": "About"
     },
     "appearance": {

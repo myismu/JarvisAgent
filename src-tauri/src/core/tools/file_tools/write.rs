@@ -131,8 +131,10 @@ pub async fn write_file(
             // 后续 EditFile 不会因这条写入被误判为外部修改
             record_file_read(app, session_id, &path, &content).await;
             let ui_diff = super::diff::build_file_diff_view(&path, old_content.as_deref(), &content);
+            let lsp_diag =
+                super::workspace::notify_lsp_file_saved(app, ws.as_deref(), &path, &content).await;
 
-            framework::ToolCallResult::ok(format!("成功{} {}", action, path))
+            framework::ToolCallResult::ok(format!("成功{} {}{}", action, path, lsp_diag))
                 .with_ui_diffs(vec![ui_diff])
         }
         Err(e) => {

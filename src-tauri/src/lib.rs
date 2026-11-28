@@ -11,6 +11,7 @@ pub mod infra;
 #[cfg(test)]
 mod ts_bindings;
 
+use crate::core::lsp::{LspManager, LspManagerState};
 use crate::core::mcp::{McpManager, McpManagerState};
 use crate::core::orchestration::subagents::SubAgentMonitorState;
 use crate::core::rollback::session_manager::SnapshotManagerRegistry;
@@ -146,6 +147,7 @@ pub fn run() {
 
     let mcp_manager = McpManager::new_arc();
     let mcp_manager_setup = mcp_manager.clone();
+    let lsp_manager = LspManager::new_arc();
 
     tauri::Builder::default()
         .manage(SessionManager::new())
@@ -158,6 +160,7 @@ pub fn run() {
             SnapshotManagerRegistry::new(),
         )))
         .manage(McpManagerState(mcp_manager))
+        .manage(LspManagerState(lsp_manager))
         .setup(move |app| {
             let handle = app.handle().clone();
             let mgr = mcp_manager_setup.clone();
@@ -182,6 +185,12 @@ pub fn run() {
                         let evicted = snap_reg.0.read().await.evict_default_idle().await;
                         if evicted > 0 {
                             println!("[System] 空闲快照管理器缓存已回收 {} 个", evicted);
+                        }
+                    }
+                    if let Some(lsp_mgr) = handle_for_gc.try_state::<LspManagerState>() {
+                        let evicted = lsp_mgr.0.evict_idle().await;
+                        if evicted > 0 {
+                            println!("[System] 空闲 LSP 语言服务已回收 {} 个", evicted);
                         }
                     }
                 }
@@ -351,6 +360,13 @@ pub fn run() {
             command::mcp::mcp_list_prompts,
             command::mcp::mcp_get_prompt,
             command::mcp::mcp_get_server_logs,
+            command::lsp::get_lsp_status,
+            command::lsp::save_lsp_settings,
+            command::lsp::install_lsp_server,
+            command::lsp::uninstall_lsp_server,
+            command::lsp::restart_lsp_servers,
+            command::lsp::start_lsp_server,
+            command::lsp::stop_lsp_server,
         ])
         .build(tauri::generate_context!())
         .expect("构建失败")
@@ -366,6 +382,12 @@ pub fn run() {
                 if let Some(mcp) = handle.try_state::<McpManagerState>() {
                     tauri::async_runtime::block_on(mcp.0.shutdown_all());
                     println!("[System] 已清理所有 MCP 服务进程");
+                }
+                if let Some(lsp) = handle.try_state::<LspManagerState>() {
+                    let count = tauri::async_runtime::block_on(lsp.0.shutdown_all());
+                    if count > 0 {
+                        println!("[System] 已清理 {} 个 LSP 语言服务进程", count);
+                    }
                 }
                 // 退出收尾：内存态会话落库 + 活跃 run 标记 Interrupted + 排空异步调试日志队列。
                 // 事件驱动检查点没有"进程退出"这一落库时机，此前直接关窗

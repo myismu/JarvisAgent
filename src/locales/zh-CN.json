@@ -637,6 +637,7 @@
       "presets": "模型预设",
       "prompts": "提示词",
       "tools": "工具",
+      "lsp": "语言服务",
       "about": "关于"
     },
     "appearance": {

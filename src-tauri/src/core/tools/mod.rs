@@ -31,6 +31,7 @@
 pub mod agent_tools;
 pub mod file_tools;
 pub mod framework;
+pub mod lsp_tools;
 pub mod notebook_tools;
 pub mod search_tools;
 pub mod shell_tools;
@@ -513,6 +514,7 @@ pub async fn dispatch_core_tool(
         "WriteFile" => file_tools::write_file(app, input, session_id).await,
         "EditFile" => file_tools::edit_file(app, input, session_id).await,
         "ApplyPatch" => file_tools::apply_patch(app, input, session_id).await,
+        "LspInspect" => lsp_tools::lsp_inspect(app, input, session_id).await,
 
         // Shell 工具
         // RunCommand：外层人审在上方 enforce 已完成（弹卡或会话允许放行），

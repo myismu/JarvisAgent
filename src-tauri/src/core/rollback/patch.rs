@@ -45,31 +45,7 @@ pub enum Patch {
     },
 }
 
-/// 文本差异（由多个 hunk 组成）
-#[derive(Clone, Debug, Serialize, Deserialize, Default, ts_rs::TS)]
-pub struct TextDiff {
-    pub hunks: Vec<DiffHunk>,
-}
-
-/// 差异块（一个连续的变更区域）
-#[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
-pub struct DiffHunk {
-    pub old_start: u32,
-    pub old_lines: u32,
-    pub new_start: u32,
-    pub new_lines: u32,
-    pub lines: Vec<DiffLine>,
-}
-
-/// 差异行类型
-#[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
-#[serde(tag = "type")]
-#[ts(tag = "type")]
-pub enum DiffLine {
-    Context { content: String },
-    Addition { content: String },
-    Deletion { content: String },
-}
+pub use crate::infra::types::models::{DiffHunk, DiffLine, TextDiff};
 
 /// 补丁摘要（用于统计展示）
 #[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]

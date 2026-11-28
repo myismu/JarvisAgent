@@ -26,6 +26,7 @@ const GENERAL_TOOLS: &[&str] = &[
     "ReadFile",
     "ReadFileSkeleton",
     "SymbolSearch",
+    "LspInspect",
     "WriteFile",
     "EditFile",
     "EditNotebook",
@@ -57,6 +58,7 @@ const VERIFICATION_TOOLS: &[&str] = &[
     "ReadFile",
     "ReadFileSkeleton",
     "SymbolSearch",
+    "LspInspect",
     "RunCommand",
     "CheckBackgroundCommand",
 ];

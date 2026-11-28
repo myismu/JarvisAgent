@@ -106,6 +106,32 @@ pub struct JarvisResult {
     pub thinking_notice_i18n_key: Option<String>,
 }
 
+/// 文本差异（由多个 hunk 组成；供回滚快照与前端 Diff 可视化共用）
+#[derive(Clone, Debug, Serialize, Deserialize, Default, ts_rs::TS)]
+pub struct TextDiff {
+    pub hunks: Vec<DiffHunk>,
+}
+
+/// 差异块（一个连续的变更区域，0-based 真实起止行号）
+#[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
+pub struct DiffHunk {
+    pub old_start: u32,
+    pub old_lines: u32,
+    pub new_start: u32,
+    pub new_lines: u32,
+    pub lines: Vec<DiffLine>,
+}
+
+/// 差异行类型
+#[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
+#[serde(tag = "type")]
+#[ts(tag = "type")]
+pub enum DiffLine {
+    Context { content: String },
+    Addition { content: String },
+    Deletion { content: String },
+}
+
 #[derive(Serialize, Clone, Debug)]
 pub struct ThinkingConfig {
     #[serde(skip_serializing_if = "Option::is_none")]

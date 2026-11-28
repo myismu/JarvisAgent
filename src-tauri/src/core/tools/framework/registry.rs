@@ -163,6 +163,7 @@ impl ToolRegistry {
             // 各模块注册自己的工具（渐进迁移，已迁移的模块在此注册）
             crate::core::tools::task_tools::register_tools(&mut registry);
             crate::core::tools::file_tools::register_tools(&mut registry);
+            crate::core::tools::lsp_tools::register_tools(&mut registry);
             crate::core::tools::notebook_tools::register_tools(&mut registry);
             crate::core::tools::search_tools::register_tools(&mut registry);
             crate::core::tools::shell_tools::register_tools(&mut registry);

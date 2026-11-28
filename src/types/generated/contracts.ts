@@ -1224,6 +1224,42 @@ combinedText: string, };
 
 export type McpServerStatusEvent = { serverName: string, status: McpServerStatus, toolCount: number, resourceCount: number, promptCount: number, lastError?: string, };
 
+export type LspLanguageOverride = { enabled: boolean, customPath?: string, };
+
+export type LspSettings = {
+/**
+ * 全局总开关（默认开启；未安装 Server 时自动优雅降级正则）
+ */
+enabled: boolean,
+/**
+ * 最大同时活跃 LSP 进程数（LRU 封顶，默认 2）
+ */
+maxActiveServers: number,
+/**
+ * 空闲自动回收超时（秒，默认 600 秒 = 10 分钟）
+ */
+idleTimeoutSecs: number,
+/**
+ * 各语言覆盖项（键为 "typescript" / "rust" / "python"）
+ */
+languages: { [key in string]?: LspLanguageOverride }, };
+
+export type ActiveLspInstanceView = { language: string, serverName: string, workspaceRoot: string, indexing: boolean, startedAt: number, };
+
+export type LspInstallProgressEvent = { language: string,
+/**
+ * `"started"` | `"log"` | `"completed"` | `"failed"`
+ */
+stage: string, message: string, };
+
+export type LspLanguageStatusView = { language: string, displayName: string, serverName: string, enabled: boolean,
+/**
+ * `"ready_custom"` | `"ready_system"` | `"ready_managed"` | `"missing"` | `"missing_runtime"`
+ */
+status: string, binaryPath?: string, customPath?: string, managedSizeBytes: number, runtimeHint?: string, };
+
+export type LspStatusResponse = { settings: LspSettings, languages: Array<LspLanguageStatusView>, activeInstances: Array<ActiveLspInstanceView>, };
+
 export type ResolveUserQuestionResult = { resolved: boolean, status: string, };
 
 export type ErrorCode = "INVALID_INPUT" | "NOT_FOUND" | "CONFLICT" | "PERMISSION_DENIED" | "CONFIG_ERROR" | "DATABASE_ERROR" | "NETWORK_ERROR" | "RATE_LIMITED" | "CANCELLED" | "INTERNAL_ERROR";

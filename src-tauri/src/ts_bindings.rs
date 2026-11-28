@@ -27,6 +27,7 @@ use crate::command::history::{
     AgentTurnSnapshot as HistoryTurnSnapshot, AgentTurnTokens as HistoryTurnTokens,
     PagedSessionMessages, SessionMessage,
 };
+use crate::command::lsp::{LspLanguageStatusView, LspStatusResponse};
 use crate::command::mcp::{McpPromptItemView, McpResourceItemView};
 use crate::command::permission::{
     PendingPermissionItem, PermissionResolvedPayload, PermissionStateView, ResolvePermissionResult,
@@ -35,6 +36,7 @@ use crate::command::permission::{
 use crate::command::prompt::{PromptDetail, PromptMeta};
 use crate::command::session::SessionThinkingSnapshot;
 use crate::command::tool::ToolMeta;
+use crate::core::lsp::{ActiveLspInstanceView, LspInstallProgressEvent};
 use crate::core::mcp::{
     CachedPromptArgument, McpImportItemResult, McpIsolation, McpPromptMessageView,
     McpPromptRenderResult, McpResourceReadResult, McpServerConfig, McpServerStatus,
@@ -62,7 +64,9 @@ use crate::core::session::{
     SessionUsageView, UsageBreakdown, UsageSource, UsageSourceBreakdown, UsageSourceView,
 };
 use crate::infra::background::{BackgroundTask, Notification as BackgroundTaskNotification};
-use crate::infra::config::app_config::{CustomWindowState, ThemeColorConfig, UiPreferences};
+use crate::infra::config::app_config::{
+    CustomWindowState, LspLanguageOverride, LspSettings, ThemeColorConfig, UiPreferences,
+};
 use crate::infra::config::config::{AgentConfig, AppConfig, ModelProfile};
 use crate::infra::llm::registry::{ModelCapabilities, ModelRegistryEntry};
 use crate::infra::shell_dialect::{ShellMode, ShellResolution, ShellSettings};
@@ -244,6 +248,13 @@ fn render_contracts_ts() -> String {
         McpPromptMessageView::decl(),
         McpPromptRenderResult::decl(),
         McpServerStatusEvent::decl(),
+        // LSP 语言服务配置与状态契约
+        LspLanguageOverride::decl(),
+        LspSettings::decl(),
+        ActiveLspInstanceView::decl(),
+        LspInstallProgressEvent::decl(),
+        LspLanguageStatusView::decl(),
+        LspStatusResponse::decl(),
         ResolveUserQuestionResult::decl(),
         // 统一跨端命令错误契约（infra/types/error.rs）
         ErrorCode::decl(),

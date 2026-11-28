@@ -272,6 +272,15 @@ pub const TOOL_POLICIES: &[(&str, ToolPolicy)] = &[
         },
     ),
     (
+        "LspInspect",
+        ToolPolicy {
+            class: READ_ONLY,
+            path_fields: &["path"],
+            command_field: None,
+            patch_field: None,
+        },
+    ),
+    (
         "SearchRepo",
         ToolPolicy {
             class: READ_ONLY,

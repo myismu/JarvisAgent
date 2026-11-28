@@ -186,6 +186,30 @@ pub(super) async fn record_patch_to_snapshot(
     persist_pending_patch(app, session_id, patch, message).await;
 }
 
+/// 写文件落盘后的 LSP 实时诊断联动（仅当对应语言 LSP 已在运行时生效，绝不冷启动）。
+pub(super) async fn notify_lsp_file_saved(
+    app: &tauri::AppHandle,
+    ws: Option<&std::path::Path>,
+    file_path: &str,
+    new_content: &str,
+) -> String {
+    let Some(ws) = ws else {
+        return String::new();
+    };
+    let Some(lsp_state) = app.try_state::<crate::core::lsp::LspManagerState>() else {
+        return String::new();
+    };
+    let path = std::path::Path::new(file_path);
+    let Some(language) = crate::core::lsp::LspLanguage::from_path(path) else {
+        return String::new();
+    };
+    let errors = lsp_state
+        .0
+        .notify_file_saved(ws, path, new_content)
+        .await;
+    crate::core::lsp::format_inline_error_diagnostics(language.server_name(), &errors)
+}
+
 pub async fn has_pending_patches(app: &tauri::AppHandle, session_id: &str) -> bool {
     if let Some(manager) = app.try_state::<SessionManager>() {
         let ctx = manager.get_or_create(session_id).await;

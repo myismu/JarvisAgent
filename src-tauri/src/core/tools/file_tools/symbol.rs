@@ -9,10 +9,14 @@ use crate::core::tools::framework::permission::ensure_read_path_permission;
 
 use super::common::{
     display_path, input_patterns, input_string_list, input_usize, is_locked_file_error,
-    is_search_skipped_extension, is_skippable_dir_name, passes_file_filters,
-    read_text_preserve_encoding, record_file_read, search_path_rank,
+    is_search_skipped_extension, passes_file_filters, read_text_preserve_encoding,
+    record_file_read, search_path_rank,
 };
+use super::walk::{build_project_walker, ProjectWalkOptions};
 use super::workspace::{get_workspace, resolve_exec_path, sandbox_missing_hint};
+use crate::core::lsp::uri::find_symbol_utf16_col;
+use crate::core::lsp::{LspLanguage, LspManagerState};
+use tauri::Manager;
 
 const FIND_SYMBOL_DEFAULT_LIMIT: usize = 50;
 const FIND_SYMBOL_MAX_LIMIT: usize = 200;
@@ -99,20 +103,170 @@ fn resolve_dir(dir: &str, workspace: Option<&Path>) -> PathBuf {
     }
 }
 
-fn symbol_regex(symbol: &str, pattern: &str) -> Option<regex::Regex> {
-    regex::Regex::new(&pattern.replace("{symbol}", &regex::escape(symbol))).ok()
+/// 预编译的符号正则匹配器：每次搜索只编译一次正则并复用，避免逐行重复 `Regex::new` 拖垮性能。
+struct CompiledSymbolMatcher<'a> {
+    symbol: &'a str,
+    word_boundary: Option<regex::Regex>,
+    ts_patterns: Vec<(regex::Regex, SymbolKind, u8)>,
+    rust_patterns: Vec<(regex::Regex, SymbolKind, u8)>,
+    generic_patterns: Vec<(regex::Regex, SymbolKind, u8)>,
 }
 
-fn match_patterns(
-    trimmed: &str,
-    symbol: &str,
-    patterns: &[(&str, SymbolKind, u8)],
-) -> Option<(SymbolKind, u8)> {
-    patterns.iter().find_map(|(pattern, kind, confidence)| {
-        symbol_regex(symbol, pattern)
-            .filter(|re| re.is_match(trimmed))
-            .map(|_| (*kind, *confidence))
-    })
+impl<'a> CompiledSymbolMatcher<'a> {
+    fn new(symbol: &'a str) -> Self {
+        let escaped = regex::escape(symbol);
+        let compile = |raw: &[(&str, SymbolKind, u8)]| -> Vec<(regex::Regex, SymbolKind, u8)> {
+            raw.iter()
+                .filter_map(|(pattern, kind, confidence)| {
+                    regex::Regex::new(&pattern.replace("{symbol}", &escaped))
+                        .ok()
+                        .map(|re| (re, *kind, *confidence))
+                })
+                .collect()
+        };
+
+        let ts_raw = [
+            (
+                r"^(?:export\s+)?(?:async\s+)?function\s+{symbol}\b",
+                SymbolKind::Function,
+                95,
+            ),
+            (
+                r"^(?:export\s+)?(?:const|let|var)\s+{symbol}\b",
+                SymbolKind::Variable,
+                90,
+            ),
+            (r"^(?:export\s+)?class\s+{symbol}\b", SymbolKind::Class, 95),
+            (
+                r"^(?:export\s+)?interface\s+{symbol}\b",
+                SymbolKind::Type,
+                95,
+            ),
+            (r"^(?:export\s+)?type\s+{symbol}\b", SymbolKind::Type, 95),
+            (r"^(?:export\s+)?enum\s+{symbol}\b", SymbolKind::Type, 90),
+        ];
+        let rust_raw = [
+            (
+                r"^(?:pub(?:\([^)]*\))?\s+)?fn\s+{symbol}\b",
+                SymbolKind::Function,
+                95,
+            ),
+            (
+                r"^(?:pub(?:\([^)]*\))?\s+)?struct\s+{symbol}\b",
+                SymbolKind::Type,
+                95,
+            ),
+            (
+                r"^(?:pub(?:\([^)]*\))?\s+)?enum\s+{symbol}\b",
+                SymbolKind::Type,
+                95,
+            ),
+            (
+                r"^(?:pub(?:\([^)]*\))?\s+)?trait\s+{symbol}\b",
+                SymbolKind::Type,
+                95,
+            ),
+            (
+                r"^(?:pub(?:\([^)]*\))?\s+)?mod\s+{symbol}\b",
+                SymbolKind::Type,
+                85,
+            ),
+            (r"^macro_rules!\s+{symbol}\b", SymbolKind::Function, 85),
+        ];
+        let generic_raw = [
+            (r"^def\s+{symbol}\b", SymbolKind::Function, 90),
+            (r"^class\s+{symbol}\b", SymbolKind::Class, 90),
+            (
+                r"^func\s+(?:\([^)]*\)\s*)?{symbol}\b",
+                SymbolKind::Function,
+                90,
+            ),
+            (
+                r"^(?:public|private|protected)?\s*(?:static\s+)?class\s+{symbol}\b",
+                SymbolKind::Class,
+                85,
+            ),
+            (
+                r"^(?:public|private|protected)?\s*(?:static\s+)?(?:async\s+)?[\w<>\[\], ?]+\s+{symbol}\s*\(",
+                SymbolKind::Function,
+                75,
+            ),
+        ];
+
+        Self {
+            symbol,
+            word_boundary: regex::Regex::new(&format!(r"\b{}\b", escaped)).ok(),
+            ts_patterns: compile(&ts_raw),
+            rust_patterns: compile(&rust_raw),
+            generic_patterns: compile(&generic_raw),
+        }
+    }
+
+    fn match_compiled(
+        trimmed: &str,
+        patterns: &[(regex::Regex, SymbolKind, u8)],
+    ) -> Option<(SymbolKind, u8)> {
+        patterns
+            .iter()
+            .find_map(|(re, kind, confidence)| re.is_match(trimmed).then_some((*kind, *confidence)))
+    }
+
+    fn detect_in_line(&self, path: &Path, line: &str) -> Option<(SymbolKind, u8)> {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with('#') {
+            return None;
+        }
+
+        let ext = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+
+        // 快速字面量预过滤：99.9% 不含目标符号的行直接 O(1) 跳过，不跑正则
+        // （仅 .vue 组件名按文件 stem 匹配时例外）
+        if !trimmed.contains(self.symbol) {
+            return if ext == "vue" {
+                vue_component_confidence(path, self.symbol)
+            } else {
+                None
+            };
+        }
+
+        match ext.as_str() {
+            "vue" => Self::match_compiled(trimmed, &self.ts_patterns)
+                .or_else(|| vue_component_confidence(path, self.symbol)),
+            "ts" | "tsx" | "js" | "jsx" => Self::match_compiled(trimmed, &self.ts_patterns),
+            "rs" => Self::match_compiled(trimmed, &self.rust_patterns),
+            _ => Self::match_compiled(trimmed, &self.generic_patterns),
+        }
+    }
+
+    fn classify_reference(&self, path: &Path, line: &str) -> Option<ReferenceKind> {
+        if !line.contains(self.symbol) {
+            return None;
+        }
+        let symbol_re = self.word_boundary.as_ref()?;
+        if !symbol_re.is_match(line) {
+            return None;
+        }
+
+        let trimmed = line.trim();
+        if trimmed.starts_with("import ")
+            || trimmed.starts_with("export ")
+            || trimmed.starts_with("use ")
+            || trimmed.starts_with("mod ")
+            || trimmed.contains(" from ")
+        {
+            return Some(ReferenceKind::ImportExport);
+        }
+
+        if self.detect_in_line(path, line).is_some() {
+            return Some(ReferenceKind::PossibleDefinition);
+        }
+
+        Some(ReferenceKind::PossibleReference)
+    }
 }
 
 fn vue_component_confidence(path: &Path, symbol: &str) -> Option<(SymbolKind, u8)> {
@@ -120,118 +274,64 @@ fn vue_component_confidence(path: &Path, symbol: &str) -> Option<(SymbolKind, u8
     (stem == symbol).then_some((SymbolKind::Component, 70))
 }
 
+#[cfg(test)]
 fn detect_symbol_in_line(path: &Path, line: &str, symbol: &str) -> Option<(SymbolKind, u8)> {
+    CompiledSymbolMatcher::new(symbol).detect_in_line(path, line)
+}
+
+/// 单条符号/引用结果的行预览上限（字符数），防止压缩 JS 或超长单行撑爆界面与模型上下文。
+const MAX_LINE_PREVIEW_CHARS: usize = 240;
+
+/// 按字符安全截断单行预览，避免在多字节 UTF-8 中文字符中间切片。
+fn truncate_line_preview(line: &str, max_chars: usize) -> String {
     let trimmed = line.trim();
-    if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with('#') {
-        return None;
-    }
-
-    let ext = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .unwrap_or("")
-        .to_lowercase();
-
-    let ts_patterns = [
-        (
-            r"^(?:export\s+)?(?:async\s+)?function\s+{symbol}\b",
-            SymbolKind::Function,
-            95,
-        ),
-        (
-            r"^(?:export\s+)?(?:const|let|var)\s+{symbol}\b",
-            SymbolKind::Variable,
-            90,
-        ),
-        (r"^(?:export\s+)?class\s+{symbol}\b", SymbolKind::Class, 95),
-        (
-            r"^(?:export\s+)?interface\s+{symbol}\b",
-            SymbolKind::Type,
-            95,
-        ),
-        (r"^(?:export\s+)?type\s+{symbol}\b", SymbolKind::Type, 95),
-        (r"^(?:export\s+)?enum\s+{symbol}\b", SymbolKind::Type, 90),
-    ];
-    let rust_patterns = [
-        (
-            r"^(?:pub(?:\([^)]*\))?\s+)?fn\s+{symbol}\b",
-            SymbolKind::Function,
-            95,
-        ),
-        (
-            r"^(?:pub(?:\([^)]*\))?\s+)?struct\s+{symbol}\b",
-            SymbolKind::Type,
-            95,
-        ),
-        (
-            r"^(?:pub(?:\([^)]*\))?\s+)?enum\s+{symbol}\b",
-            SymbolKind::Type,
-            95,
-        ),
-        (
-            r"^(?:pub(?:\([^)]*\))?\s+)?trait\s+{symbol}\b",
-            SymbolKind::Type,
-            95,
-        ),
-        (
-            r"^(?:pub(?:\([^)]*\))?\s+)?mod\s+{symbol}\b",
-            SymbolKind::Type,
-            85,
-        ),
-        (r"^macro_rules!\s+{symbol}\b", SymbolKind::Function, 85),
-    ];
-    let generic_patterns = [
-        (r"^def\s+{symbol}\b", SymbolKind::Function, 90),
-        (r"^class\s+{symbol}\b", SymbolKind::Class, 90),
-        (
-            r"^func\s+(?:\([^)]*\)\s*)?{symbol}\b",
-            SymbolKind::Function,
-            90,
-        ),
-        (
-            r"^(?:public|private|protected)?\s*(?:static\s+)?class\s+{symbol}\b",
-            SymbolKind::Class,
-            85,
-        ),
-        (
-            r"^(?:public|private|protected)?\s*(?:static\s+)?(?:async\s+)?[\w<>\[\], ?]+\s+{symbol}\s*\(",
-            SymbolKind::Function,
-            75,
-        ),
-    ];
-
-    match ext.as_str() {
-        "vue" => match_patterns(trimmed, symbol, &ts_patterns)
-            .or_else(|| vue_component_confidence(path, symbol)),
-        "ts" | "tsx" | "js" | "jsx" => match_patterns(trimmed, symbol, &ts_patterns),
-        "rs" => match_patterns(trimmed, symbol, &rust_patterns),
-        _ => match_patterns(trimmed, symbol, &generic_patterns),
+    let mut chars = trimmed.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}...", prefix)
+    } else {
+        prefix
     }
 }
 
-fn collect_files_with_options(dir: &Path, ignore_dirs: &[String], files: &mut Vec<PathBuf>) {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(_) => return,
-    };
+/// 依赖锁文件体积大且不含手写源码符号，符号搜索阶段直接跳过。
+fn is_lockfile_name(file_name: &str) -> bool {
+    matches!(
+        file_name,
+        "Cargo.lock" | "package-lock.json" | "pnpm-lock.yaml" | "yarn.lock" | "bun.lockb"
+    )
+}
 
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let file_name = path.file_name().unwrap_or_default().to_string_lossy();
-        if is_skippable_dir_name(&file_name, ignore_dirs) {
+/// 符号搜索专用的非源码数据文件扩展名排除（如 JSONL 运行日志、SQLite 数据库）。
+fn is_symbol_skipped_extension(ext: &str) -> bool {
+    matches!(
+        ext.to_lowercase().as_str(),
+        "jsonl" | "log" | "db" | "sqlite" | "sqlite3" | "wal" | "shm" | "map"
+    )
+}
+
+fn collect_files_with_options(dir: &Path, ignore_dirs: &[String], files: &mut Vec<PathBuf>) {
+    // 叠加 logs 作为无 .gitignore 仓库的兜底忽略目录；
+    // 若用户显式传 dir: "logs"，统一遍历器在 depth == 0 不会剪枝，仍可正常穿透。
+    let mut effective_ignores = ignore_dirs.to_vec();
+    effective_ignores.push("logs".to_string());
+    let walk_opts = ProjectWalkOptions::for_symbol_search(&effective_ignores);
+
+    for entry in build_project_walker(dir, &walk_opts).flatten() {
+        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
             continue;
         }
-
-        if path.is_dir() {
-            collect_files_with_options(&path, ignore_dirs, files);
-        } else if path.is_file() {
-            if let Some(ext) = path.extension().and_then(|ext| ext.to_str()) {
-                if is_search_skipped_extension(ext) {
-                    continue;
-                }
-            }
-            files.push(path);
+        let path = entry.into_path();
+        let file_name = path.file_name().unwrap_or_default().to_string_lossy();
+        if is_lockfile_name(&file_name) {
+            continue;
         }
+        if let Some(ext) = path.extension().and_then(|ext| ext.to_str()) {
+            if is_search_skipped_extension(ext) || is_symbol_skipped_extension(ext) {
+                continue;
+            }
+        }
+        files.push(path);
     }
 }
 
@@ -253,27 +353,9 @@ fn passes_options(path: &Path, base: &Path, options: &SymbolSearchOptions<'_>) -
     )
 }
 
+#[cfg(test)]
 fn classify_reference(path: &Path, line: &str, symbol: &str) -> Option<ReferenceKind> {
-    let symbol_re = symbol_regex(symbol, r"\b{symbol}\b")?;
-    if !symbol_re.is_match(line) {
-        return None;
-    }
-
-    let trimmed = line.trim();
-    if trimmed.starts_with("import ")
-        || trimmed.starts_with("export ")
-        || trimmed.starts_with("use ")
-        || trimmed.starts_with("mod ")
-        || trimmed.contains(" from ")
-    {
-        return Some(ReferenceKind::ImportExport);
-    }
-
-    if detect_symbol_in_line(path, line, symbol).is_some() {
-        return Some(ReferenceKind::PossibleDefinition);
-    }
-
-    Some(ReferenceKind::PossibleReference)
+    CompiledSymbolMatcher::new(symbol).classify_reference(path, line)
 }
 
 fn find_reference_candidates(
@@ -286,6 +368,7 @@ fn find_reference_candidates(
         return Vec::new();
     }
 
+    let matcher = CompiledSymbolMatcher::new(symbol);
     let mut files = Vec::new();
     if dir.is_file() {
         files.push(dir.to_path_buf());
@@ -300,14 +383,17 @@ fn find_reference_candidates(
         let Ok(decoded) = read_text_preserve_encoding(&path) else {
             continue;
         };
+        if !decoded.content.contains(symbol) {
+            continue;
+        }
         for (idx, line) in decoded.content.lines().enumerate() {
-            let Some(kind) = classify_reference(&path, line, symbol) else {
+            let Some(kind) = matcher.classify_reference(&path, line) else {
                 continue;
             };
             candidates.push(ReferenceCandidate {
                 path: path.clone(),
                 line_number: idx + 1,
-                line: line.trim().to_string(),
+                line: truncate_line_preview(line, MAX_LINE_PREVIEW_CHARS),
                 kind,
             });
             if candidates.len() >= limit {
@@ -329,6 +415,7 @@ fn find_symbol_candidates(
         return Vec::new();
     }
 
+    let matcher = CompiledSymbolMatcher::new(symbol);
     let mut files = Vec::new();
     if dir.is_file() {
         files.push(dir.to_path_buf());
@@ -343,8 +430,16 @@ fn find_symbol_candidates(
         let Ok(decoded) = read_text_preserve_encoding(&path) else {
             continue;
         };
+        let is_vue_match = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("vue"))
+            && vue_component_confidence(&path, symbol).is_some();
+        if !is_vue_match && !decoded.content.contains(symbol) {
+            continue;
+        }
         for (idx, line) in decoded.content.lines().enumerate() {
-            let Some((kind, confidence)) = detect_symbol_in_line(&path, line, symbol) else {
+            let Some((kind, confidence)) = matcher.detect_in_line(&path, line) else {
                 continue;
             };
             if !kind_matches(kind, expected_kind) {
@@ -353,7 +448,7 @@ fn find_symbol_candidates(
             candidates.push(SymbolCandidate {
                 path: path.clone(),
                 line_number: idx + 1,
-                signature: line.trim().to_string(),
+                signature: truncate_line_preview(line, MAX_LINE_PREVIEW_CHARS),
                 kind,
                 confidence,
             });
@@ -367,8 +462,11 @@ fn find_symbol_candidates(
 
 fn find_symbol_in_file(path: &Path, symbol: &str) -> Option<(usize, SymbolKind, u8)> {
     let decoded = read_text_preserve_encoding(path).ok()?;
+    let matcher = CompiledSymbolMatcher::new(symbol);
     decoded.content.lines().enumerate().find_map(|(idx, line)| {
-        detect_symbol_in_line(path, line, symbol).map(|(kind, confidence)| (idx, kind, confidence))
+        matcher
+            .detect_in_line(path, line)
+            .map(|(kind, confidence)| (idx, kind, confidence))
     })
 }
 
@@ -447,6 +545,223 @@ pub async fn symbol_search(
     }
 }
 
+/// 尝试通过本地 LSP 执行精确引用查找；未命中、索引中或不可用时返回 `None` 供上层无感降级正则。
+async fn try_lsp_references(
+    app: &tauri::AppHandle,
+    ws: Option<&Path>,
+    input: &serde_json::Value,
+    symbol: &str,
+    limit: usize,
+) -> Option<String> {
+    let ws = ws?;
+    let lsp_state = app.try_state::<LspManagerState>()?;
+    let raw_path = input["path"]
+        .as_str()
+        .or_else(|| input["file_path"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let line_1 = input["line"].as_u64().filter(|&l| l >= 1)?;
+
+    let exec_path = resolve_exec_path(raw_path, Some(ws));
+    let file_path = Path::new(&exec_path);
+    let language = LspLanguage::from_path(file_path)?;
+    let client = lsp_state.0.get_or_start(ws, language).await?;
+
+    let content = tokio::fs::read_to_string(file_path).await.ok()?;
+    let target_line = content.lines().nth((line_1 - 1) as usize)?;
+    let col_0 = find_symbol_utf16_col(target_line, symbol).unwrap_or(0);
+
+    let locs = client
+        .references(file_path, (line_1 - 1) as u32, col_0, true)
+        .await
+        .ok()?;
+    if locs.is_empty() {
+        // 正在建索引时宁可回退正则，也不把“索引未完成”误报成“零引用”
+        if client.is_indexing() {
+            return None;
+        }
+        return None;
+    }
+
+    let mut out = format!(
+        "[LSP · {}] Found {} semantic reference(s) for '{}':\n",
+        client.server_name,
+        locs.len().min(limit),
+        symbol
+    );
+    for loc in locs.into_iter().take(limit) {
+        let preview = read_single_line(&loc.path, loc.line as usize).unwrap_or_default();
+        out.push_str(&format!(
+            "{}:{} [lsp_reference] {}\n",
+            display_path(&loc.path),
+            loc.line + 1,
+            preview.trim()
+        ));
+    }
+    Some(out)
+}
+
+/// 尝试通过本地 LSP 执行精确定义查找（支持 `path + line` 跳转或 `workspace/symbol` 全局查找）。
+async fn try_lsp_definition(
+    app: &tauri::AppHandle,
+    ws: Option<&Path>,
+    input: &serde_json::Value,
+    symbol: &str,
+    limit: usize,
+) -> Option<String> {
+    let ws = ws?;
+    let lsp_state = app.try_state::<LspManagerState>()?;
+
+    // 路径 1：提供了 path + line，直接走 textDocument/definition
+    if let (Some(raw_path), Some(line_1)) = (
+        input["path"]
+            .as_str()
+            .or_else(|| input["file_path"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        input["line"].as_u64().filter(|&l| l >= 1),
+    ) {
+        let exec_path = resolve_exec_path(raw_path, Some(ws));
+        let file_path = Path::new(&exec_path);
+        if let Some(language) = LspLanguage::from_path(file_path) {
+            if let Some(client) = lsp_state.0.get_or_start(ws, language).await {
+                if let Ok(content) = tokio::fs::read_to_string(file_path).await {
+                    if let Some(target_line) = content.lines().nth((line_1 - 1) as usize) {
+                        let col_0 = find_symbol_utf16_col(target_line, symbol).unwrap_or(0);
+                        if let Ok(locs) = client
+                            .definition(file_path, (line_1 - 1) as u32, col_0)
+                            .await
+                        {
+                            if !locs.is_empty() {
+                                let mut out = format!(
+                                    "[LSP · {}] Found {} definition(s) for '{}':\n",
+                                    client.server_name,
+                                    locs.len().min(limit),
+                                    symbol
+                                );
+                                for loc in locs.into_iter().take(limit) {
+                                    let preview =
+                                        read_single_line(&loc.path, loc.line as usize).unwrap_or_default();
+                                    out.push_str(&format!(
+                                        "{}:{} [lsp_definition] {}\n",
+                                        display_path(&loc.path),
+                                        loc.line + 1,
+                                        preview.trim()
+                                    ));
+                                }
+                                return Some(out);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 路径 2：仅有 symbol，先查当前项目已运行的全部 LSP（兼容 Tauri 等 TS+Rust 混合仓库），
+    // 再按显式 file_type 或项目结构（含 src-tauri/Cargo.toml）懒启动查询
+    let explicit_lang = input["type"]
+        .as_str()
+        .or_else(|| input["file_type"].as_str())
+        .and_then(LspLanguage::from_id);
+
+    let mut candidate_clients = Vec::new();
+    if let Some(lang) = explicit_lang {
+        if let Some(client) = lsp_state.0.get_or_start(ws, lang).await {
+            candidate_clients.push(client);
+        }
+    } else {
+        // 1) 优先查已热启动的实例（0 冷启动延迟）
+        let running = lsp_state.0.running_clients_for_workspace(ws).await;
+        let mut seen_langs = std::collections::HashSet::new();
+        for c in running {
+            seen_langs.insert(c.language);
+            candidate_clients.push(c);
+        }
+        // 2) 若尚未启动任何实例，优先按入参 dir（如 src-tauri）推断候选语言，避免跨语言误启；
+        //    子目录无语言标记时再回退到工作区根目录探测
+        if candidate_clients.is_empty() {
+            let raw_dir = input["dir"].as_str().unwrap_or(".");
+            let scoped_dir = resolve_dir(raw_dir, Some(ws));
+            let inferred = infer_workspace_languages(&scoped_dir);
+            let target_langs = if !inferred.is_empty() {
+                inferred
+            } else {
+                infer_workspace_languages(ws)
+            };
+            for lang in target_langs {
+                if seen_langs.insert(lang) {
+                    if let Some(client) = lsp_state.0.get_or_start(ws, lang).await {
+                        candidate_clients.push(client);
+                    }
+                }
+            }
+        }
+    }
+
+    for client in candidate_clients {
+        let Ok(syms) = client.workspace_symbol(symbol).await else {
+            continue;
+        };
+        let exact_or_prefix: Vec<_> = syms
+            .into_iter()
+            .filter(|s| s.name == symbol || s.name.ends_with(&format!("::{symbol}")))
+            .take(limit)
+            .collect();
+        if exact_or_prefix.is_empty() {
+            continue;
+        }
+
+        let mut out = format!(
+            "[LSP · {}] Found {} symbol definition(s) for '{}':\n",
+            client.server_name,
+            exact_or_prefix.len(),
+            symbol
+        );
+        for sym in exact_or_prefix {
+            let preview = read_single_line(&sym.path, sym.line.saturating_sub(1) as usize)
+                .unwrap_or_default();
+            let container = sym
+                .container_name
+                .as_deref()
+                .map(|c| format!(" in {}", c))
+                .unwrap_or_default();
+            out.push_str(&format!(
+                "{}:{} [{}{}] {}\n",
+                display_path(&sym.path),
+                sym.line,
+                sym.kind,
+                container,
+                preview.trim()
+            ));
+        }
+        return Some(out);
+    }
+
+    None
+}
+
+fn infer_workspace_languages(ws: &Path) -> Vec<LspLanguage> {
+    let mut langs = Vec::new();
+    if ws.join("Cargo.toml").exists() || ws.join("src-tauri").join("Cargo.toml").exists() {
+        langs.push(LspLanguage::Rust);
+    }
+    if ws.join("tsconfig.json").exists() || ws.join("package.json").exists() {
+        langs.push(LspLanguage::TypeScript);
+    }
+    if ws.join("pyproject.toml").exists() || ws.join("requirements.txt").exists() {
+        langs.push(LspLanguage::Python);
+    }
+    langs
+}
+
+fn read_single_line(path: &Path, line_0: usize) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    text.lines()
+        .nth(line_0)
+        .map(|l| truncate_line_preview(l, MAX_LINE_PREVIEW_CHARS))
+}
+
 pub async fn find_references(
     app: &tauri::AppHandle,
     input: &serde_json::Value,
@@ -468,6 +783,11 @@ pub async fn find_references(
         return framework::ToolCallResult::error(e);
     }
 
+    // 优先走本地 LSP 语义引用查询；不可用或索引中时无感降级回正则引擎
+    if let Some(lsp_result) = try_lsp_references(app, ws.as_deref(), input, symbol, limit).await {
+        return framework::ToolCallResult::ok(lsp_result);
+    }
+
     let search_dir = resolve_dir(dir, ws.as_deref());
     // 目录不存在就明确报错：静默返回"未找到"会把"路径写错"伪装成"符号不存在"
     if !search_dir.exists() {
@@ -481,14 +801,20 @@ pub async fn find_references(
     let ignore_dirs = input_string_list(input, "ignore_dirs");
     let file_type = input["type"]
         .as_str()
-        .or_else(|| input["file_type"].as_str());
-    let options = SymbolSearchOptions {
-        include_patterns: &include_patterns,
-        exclude_patterns: &exclude_patterns,
-        ignore_dirs: &ignore_dirs,
-        file_type,
-    };
-    let candidates = find_reference_candidates(&search_dir, symbol, limit, &options);
+        .or_else(|| input["file_type"].as_str())
+        .map(ToString::to_string);
+    let symbol_owned = symbol.to_string();
+    let candidates = tokio::task::spawn_blocking(move || {
+        let options = SymbolSearchOptions {
+            include_patterns: &include_patterns,
+            exclude_patterns: &exclude_patterns,
+            ignore_dirs: &ignore_dirs,
+            file_type: file_type.as_deref(),
+        };
+        find_reference_candidates(&search_dir, &symbol_owned, limit, &options)
+    })
+    .await
+    .unwrap_or_default();
     if candidates.is_empty() {
         return framework::ToolCallResult::ok(format!("未找到符号引用: {}", symbol));
     }
@@ -532,6 +858,11 @@ pub async fn find_symbol(
         return framework::ToolCallResult::error(e);
     }
 
+    // 优先走本地 LSP 语义定义查询；不可用或索引中时无感降级回正则引擎
+    if let Some(lsp_result) = try_lsp_definition(app, ws.as_deref(), input, symbol, limit).await {
+        return framework::ToolCallResult::ok(lsp_result);
+    }
+
     let search_dir = resolve_dir(dir, ws.as_deref());
     // 同上：目录不存在时显式报错，避免与"符号确实不存在"混淆
     if !search_dir.exists() {
@@ -545,14 +876,20 @@ pub async fn find_symbol(
     let ignore_dirs = input_string_list(input, "ignore_dirs");
     let file_type = input["type"]
         .as_str()
-        .or_else(|| input["file_type"].as_str());
-    let options = SymbolSearchOptions {
-        include_patterns: &include_patterns,
-        exclude_patterns: &exclude_patterns,
-        ignore_dirs: &ignore_dirs,
-        file_type,
-    };
-    let candidates = find_symbol_candidates(&search_dir, symbol, expected_kind, limit, &options);
+        .or_else(|| input["file_type"].as_str())
+        .map(ToString::to_string);
+    let symbol_owned = symbol.to_string();
+    let candidates = tokio::task::spawn_blocking(move || {
+        let options = SymbolSearchOptions {
+            include_patterns: &include_patterns,
+            exclude_patterns: &exclude_patterns,
+            ignore_dirs: &ignore_dirs,
+            file_type: file_type.as_deref(),
+        };
+        find_symbol_candidates(&search_dir, &symbol_owned, expected_kind, limit, &options)
+    })
+    .await
+    .unwrap_or_default();
     if candidates.is_empty() {
         return framework::ToolCallResult::ok(format!("未找到符号定义: {}", symbol));
     }

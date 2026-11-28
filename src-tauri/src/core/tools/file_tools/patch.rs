@@ -726,17 +726,23 @@ pub async fn apply_patch(
     }
 
     let mut ui_diffs = Vec::new();
+    let mut lsp_diags = String::new();
     for plan in planned {
         let resolved = resolve_patch_path(&plan.loaded.path, ws.as_deref());
+        let resolved_str = resolved.to_string_lossy().into_owned();
         // 写入成功 → 刷新认知为补丁后的新版本（新建文件同样记录），
         // 后续 EditFile / 再打补丁不会因这次写入被误判为外部修改
-        record_file_read(
+        record_file_read(app, session_id, &resolved_str, &plan.new_content).await;
+        let diag = super::workspace::notify_lsp_file_saved(
             app,
-            session_id,
-            &resolved.to_string_lossy(),
+            ws.as_deref(),
+            &resolved_str,
             &plan.new_content,
         )
         .await;
+        if !diag.is_empty() {
+            lsp_diags.push_str(&format!("\n[文件 {}]{}", plan.loaded.path, diag));
+        }
         ui_diffs.push(super::diff::build_file_diff_view(
             &plan.loaded.path,
             if plan.loaded.existed {
@@ -769,7 +775,9 @@ pub async fn apply_patch(
         .await;
     }
 
-    framework::ToolCallResult::ok(format_preview(&previews, false)).with_ui_diffs(ui_diffs)
+    let mut result_text = format_preview(&previews, false);
+    result_text.push_str(&lsp_diags);
+    framework::ToolCallResult::ok(result_text).with_ui_diffs(ui_diffs)
 }
 
 #[cfg(test)]

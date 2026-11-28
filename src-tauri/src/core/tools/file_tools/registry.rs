@@ -208,6 +208,7 @@ crate::define_tools! {
                         "limit": {"type": "integer", "description": "最大返回结果数：definition 默认 50/上限 200，references 默认 100/上限 500"},
                         "include": {"type": "string", "description": "可选。include glob 过滤，例如 src/**/*.rs"},
                         "exclude": {"type": "string", "description": "可选。exclude glob 过滤"},
+                        "line": {"type": "integer", "description": "可选。提供 path + line（1-based 行号）时优先通过本地 LSP 执行精确语义定义或引用查找"},
                         "type": {"type": "string", "description": "可选。文件类型过滤，例如 rust、typescript、vue"},
                         "ignore_dirs": {"type": ["string", "array"], "items": {"type": "string"}, "description": "可选。额外忽略目录"}
                     },

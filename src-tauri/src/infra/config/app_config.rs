@@ -420,6 +420,66 @@ impl UiPreferences {
 }
 
 /// 顶层配置文件结构（对应 `data/app-config.json`）
+/// 单个语言服务的覆盖配置（启用开关 + 可选自定义二进制路径）
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct LspLanguageOverride {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub custom_path: Option<String>,
+}
+
+impl Default for LspLanguageOverride {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            custom_path: None,
+        }
+    }
+}
+
+/// LSP 语言服务全局持久化配置（落在 `app-config.json` 的 `lsp` 字段）
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct LspSettings {
+    /// 全局总开关（默认开启；未安装 Server 时自动优雅降级正则）
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// 最大同时活跃 LSP 进程数（LRU 封顶，默认 2）
+    #[serde(default = "default_lsp_max_active_servers")]
+    pub max_active_servers: usize,
+    /// 空闲自动回收超时（秒，默认 600 秒 = 10 分钟）
+    #[serde(default = "default_lsp_idle_timeout_secs")]
+    #[ts(type = "number")]
+    pub idle_timeout_secs: u64,
+    /// 各语言覆盖项（键为 "typescript" / "rust" / "python"）
+    #[serde(default)]
+    pub languages: HashMap<String, LspLanguageOverride>,
+}
+
+fn default_lsp_max_active_servers() -> usize {
+    2
+}
+
+fn default_lsp_idle_timeout_secs() -> u64 {
+    600
+}
+
+impl Default for LspSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_active_servers: default_lsp_max_active_servers(),
+            idle_timeout_secs: default_lsp_idle_timeout_secs(),
+            languages: HashMap::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AppConfigFile {
@@ -449,6 +509,9 @@ pub(crate) struct AppConfigFile {
     /// 技能开关则立即生效（它只改运行时数据、不碰 schema）。
     #[serde(default)]
     pub(crate) tools: HashMap<String, bool>,
+    /// LSP 语言服务配置（总开关、进程池上限、空闲回收与单语言覆盖）
+    #[serde(default)]
+    pub(crate) lsp: LspSettings,
 }
 
 fn app_config_path() -> PathBuf {
@@ -652,6 +715,25 @@ pub fn set_skill_activation(skill_name: &str, active: bool) -> Result<(), String
 /// 读取 Shell 设置（未配置时为 PowerShell 模式）
 pub fn get_shell_settings() -> ShellSettings {
     read_file().shell
+}
+
+// ── LSP 语言服务设置 ──
+
+/// 读取 LSP 设置（未配置时返回安全默认值）
+pub fn get_lsp_settings() -> LspSettings {
+    let mut settings = read_file().lsp;
+    settings.max_active_servers = settings.max_active_servers.clamp(1, 6);
+    settings.idle_timeout_secs = settings.idle_timeout_secs.clamp(60, 3600);
+    settings
+}
+
+/// 持久化 LSP 设置（自动收敛边界值）
+pub fn save_lsp_settings(mut settings: LspSettings) -> Result<(), String> {
+    settings.max_active_servers = settings.max_active_servers.clamp(1, 6);
+    settings.idle_timeout_secs = settings.idle_timeout_secs.clamp(60, 3600);
+    update_file(|file| {
+        file.lsp = settings;
+    })
 }
 
 /// 保存 Shell 设置。只写配置，**不热切换**：需要重启应用后生效。

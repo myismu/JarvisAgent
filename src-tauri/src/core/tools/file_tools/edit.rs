@@ -508,7 +508,7 @@ pub async fn edit_file(
                         &updated_content,
                     );
 
-                    let ok_msg = if is_batch {
+                    let mut ok_msg = if is_batch {
                         format!(
                             "成功: 在 {} 中批量替换了 {} 处（{} 条编辑）",
                             path,
@@ -523,6 +523,14 @@ pub async fn edit_file(
                     } else {
                         format!("成功编辑 {}", path)
                     };
+                    let lsp_diag = super::workspace::notify_lsp_file_saved(
+                        app,
+                        ws.as_deref(),
+                        &path,
+                        &updated_content,
+                    )
+                    .await;
+                    ok_msg.push_str(&lsp_diag);
                     framework::ToolCallResult::ok(ok_msg).with_ui_diffs(vec![ui_diff])
                 }
                 Err(e) => {

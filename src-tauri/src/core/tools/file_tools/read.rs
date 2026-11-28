@@ -317,6 +317,12 @@ pub async fn read_file_skeleton(
     if let Some(err_msg) = binary_file_read_error(file_path) {
         return framework::ToolCallResult::error(err_msg);
     }
+
+    // 优先通过已就绪的本地 LSP 提取精确层级符号树；未安装或不可用时无感降级回正则骨架
+    if let Some(lsp_skeleton) = try_lsp_document_skeleton(app, ws.as_deref(), file_path).await {
+        return framework::ToolCallResult::ok(lsp_skeleton);
+    }
+
     match read_text_preserve_encoding(&path) {
         Ok(decoded) => {
             let content = decoded.content;
@@ -347,6 +353,51 @@ pub async fn read_file_skeleton(
             }
         }
     }
+}
+
+/// 尝试通过本地 LSP 的 `documentSymbol` 提取精确层级骨架；未就绪时返回 `None` 供正则兜底。
+async fn try_lsp_document_skeleton(
+    app: &tauri::AppHandle,
+    ws: Option<&std::path::Path>,
+    file_path: &std::path::Path,
+) -> Option<String> {
+    use crate::core::lsp::{LspDocumentSymbol, LspLanguage, LspManagerState};
+    use tauri::Manager;
+
+    let ws = ws?;
+    let language = LspLanguage::from_path(file_path)?;
+    let lsp_state = app.try_state::<LspManagerState>()?;
+    let client = lsp_state.0.get_or_start(ws, language).await?;
+    let symbols = client.document_symbols(file_path).await.ok()?;
+    if symbols.is_empty() {
+        return None;
+    }
+
+    fn render_tree(out: &mut String, items: &[LspDocumentSymbol], depth: usize) {
+        let indent = "  ".repeat(depth);
+        for sym in items {
+            let detail = sym
+                .detail
+                .as_deref()
+                .map(|d| format!(" — {}", d))
+                .unwrap_or_default();
+            out.push_str(&format!(
+                "{}[{}-{}] {} {}{}\n",
+                indent, sym.start_line, sym.end_line, sym.kind, sym.name, detail
+            ));
+            if !sym.children.is_empty() {
+                render_tree(out, &sym.children, depth + 1);
+            }
+        }
+    }
+
+    let mut out = format!(
+        "[File: {}] [LSP · {}]\n",
+        file_path.display(),
+        client.server_name
+    );
+    render_tree(&mut out, &symbols, 0);
+    Some(out)
 }
 
 #[cfg(test)]
