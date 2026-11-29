@@ -1,19 +1,20 @@
 /**
  * # events.ts — 前端强类型 Tauri 事件契约层
  *
- * 集中声明 Rust 后端向前端广播的全部事件名与载荷（Payload）映射表 `EventMap`，
- * 并提供强类型监听封装 `listenTyped()`，消灭散落各处的 `listen<any>` 与 `on<any>`。
+ * 集中声明 Rust 后端推送事件与前端跨窗口业务事件的「事件名 -> 载荷类型」映射表 `EventMap`，
+ * 并提供强类型监听封装 `listenTyped()` 与强类型广播封装 `emitTyped()`，消灭散落各处的裸 `listen<any>`。
  *
  * ## Key Exports
- * - `EventMap`: 事件名 -> 强类型载荷映射表（全部对齐 `src/types/generated/contracts.ts`）
- * - `AgentEventName`: 合法事件名联合类型
+ * - `EventMap`: 事件名 -> 强类型载荷映射表（与 Rust 侧事件源和跨窗口通信 100% 对齐）
+ * - `AgentEventName`: 合法业务事件名联合类型
  * - `listenTyped()`: 强类型 Tauri `listen` 封装（按事件名自动推导 handler 载荷类型）
+ * - `emitTyped()`: 强类型 Tauri `emit` 封装（用于前端跨窗口事件广播）
  *
  * ## Dependencies
  * - Internal: `@/types`
  * - External: `@tauri-apps/api/event`
  */
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import type { Event, UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AgentReadOnlyChangedEvent,
@@ -23,6 +24,7 @@ import type {
   AgentWorkModeChangedEvent,
   ApprovalModeChangedEvent,
   BackgroundFailedEvent,
+  BackgroundTaskNotification,
   BgCompactingChangedEvent,
   ChatContentEvent,
   ChatStreamEvent,
@@ -32,6 +34,7 @@ import type {
   ChatTurnEndEvent,
   ChatTurnStartEvent,
   CheckpointCreatedEvent,
+  LspInstallProgressEvent,
   McpServerStatusEvent,
   MemoryUpdatedEvent,
   PermissionRequest,
@@ -43,6 +46,7 @@ import type {
   SessionContextSnapshot,
   SessionMessagesChangedEvent,
   SessionThinkingModeChangedEvent,
+  SessionThinkingSnapshot,
   SessionUsageUpdatedPayload,
   SnapshotCreatedEvent,
   SubAgentRun,
@@ -73,9 +77,35 @@ export type AgentStepEventPayload =
   | (AgentStepEvent & { isSubAgent?: boolean })
   | (Omit<AgentStep, "timestamp"> & { sessionId?: string; isSubAgent?: boolean });
 
+/** `session-compacted` 跨窗口事件载荷（上下文压缩完成后通知主窗口刷新） */
+export interface SessionCompactedEvent {
+  sessionId: string;
+}
+
+/** `open-subagent-chat` 跨窗口事件载荷（监控窗口点击子代理时通知主窗口定位对话） */
+export interface OpenSubAgentChatEvent {
+  runId: string;
+  sessionId: string;
+}
+
+/** `monitor-session-changed` 跨窗口事件载荷（主窗口切换会话时同步监控窗口） */
+export interface MonitorSessionChangedEvent {
+  sessionId: string | null;
+}
+
+/** `monitor-theme-changed` 跨窗口事件载荷（主窗口切换明暗主题时同步监控窗口） */
+export interface MonitorThemeChangedEvent {
+  isDark: boolean;
+}
+
+/** `monitor-locale-changed` 跨窗口事件载荷（主窗口切换语言时同步监控窗口） */
+export interface MonitorLocaleChangedEvent {
+  locale: string;
+}
+
 /**
- * 全局跨端事件契约映射表（类似 Java 中集中注册的 EventClass 路由表）。
- * 键为后端 `app.emit("event-name", ...)` 的事件名，值为对应载荷类型。
+ * 全局跨端与跨窗口事件契约映射表（类似 Java 中集中注册的 EventClass 路由表）。
+ * 键为 `app.emit("event-name", ...)` 或前端跨窗口 `emit("event-name", ...)` 的事件名，值为对应载荷类型。
  */
 export interface EventMap {
   // === 对话流式事件域 ===
@@ -109,6 +139,7 @@ export interface EventMap {
     port?: number | null;
     taskType?: string | null;
   };
+  "bg-task-done": BackgroundTaskNotification;
   "agent-run-updated": AgentRun;
   "context-snapshot-updated": SessionContextSnapshot;
   "session-usage-updated": SessionUsageUpdatedPayload;
@@ -120,20 +151,41 @@ export interface EventMap {
   };
   "session-messages-changed": SessionMessagesChangedEvent;
   "active-session-changed": ActiveSessionChangedEvent;
-  "session-thinking-mode-changed": SessionThinkingModeChangedEvent;
+  /**
+   * 后端两处发送点：`set_session_thinking_enabled` 发完整 `SessionThinkingSnapshot`，
+   * `pipeline` 初始化时发精简 `SessionThinkingModeChangedEvent`（不含裁决明细字段）。
+   */
+  "session-thinking-mode-changed": SessionThinkingModeChangedEvent &
+    Partial<Omit<SessionThinkingSnapshot, "sessionId" | "thinkingEnabled">>;
   "bg-compacting-changed": BgCompactingChangedEvent;
   "snapshot-created": SnapshotCreatedEvent;
-  "mcp-server-status-changed": McpServerStatusEvent;
 
-  // === 无载荷通知事件 ===
+  // === 扩展服务与语言服务事件域 ===
+  "mcp-server-status": McpServerStatusEvent;
+  "lsp-install-progress": LspInstallProgressEvent;
+
+  // === 无载荷后端通知事件 ===
   "session-updated": void;
   "session-renamed": void;
   "config-updated": void;
   "ui-preferences-changed": void;
-  "bg-task-done": void;
+
+  // === 前端跨窗口协同事件域 ===
+  "session-compacted": SessionCompactedEvent;
+  "open-subagent-chat": OpenSubAgentChatEvent;
+  "monitor-window-closed": void;
+  "monitor-session-changed": MonitorSessionChangedEvent;
+  "monitor-theme-changed": MonitorThemeChangedEvent;
+  "monitor-locale-changed": MonitorLocaleChangedEvent;
 }
 
 export type AgentEventName = keyof EventMap;
+
+type VoidPayloadEvents = {
+  [K in AgentEventName]: EventMap[K] extends void ? K : never;
+}[AgentEventName];
+
+type PayloadEvents = Exclude<AgentEventName, VoidPayloadEvents>;
 
 /**
  * 强类型 Tauri 事件监听封装。
@@ -144,4 +196,22 @@ export function listenTyped<K extends AgentEventName>(
   handler: (event: Event<EventMap[K]>) => void | Promise<void>,
 ): Promise<UnlistenFn> {
   return listen<EventMap[K]>(event, handler);
+}
+
+/**
+ * 强类型 Tauri 事件广播封装（用于前端跨窗口通信，无载荷事件省略第二个参数）。
+ */
+export function emitTyped<K extends VoidPayloadEvents>(event: K): Promise<void>;
+export function emitTyped<K extends PayloadEvents>(
+  event: K,
+  payload: EventMap[K],
+): Promise<void>;
+export function emitTyped<K extends AgentEventName>(
+  event: K,
+  payload?: EventMap[K],
+): Promise<void> {
+  if (payload === undefined) {
+    return emit(event);
+  }
+  return emit(event, payload);
 }

@@ -18,7 +18,7 @@
  */
 import { computed, onMounted, onUnmounted, ref, watch, type Ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { invoke } from "@tauri-apps/api/core";
+import { getConfig, getModelCapabilities, saveConfig } from "../../api";
 import type { AgentConfig, AppConfig, ModelCapabilities, ModelProfile } from "../../types";
 import { extractCommandErrorMessage } from "../../utils/commandError";
 
@@ -158,9 +158,7 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
     const results = await Promise.all(
       missing.map(async (id) => {
         try {
-          const caps = await invoke<ModelCapabilities | null>("get_model_capabilities", {
-            modelId: id,
-          });
+          const caps = await getModelCapabilities(id);
           return [id, caps] as const;
         } catch {
           return [id, null] as const;
@@ -308,7 +306,7 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
         return;
       }
       try {
-        const caps = await invoke<ModelCapabilities | null>("get_model_capabilities", { modelId });
+        const caps = await getModelCapabilities(modelId);
         mainModelCaps.value = caps;
         cacheLifecycle(modelId, caps);
       } catch {
@@ -327,7 +325,7 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
 
   const loadConfig = async () => {
     try {
-      const res = await invoke<AppConfig>("get_config");
+      const res = await getConfig();
       syncConfigs(res, res.activeProfileId || res.profiles[0]?.id);
     } catch (e) {
       console.error("Failed to load config:", e);
@@ -441,7 +439,7 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
       const nextConfig = cloneConfig(savedConfig.value);
       nextConfig.globalProfileId = profileId;
       ensureValidSelection(nextConfig, selectedProfileId.value);
-      await invoke("save_config_cmd", { newConfig: nextConfig });
+      await saveConfig(nextConfig);
       syncConfigs(nextConfig, selectedProfileId.value);
       setSuccessStatus(t("settings.profiles.globalUpdated"));
     } catch (e) {
@@ -491,7 +489,7 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
       const nextSelectedId =
         selectedProfileId.value === targetId ? fallbackId : selectedProfileId.value;
       ensureValidSelection(nextConfig, nextSelectedId);
-      await invoke("save_config_cmd", { newConfig: nextConfig });
+      await saveConfig(nextConfig);
       syncConfigs(nextConfig, nextSelectedId);
       deleteConfirm.value = null;
       setSuccessStatus(t("settings.profiles.deleteSuccess"));
@@ -541,7 +539,7 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
     ensureValidSelection(nextConfig, selectedProfileId.value);
     const normalized = normalizeProfileConfig(nextConfig);
 
-    await invoke("save_config_cmd", { newConfig: normalized });
+    await saveConfig(normalized);
     syncConfigs(normalized, selectedProfileId.value);
   };
 
@@ -596,7 +594,7 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
     try {
       const nextConfig = normalizeProfileConfig(cloneConfig(draftConfig.value));
       ensureValidSelection(nextConfig, selectedProfileId.value);
-      await invoke("save_config_cmd", { newConfig: nextConfig });
+      await saveConfig(nextConfig);
       syncConfigs(nextConfig, selectedProfileId.value);
       setSuccessStatus(t("settings.status.saveSuccess"));
       setTimeout(() => {

@@ -1,11 +1,11 @@
 import { computed, ref, watch } from "vue";
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { getUiPreferences, listenTyped, saveUiPreferences } from "../api";
 import type {
   AgentApprovalDefaultMode,
   AgentAudience,
   AgentUserMode,
   AgentWorkMode,
+  UiPreferences as BackendUiPreferences,
 } from "../types";
 import { DEFAULT_LOCALE, normalizeLocale, type AppLocale } from "../i18n";
 import { parseThinkingDefault, type ThinkingDefault } from "../utils/thinking";
@@ -223,9 +223,12 @@ const defaults: UiPreferences = {
  * 与 `normalizeInputDrafts` 同属「读的时候就收敛」这一层：这份 JSON 可以被手改，
  * 旧版本也会留下废弃键，脏值一旦进了 prefs 就会被原样写回磁盘。
  */
-function pickKnownKeys(
-  value: Partial<UiPreferences> & { agentDisplayMode?: string; agentReadOnly?: boolean },
-): Partial<UiPreferences> {
+type RawUiPreferencesInput = (Partial<UiPreferences> | Partial<BackendUiPreferences>) & {
+  agentDisplayMode?: string | null;
+  agentReadOnly?: boolean;
+};
+
+function pickKnownKeys(value: RawUiPreferencesInput): Partial<UiPreferences> {
   const source = value as Record<string, unknown>;
   const picked: Record<string, unknown> = {};
   for (const key of Object.keys(defaults)) {
@@ -234,9 +237,7 @@ function pickKnownKeys(
   return picked as Partial<UiPreferences>;
 }
 
-function normalizePrefs(
-  value: Partial<UiPreferences> & { agentDisplayMode?: string; agentReadOnly?: boolean },
-): UiPreferences {
+function normalizePrefs(value: RawUiPreferencesInput): UiPreferences {
   // 只取 defaults 里声明过的键：偏好是**全量替换**式落库的，`{ ...defaults, ...value }`
   // 会把后端返回的历史遗留键（改名/退役前的字段）原样带回来，再被下一次保存写回磁盘，
   // 废弃字段于是永远清不掉。这里是「旧字段」的统一删除点，不需要为每个改名单独写迁移。
@@ -445,7 +446,7 @@ function scheduleSave() {
   if (saveTimer !== null) clearTimeout(saveTimer);
   const timer = setTimeout(async () => {
     try {
-      await invoke("save_ui_preferences", { preferences: prefs.value });
+      await saveUiPreferences(prefs.value);
     } catch {
       // ignore save errors
     } finally {
@@ -480,9 +481,9 @@ function scheduleSave() {
 async function loadFromBackend(reason: "init" | "remote" = "init") {
   if (reason === "remote" && saveTimer !== null) return;
 
-  let saved: UiPreferences;
+  let saved: BackendUiPreferences;
   try {
-    saved = await invoke<UiPreferences>("get_ui_preferences");
+    saved = await getUiPreferences();
   } catch (e) {
     if (reason === "remote") return;
     console.error("[Preferences] 加载失败，使用默认值:", e);
@@ -590,7 +591,7 @@ function ensureInit() {
 
   // 注册跨窗口同步
   // 远端广播：走 remote 分支——失败保持现状，且本地有未落盘改动时不覆盖
-  listen("ui-preferences-changed", async () => {
+  listenTyped("ui-preferences-changed", async () => {
     try {
       await loadFromBackend("remote");
     } catch {

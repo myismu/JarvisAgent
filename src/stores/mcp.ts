@@ -1,12 +1,38 @@
-//! # stores/mcp.ts — MCP 扩展服务前端状态管理
-//!
-//! 集中管理已配置 MCP 服务列表、实时运行状态事件监听（`mcp-server-status`），
-//! 以及对后端 `command/mcp.rs` 全部命令的调用封装。
-
+/**
+ * # stores/mcp.ts — MCP 扩展服务前端状态管理
+ *
+ * 集中管理已配置 MCP 服务列表、实时运行状态事件监听（`mcp-server-status`），
+ * 并通过 `@/api` 强类型契约层调用后端 `command/mcp.rs` 全部命令。
+ *
+ * ## Key Exports
+ * - `useMcpStore`: Pinia MCP 服务状态仓库
+ *
+ * ## Dependencies
+ * - Internal: `@/api`, `@/types`, `@/utils/commandError`
+ * - External: `pinia`, `vue`, `@tauri-apps/api/event`
+ */
 import { defineStore } from "pinia";
 import { ref } from "vue";
-import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import {
+  listenTyped,
+  mcpDeleteServer,
+  mcpGetPrompt,
+  mcpGetServerLogs,
+  mcpImportJson,
+  mcpListPrompts,
+  mcpListResources,
+  mcpListServers,
+  mcpListTools,
+  mcpReadResource,
+  mcpRestartServer,
+  mcpSaveServer,
+  mcpSetServerEnabled,
+  mcpSetServerTrusted,
+  mcpSetToolEnabled,
+  mcpStopServer,
+  mcpTestConfig,
+} from "../api";
 import { extractCommandErrorMessage } from "../utils/commandError";
 import type {
   McpImportItemResult,
@@ -15,11 +41,10 @@ import type {
   McpResourceItemView,
   McpResourceReadResult,
   McpServerConfig,
-  McpServerStatusEvent,
   McpServerSummary,
   McpTestConfigResult,
   McpToolView,
-} from "../types/generated/contracts";
+} from "../types";
 
 export const useMcpStore = defineStore("mcp", () => {
   const servers = ref<McpServerSummary[]>([]);
@@ -32,7 +57,7 @@ export const useMcpStore = defineStore("mcp", () => {
     loading.value = true;
     error.value = null;
     try {
-      servers.value = await invoke<McpServerSummary[]>("mcp_list_servers");
+      servers.value = await mcpListServers();
     } catch (err) {
       error.value = extractCommandErrorMessage(err);
     } finally {
@@ -43,26 +68,23 @@ export const useMcpStore = defineStore("mcp", () => {
   /** 初始化后端 `mcp-server-status` 事件监听（防重复注册） */
   async function initListener() {
     if (unlistenStatus) return;
-    unlistenStatus = await listen<McpServerStatusEvent>(
-      "mcp-server-status",
-      (event) => {
-        const payload = event.payload;
-        const target = servers.value.find((s) => s.name === payload.serverName);
-        if (target) {
-          target.status = payload.status;
-          target.toolCount = payload.toolCount;
-          target.resourceCount = payload.resourceCount;
-          target.promptCount = payload.promptCount;
-          target.lastError = payload.lastError;
-          if (payload.status === "ready") {
-            target.hasCachedCapabilities = true;
-          }
-        } else {
-          // 新增的服务在本地列表里还不存在时，刷新一次列表
-          void loadServers();
+    unlistenStatus = await listenTyped("mcp-server-status", (event) => {
+      const payload = event.payload;
+      const target = servers.value.find((s) => s.name === payload.serverName);
+      if (target) {
+        target.status = payload.status;
+        target.toolCount = payload.toolCount;
+        target.resourceCount = payload.resourceCount;
+        target.promptCount = payload.promptCount;
+        target.lastError = payload.lastError;
+        if (payload.status === "ready") {
+          target.hasCachedCapabilities = true;
         }
-      },
-    );
+      } else {
+        // 新增的服务在本地列表里还不存在时，刷新一次列表
+        void loadServers();
+      }
+    });
   }
 
   /** 卸载事件监听 */
@@ -78,32 +100,27 @@ export const useMcpStore = defineStore("mcp", () => {
     name: string,
     config: McpServerConfig,
   ): Promise<McpServerSummary> {
-    const summary = await invoke<McpServerSummary>("mcp_save_server", {
-      name,
-      config,
-    });
+    const summary = await mcpSaveServer(name, config);
     await loadServers();
     return summary;
   }
 
   /** 删除 MCP 服务 */
   async function deleteServer(name: string): Promise<void> {
-    await invoke("mcp_delete_server", { name });
+    await mcpDeleteServer(name);
     servers.value = servers.value.filter((s) => s.name !== name);
   }
 
   /** 批量导入 `mcpServers` JSON */
   async function importJson(rawJson: string): Promise<McpImportItemResult[]> {
-    const report = await invoke<McpImportItemResult[]>("mcp_import_json", {
-      rawJson,
-    });
+    const report = await mcpImportJson(rawJson);
     await loadServers();
     return report;
   }
 
   /** 启停单个服务（立即生效） */
   async function setServerEnabled(name: string, enabled: boolean): Promise<void> {
-    await invoke("mcp_set_server_enabled", { name, enabled });
+    await mcpSetServerEnabled(name, enabled);
     const target = servers.value.find((s) => s.name === name);
     if (target) {
       target.enabled = enabled;
@@ -114,7 +131,7 @@ export const useMcpStore = defineStore("mcp", () => {
 
   /** 切换服务信任状态（默认不信任；打开后才享受帮我批准/完全批准自动放行） */
   async function setServerTrusted(name: string, trusted: boolean): Promise<void> {
-    await invoke("mcp_set_server_trusted", { name, trusted });
+    await mcpSetServerTrusted(name, trusted);
     const target = servers.value.find((s) => s.name === name);
     if (target) {
       target.trusted = trusted;
@@ -124,14 +141,14 @@ export const useMcpStore = defineStore("mcp", () => {
 
   /** 手动启动或重启服务 */
   async function restartServer(name: string): Promise<McpServerSummary> {
-    const summary = await invoke<McpServerSummary>("mcp_restart_server", { name });
+    const summary = await mcpRestartServer(name);
     await loadServers();
     return summary;
   }
 
   /** 手动停止运行中的服务进程，回到待机态（不关闭启用开关） */
   async function stopServer(name: string): Promise<void> {
-    await invoke("mcp_stop_server", { name });
+    await mcpStopServer(name);
     const target = servers.value.find((s) => s.name === name);
     if (target && target.enabled) {
       target.status = "idle";
@@ -141,14 +158,12 @@ export const useMcpStore = defineStore("mcp", () => {
 
   /** 不落盘测试连接 */
   async function testConfig(config: McpServerConfig): Promise<McpTestConfigResult> {
-    return invoke<McpTestConfigResult>("mcp_test_config", { config });
+    return mcpTestConfig(config);
   }
 
   /** 获取服务工具列表 */
   async function listTools(serverName?: string): Promise<McpToolView[]> {
-    return invoke<McpToolView[]>("mcp_list_tools", {
-      serverName: serverName ?? null,
-    });
+    return mcpListTools(serverName);
   }
 
   /** 开关单个 MCP 工具（立即生效） */
@@ -157,14 +172,12 @@ export const useMcpStore = defineStore("mcp", () => {
     toolName: string,
     enabled: boolean,
   ): Promise<void> {
-    await invoke("mcp_set_tool_enabled", { serverName, toolName, enabled });
+    await mcpSetToolEnabled(serverName, toolName, enabled);
   }
 
   /** 获取资源列表 */
   async function listResources(serverName?: string): Promise<McpResourceItemView[]> {
-    return invoke<McpResourceItemView[]>("mcp_list_resources", {
-      serverName: serverName ?? null,
-    });
+    return mcpListResources(serverName);
   }
 
   /** 读取资源内容 */
@@ -172,17 +185,12 @@ export const useMcpStore = defineStore("mcp", () => {
     serverName: string,
     uri: string,
   ): Promise<McpResourceReadResult> {
-    return invoke<McpResourceReadResult>("mcp_read_resource", {
-      serverName,
-      uri,
-    });
+    return mcpReadResource(serverName, uri);
   }
 
   /** 获取 Prompt 模板列表 */
   async function listPrompts(serverName?: string): Promise<McpPromptItemView[]> {
-    return invoke<McpPromptItemView[]>("mcp_list_prompts", {
-      serverName: serverName ?? null,
-    });
+    return mcpListPrompts(serverName);
   }
 
   /** 渲染 Prompt 模板 */
@@ -191,16 +199,12 @@ export const useMcpStore = defineStore("mcp", () => {
     promptName: string,
     args?: Record<string, string>,
   ): Promise<McpPromptRenderResult> {
-    return invoke<McpPromptRenderResult>("mcp_get_prompt", {
-      serverName,
-      promptName,
-      arguments: args ?? null,
-    });
+    return mcpGetPrompt(serverName, promptName, args);
   }
 
   /** 读取服务日志环形缓冲 */
   async function getServerLogs(name: string): Promise<string[]> {
-    return invoke<string[]>("mcp_get_server_logs", { name });
+    return mcpGetServerLogs(name);
   }
 
   return {

@@ -10,12 +10,18 @@
 - External: `@tauri-apps/api/window`, `@tauri-apps/api/webviewWindow`, `@tauri-apps/api/dpi`
 */
 import { PhysicalPosition, PhysicalSize } from "@tauri-apps/api/dpi";
-import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow, Window } from "@tauri-apps/api/window";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import { TauriEvent } from "@tauri-apps/api/event";
+import { listen, TauriEvent } from "@tauri-apps/api/event";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { emit, listen } from "@tauri-apps/api/event";
+import {
+  clearCustomWindowStates,
+  emitTyped,
+  getCustomWindowState,
+  listenTyped,
+  saveCustomWindowState as saveCustomWindowStateApi,
+} from "../api";
+import type { CustomWindowState } from "../types";
 import { usePreferences, type AgentPanelPosition } from "./usePreferences";
 
 const MAIN_WINDOW_LABEL = "main";
@@ -23,10 +29,6 @@ const MONITOR_WINDOW_LABEL = "monitor";
 const MONITOR_WINDOW_WIDTH = 640;
 const MONITOR_WINDOW_HEIGHT = 760;
 const MONITOR_WINDOW_GAP = 12;
-const MONITOR_WINDOW_CLOSED_EVENT = "monitor-window-closed";
-const MONITOR_SESSION_CHANGED_EVENT = "monitor-session-changed";
-const MONITOR_THEME_CHANGED_EVENT = "monitor-theme-changed";
-const MONITOR_LOCALE_CHANGED_EVENT = "monitor-locale-changed";
 const MAIN_WINDOW_WIDTH = 1600;
 const MAIN_WINDOW_HEIGHT = 1000;
 const MAIN_WINDOW_X = 80;
@@ -35,19 +37,8 @@ const MIN_VALID_WINDOW_WIDTH = 480;
 const MIN_VALID_WINDOW_HEIGHT = 360;
 const MINIMIZED_WINDOW_POSITION = -30000;
 
-type CustomWindowState = {
-  width: number;
-  height: number;
-  x: number;
-  y: number;
-  maximized: boolean;
-  fullscreen: boolean;
-  decorated: boolean;
-  updatedAt: number;
-};
-
 const readCustomWindowState = async (label: string): Promise<CustomWindowState | null> => {
-  return invoke<CustomWindowState | null>("get_custom_window_state", { label });
+  return getCustomWindowState(label);
 };
 
 const isValidWindowState = (state: CustomWindowState | null): state is CustomWindowState => {
@@ -99,7 +90,7 @@ const saveCustomWindowState = async (label: string, window: Window | WebviewWind
   const state = await captureCustomWindowState(window);
   if (!isValidWindowState(state)) return;
 
-  await invoke("save_custom_window_state", { label, state });
+  await saveCustomWindowStateApi(label, state);
 };
 
 const calcMonitorPosition = async (side: AgentPanelPosition) => {
@@ -216,40 +207,40 @@ export function useWindow() {
     if (monitorWindow) {
       await saveCustomWindowState(MONITOR_WINDOW_LABEL, monitorWindow);
     }
-    await emit(MONITOR_WINDOW_CLOSED_EVENT);
+    await emitTyped("monitor-window-closed");
     await monitorWindow?.close();
   };
 
   const onMonitorWindowClosed = async (handler: () => void) => {
-    return listen(MONITOR_WINDOW_CLOSED_EVENT, handler);
+    return listenTyped("monitor-window-closed", handler);
   };
 
   const notifyMonitorSessionChanged = async (sessionId: string | null) => {
-    await emit(MONITOR_SESSION_CHANGED_EVENT, { sessionId });
+    await emitTyped("monitor-session-changed", { sessionId });
   };
 
   const onMonitorSessionChanged = async (handler: (sessionId: string | null) => void) => {
-    return listen<{ sessionId: string | null }>(MONITOR_SESSION_CHANGED_EVENT, (event) => {
+    return listenTyped("monitor-session-changed", (event) => {
       handler(event.payload.sessionId);
     });
   };
 
   const notifyMonitorThemeChanged = async (isDark: boolean) => {
-    await emit(MONITOR_THEME_CHANGED_EVENT, { isDark });
+    await emitTyped("monitor-theme-changed", { isDark });
   };
 
   const onMonitorThemeChanged = async (handler: (isDark: boolean) => void) => {
-    return listen<{ isDark: boolean }>(MONITOR_THEME_CHANGED_EVENT, (event) => {
+    return listenTyped("monitor-theme-changed", (event) => {
       handler(event.payload.isDark);
     });
   };
 
   const notifyMonitorLocaleChanged = async (locale: string) => {
-    await emit(MONITOR_LOCALE_CHANGED_EVENT, { locale });
+    await emitTyped("monitor-locale-changed", { locale });
   };
 
   const onMonitorLocaleChanged = async (handler: (locale: string) => void) => {
-    return listen<{ locale: string }>(MONITOR_LOCALE_CHANGED_EVENT, (event) => {
+    return listenTyped("monitor-locale-changed", (event) => {
       handler(event.payload.locale);
     });
   };
@@ -265,7 +256,7 @@ export function useWindow() {
   };
 
   const resetWindowStates = async () => {
-    await invoke("clear_custom_window_states");
+    await clearCustomWindowStates();
 
     const mainWindow = await getMainWindow();
     await mainWindow.setSize(new PhysicalSize(MAIN_WINDOW_WIDTH, MAIN_WINDOW_HEIGHT));

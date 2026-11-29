@@ -28,9 +28,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { invoke } from '@tauri-apps/api/core';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import type { SessionMeta } from '../../types';
+import type { UnlistenFn } from '@tauri-apps/api/event';
+import {
+  listDeletedSessions,
+  listenTyped,
+  purgeSessions,
+  restoreSessions,
+} from '../../api';
+import type { BatchOpResult, SessionMeta } from '../../types';
 import { useAppViewStore } from '../../stores/appView';
 import { useSessionStore } from '../../stores/session';
 import { extractCommandErrorMessage } from '../../utils/commandError';
@@ -41,27 +46,6 @@ import ConfirmModal from '../common/ConfirmModal.vue';
 const { t } = useI18n();
 const appView = useAppViewStore();
 const sessionStore = useSessionStore();
-
-// ───────────────────────────── 后端返回类型 ─────────────────────────────
-
-/** 批量操作中的单个失败项（镜像后端 `BatchOpFailure`） */
-interface BatchOpFailure {
-  id: string;
-  /** 面向用户的短句，直接展示，前端不二次加工 */
-  reason: string;
-}
-
-/**
- * 批量操作结果（镜像后端 `BatchOpResult`）。
- *
- * 三个字段各自独立：`succeededIds` 是真正成功的 id，`failed` 是失败的 id 与原因，
- * `restoredProjectIds` 是恢复会话时**连带复活**的归档项目（副作用，不能从前者推导）。
- */
-interface BatchOpResult {
-  succeededIds: string[];
-  failed: BatchOpFailure[];
-  restoredProjectIds: string[];
-}
 
 /** 本页只有两类批量动作，命令名与提示语各自成对 */
 type BatchOpKind = 'restore' | 'purge';
@@ -386,7 +370,7 @@ function formatError(err: unknown): string {
  */
 async function loadSessions() {
   try {
-    const list = await invoke<SessionMeta[]>('list_deleted_sessions');
+    const list = await listDeletedSessions();
     if (disposed) return;
     sessions.value = list;
     const existingIds = new Set(list.map((session) => session.id));
@@ -403,7 +387,7 @@ async function loadSessions() {
 
 onMounted(async () => {
   // 先挂监听再拉数据：反序的话「挂载瞬间被别的窗口归档/恢复」这一拍会漏掉
-  unlistenUpdated = await listen('session-updated', () => {
+  unlistenUpdated = await listenTyped('session-updated', () => {
     // 归档、取消归档、彻底删除都会广播这个事件 —— 统一以服务端为准重拉一次
     void loadSessions();
   });
@@ -481,10 +465,9 @@ async function runBatch(kind: BatchOpKind, ids: string[]): Promise<boolean> {
   const titles = captureTitles();
   busy.value = true;
   try {
-    const result = await invoke<BatchOpResult>(
-      kind === 'restore' ? 'restore_sessions' : 'purge_sessions',
-      { ids },
-    );
+    const result = kind === 'restore'
+      ? await restoreSessions(ids)
+      : await purgeSessions(ids);
     clearSelection();
     await loadSessions();
     reportBatchResult(kind, result, titles);

@@ -7,17 +7,26 @@
 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import {
+  getLspStatus,
+  installLspServer,
+  listenTyped,
+  restartLspServers,
+  saveLspSettings,
+  startLspServer,
+  stopLspServer,
+  uninstallLspServer,
+} from "../../api";
 import { useSessionStore } from "../../stores/session";
+import { extractCommandErrorMessage } from "../../utils/commandError";
 import type {
   ActiveLspInstanceView,
-  LspInstallProgressEvent,
   LspLanguageOverride,
   LspLanguageStatusView,
   LspSettings,
   LspStatusResponse,
-} from "../../types/generated/contracts";
+} from "../../types";
 
 const session = useSessionStore();
 const sessionWorkspace = computed(() => (session.workingDirectory || "").trim());
@@ -47,9 +56,9 @@ async function refreshStatus() {
   loading.value = true;
   errorText.value = "";
   try {
-    statusData.value = await invoke<LspStatusResponse>("get_lsp_status");
+    statusData.value = await getLspStatus();
   } catch (err) {
-    errorText.value = String(err);
+    errorText.value = extractCommandErrorMessage(err);
   } finally {
     loading.value = false;
   }
@@ -59,11 +68,9 @@ async function saveSettings(next: LspSettings) {
   saving.value = true;
   errorText.value = "";
   try {
-    statusData.value = await invoke<LspStatusResponse>("save_lsp_settings", {
-      settings: next,
-    });
+    statusData.value = await saveLspSettings(next);
   } catch (err) {
-    errorText.value = String(err);
+    errorText.value = extractCommandErrorMessage(err);
   } finally {
     saving.value = false;
   }
@@ -139,11 +146,9 @@ async function handleInstall(langId: string) {
   installLogs.value = { ...installLogs.value, [langId]: [] };
   errorText.value = "";
   try {
-    statusData.value = await invoke<LspStatusResponse>("install_lsp_server", {
-      language: langId,
-    });
+    statusData.value = await installLspServer(langId);
   } catch (err) {
-    errorText.value = String(err);
+    errorText.value = extractCommandErrorMessage(err);
   } finally {
     installingLang.value = null;
   }
@@ -153,11 +158,9 @@ async function handleUninstall(langId: string) {
   saving.value = true;
   errorText.value = "";
   try {
-    statusData.value = await invoke<LspStatusResponse>("uninstall_lsp_server", {
-      language: langId,
-    });
+    statusData.value = await uninstallLspServer(langId);
   } catch (err) {
-    errorText.value = String(err);
+    errorText.value = extractCommandErrorMessage(err);
   } finally {
     saving.value = false;
   }
@@ -167,9 +170,9 @@ async function handleRestartAll() {
   saving.value = true;
   errorText.value = "";
   try {
-    statusData.value = await invoke<LspStatusResponse>("restart_lsp_servers");
+    statusData.value = await restartLspServers();
   } catch (err) {
-    errorText.value = String(err);
+    errorText.value = extractCommandErrorMessage(err);
   } finally {
     saving.value = false;
   }
@@ -245,12 +248,9 @@ async function handleStartServer(langId: string) {
   togglingLang.value = `${langId}:${targetWorkspace.value}`;
   errorText.value = "";
   try {
-    statusData.value = await invoke<LspStatusResponse>("start_lsp_server", {
-      language: langId,
-      workspaceRoot: targetWorkspace.value,
-    });
+    statusData.value = await startLspServer(langId, targetWorkspace.value);
   } catch (err) {
-    errorText.value = String(err);
+    errorText.value = extractCommandErrorMessage(err);
   } finally {
     togglingLang.value = null;
   }
@@ -261,12 +261,9 @@ async function handleStopServer(langId: string, workspaceRoot?: string) {
   togglingLang.value = `${langId}:${targetWs}`;
   errorText.value = "";
   try {
-    statusData.value = await invoke<LspStatusResponse>("stop_lsp_server", {
-      language: langId,
-      workspaceRoot: targetWs || undefined,
-    });
+    statusData.value = await stopLspServer(langId, targetWs || undefined);
   } catch (err) {
-    errorText.value = String(err);
+    errorText.value = extractCommandErrorMessage(err);
   } finally {
     togglingLang.value = null;
   }
@@ -304,15 +301,12 @@ function statusBadgeClass(status: string): string {
 onMounted(async () => {
   await refreshStatus();
   try {
-    unlistenProgress = await listen<LspInstallProgressEvent>(
-      "lsp-install-progress",
-      (ev) => {
-        const { language, message } = ev.payload;
-        const prev = installLogs.value[language] ?? [];
-        const next = [...prev.slice(-24), message];
-        installLogs.value = { ...installLogs.value, [language]: next };
-      },
-    );
+    unlistenProgress = await listenTyped("lsp-install-progress", (ev) => {
+      const { language, message } = ev.payload;
+      const prev = installLogs.value[language] ?? [];
+      const next = [...prev.slice(-24), message];
+      installLogs.value = { ...installLogs.value, [language]: next };
+    });
   } catch {
     // 测试或非 Tauri 环境忽略
   }

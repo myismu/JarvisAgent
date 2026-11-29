@@ -11,6 +11,7 @@
 //! - External: `tiktoken_rs`
 
 use crate::core::tools::load_all_skills;
+use crate::infra::types::error::CommandError;
 use crate::infra::types::models::{SkillDetail, SkillMeta};
 use tiktoken_rs::cl100k_base;
 
@@ -30,7 +31,7 @@ fn count_tokens(text: &str) -> usize {
 /// 返回 SkillMeta 列表，不含完整 body 内容，适用于列表展示。
 /// body_tokens 是 token 数量，反映 LLM 实际处理的 token 开销。
 #[tauri::command]
-pub async fn list_skills() -> Result<Vec<SkillMeta>, String> {
+pub async fn list_skills() -> Result<Vec<SkillMeta>, CommandError> {
     let skills = load_all_skills();
     let activations = crate::infra::config::app_config::get_all_skill_activations();
     Ok(skills
@@ -53,7 +54,7 @@ pub async fn list_skills() -> Result<Vec<SkillMeta>, String> {
 /// 根据 skill 名称查找并返回完整详情，包含 body 内容。
 /// 如果未找到对应 skill，返回 None。
 #[tauri::command]
-pub async fn get_skill_detail(name: String) -> Result<Option<SkillDetail>, String> {
+pub async fn get_skill_detail(name: String) -> Result<Option<SkillDetail>, CommandError> {
     let skills = load_all_skills();
     Ok(skills
         .into_iter()

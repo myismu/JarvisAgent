@@ -13,6 +13,7 @@ import { ref, shallowRef } from 'vue';
 import { check, type Update } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { getVersion } from '@tauri-apps/api/app';
+import { extractCommandErrorMessage } from '../utils/commandError';
 
 const isDev = import.meta.env.DEV;
 
@@ -79,7 +80,7 @@ async function checkForUpdate(manual = false): Promise<void> {
       if (manual) upToDate.value = true;
     }
   } catch (e) {
-    if (manual) error.value = String(e);
+    if (manual) error.value = extractCommandErrorMessage(e);
   } finally {
     checking.value = false;
   }
@@ -116,7 +117,7 @@ async function install(): Promise<void> {
     });
     installed.value = true;
   } catch (e) {
-    error.value = String(e);
+    error.value = extractCommandErrorMessage(e);
   } finally {
     downloading.value = false;
   }

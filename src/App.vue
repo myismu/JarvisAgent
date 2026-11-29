@@ -12,9 +12,9 @@
 <script setup lang="ts">
 import { onMounted, onBeforeUnmount, ref, computed, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { listen } from "@tauri-apps/api/event";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { listenTyped } from "./api";
 import { useAgentEvents } from "./composables/useAgentEvents";
 import { usePreferences } from "./composables/usePreferences";
 import { useWindow } from "./composables/useWindow";
@@ -203,7 +203,7 @@ onMounted(async () => {
     agent.showAgentPanel = false;
   });
   // 监听监控窗口的上下文压缩完成事件，刷新主窗口聊天历史
-  unlistenSessionCompacted = await listen<{ sessionId: string }>('session-compacted', async (event) => {
+  unlistenSessionCompacted = await listenTyped('session-compacted', async (event) => {
     const sid = event.payload.sessionId;
     if (!sid || sid !== session.activeSessionId) return;
     try {
@@ -213,7 +213,7 @@ onMounted(async () => {
     } catch { /* ignore */ }
   });
   await initListeners();
-  unlistenSubAgentChatRequested = await listen<{ runId: string; sessionId: string }>("open-subagent-chat", (event) => {
+  unlistenSubAgentChatRequested = await listenTyped("open-subagent-chat", (event) => {
     const { runId, sessionId } = event.payload ?? {};
     if (runId && sessionId) {
       void openSubAgentChat(runId, sessionId).then(() => getCurrentWindow().setFocus()).catch((err) => {

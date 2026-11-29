@@ -25,8 +25,11 @@
  */
 
 import { computed, ref, watch, type Ref } from "vue";
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import {
+  getPendingThinkingEnabled,
+  getSessionThinking,
+  listenTyped,
+} from "../api";
 import { useSessionStore } from "../stores/session";
 import { extractCommandErrorMessage } from "../utils/commandError";
 import {
@@ -70,7 +73,7 @@ async function loadSessionThinkingInto(sessionId: string | null) {
   if (!sessionId) return;
   const myGen = ++loadGeneration;
   try {
-    const snapshot = await invoke<ThinkingSnapshot>("get_session_thinking", { id: sessionId });
+    const snapshot = await getSessionThinking(sessionId);
     if (myGen !== loadGeneration) return; // 期间又切了会话，丢弃
     if (useSessionStore().activeSessionId !== sessionId) return; // 会话已不是当前会话
     ingestSnapshot(snapshot, sessionId);
@@ -96,7 +99,7 @@ export async function loadSessionThinking(sessionId: string | null) {
  */
 export async function loadPendingThinking() {
   try {
-    const snapshot = await invoke<ThinkingSnapshot>("get_pending_thinking_enabled");
+    const snapshot = await getPendingThinkingEnabled();
     // 只有在用户还没拨过时才用初值覆盖显示，避免把用户的选择顶掉
     if (pendingMode === null) {
       modeBySession.value = {
@@ -117,7 +120,10 @@ export async function loadPendingThinking() {
  * `session-thinking-mode-changed` 只带 `{sessionId, thinkingEnabled}`，
  * 因此这里把缺省字段容错处理，不要假定 `resolvedEnabled` 一定存在。
  */
-function ingestSnapshot(snapshot: ThinkingSnapshot, expectedSessionId: string) {
+function ingestSnapshot(
+  snapshot: Pick<ThinkingSnapshot, "sessionId" | "thinkingEnabled">,
+  expectedSessionId: string,
+) {
   if (snapshot.sessionId !== expectedSessionId) return;
   modeBySession.value = {
     ...modeBySession.value,
@@ -195,7 +201,7 @@ export function useThinkingMode(modelCaps: Ref<ThinkingCaps | null>) {
   // 跨窗口/后端推送：只接受当前会话的
   if (!listening) {
     listening = true;
-    listen<ThinkingSnapshot>("session-thinking-mode-changed", (event) => {
+    listenTyped("session-thinking-mode-changed", (event) => {
       const sid = session.activeSessionId;
       if (!sid || event.payload.sessionId !== sid) return;
       ingestSnapshot(event.payload, sid);

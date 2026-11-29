@@ -17,14 +17,16 @@ pub use crate::core::session::history_view::{
     AgentExecutionLog, AgentTextBlock, AgentThinkingBlock, AgentToolCallView, AgentTurnSnapshot,
     AgentTurnTokens, PagedSessionMessages, SessionMessage,
 };
+use crate::infra::types::error::CommandError;
 
 #[tauri::command]
 pub async fn get_session_messages(
     session_id: String,
     session_manager: tauri::State<'_, SessionManager>,
-) -> Result<Vec<SessionMessage>, String> {
+) -> Result<Vec<SessionMessage>, CommandError> {
     crate::core::session::history_view::load_session_messages(&session_id, session_manager.inner())
         .await
+        .map_err(CommandError::from)
 }
 
 /// 懒加载分页命令：**按轮凑页**（默认 5 轮）。
@@ -34,7 +36,7 @@ pub async fn get_session_messages_paged(
     before_seq: Option<i64>,
     limit: Option<usize>,
     session_manager: tauri::State<'_, SessionManager>,
-) -> Result<PagedSessionMessages, String> {
+) -> Result<PagedSessionMessages, CommandError> {
     crate::core::session::history_view::load_session_messages_paged(
         &session_id,
         before_seq,
@@ -42,4 +44,5 @@ pub async fn get_session_messages_paged(
         session_manager.inner(),
     )
     .await
+    .map_err(CommandError::from)
 }

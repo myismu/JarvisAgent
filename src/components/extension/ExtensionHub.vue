@@ -10,10 +10,11 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { invoke } from '@tauri-apps/api/core';
+import { listSkills } from '../../api';
 import type { SkillMeta } from '../../types';
 import { useAppViewStore } from '../../stores/appView';
 import { useMcpStore } from '../../stores/mcp';
+import { extractCommandErrorMessage } from '../../utils/commandError';
 import SkillCard from '../skill/SkillCard.vue';
 import SkillDetailPanel from '../skill/SkillDetailPanel.vue';
 import SkillMarket from '../skill/SkillMarket.vue';
@@ -37,9 +38,9 @@ onMounted(async () => {
   void mcpStore.loadServers();
 
   try {
-    skills.value = await invoke<SkillMeta[]>('list_skills');
+    skills.value = await listSkills();
   } catch (err) {
-    skillsError.value = String(err);
+    skillsError.value = extractCommandErrorMessage(err);
     console.error('Failed to load skills:', err);
   } finally {
     skillsLoading.value = false;

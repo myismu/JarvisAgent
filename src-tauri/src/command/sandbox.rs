@@ -11,6 +11,7 @@
 
 use crate::core::orchestration::multi_agent::{AgentSandbox, SandboxComparison};
 use crate::core::runtime::SnapshotRegistry;
+use crate::infra::types::error::CommandError;
 
 /// 为指定 Agent 创建沙箱环境
 #[tauri::command]
@@ -20,11 +21,12 @@ pub async fn sandbox_create(
     base_snapshot_id: String,
     description: Option<String>,
     registry: tauri::State<'_, SnapshotRegistry>,
-) -> Result<AgentSandbox, String> {
+) -> Result<AgentSandbox, CommandError> {
     let manager = registry.0.read().await.get_or_create(&session_id).await?;
     manager
         .create_sandbox(agent_id, base_snapshot_id, description)
         .await
+        .map_err(CommandError::from)
 }
 
 #[tauri::command]
@@ -32,16 +34,19 @@ pub async fn sandbox_get(
     session_id: String,
     sandbox_id: String,
     registry: tauri::State<'_, SnapshotRegistry>,
-) -> Result<Option<AgentSandbox>, String> {
+) -> Result<Option<AgentSandbox>, CommandError> {
     let manager = registry.0.read().await.get_or_create(&session_id).await?;
-    manager.get_sandbox(&sandbox_id).await
+    manager
+        .get_sandbox(&sandbox_id)
+        .await
+        .map_err(CommandError::from)
 }
 
 #[tauri::command]
 pub async fn sandbox_list(
     session_id: String,
     registry: tauri::State<'_, SnapshotRegistry>,
-) -> Result<Vec<AgentSandbox>, String> {
+) -> Result<Vec<AgentSandbox>, CommandError> {
     let manager = registry.0.read().await.get_or_create(&session_id).await?;
     Ok(manager.list_sandboxes().await)
 }
@@ -51,9 +56,12 @@ pub async fn sandbox_complete(
     session_id: String,
     sandbox_id: String,
     registry: tauri::State<'_, SnapshotRegistry>,
-) -> Result<(), String> {
+) -> Result<(), CommandError> {
     let manager = registry.0.read().await.get_or_create(&session_id).await?;
-    manager.complete_sandbox(&sandbox_id).await
+    manager
+        .complete_sandbox(&sandbox_id)
+        .await
+        .map_err(CommandError::from)
 }
 
 #[tauri::command]
@@ -61,9 +69,12 @@ pub async fn sandbox_abandon(
     session_id: String,
     sandbox_id: String,
     registry: tauri::State<'_, SnapshotRegistry>,
-) -> Result<(), String> {
+) -> Result<(), CommandError> {
     let manager = registry.0.read().await.get_or_create(&session_id).await?;
-    manager.abandon_sandbox(&sandbox_id).await
+    manager
+        .abandon_sandbox(&sandbox_id)
+        .await
+        .map_err(CommandError::from)
 }
 
 #[tauri::command]
@@ -71,16 +82,19 @@ pub async fn sandbox_publish(
     session_id: String,
     sandbox_id: String,
     registry: tauri::State<'_, SnapshotRegistry>,
-) -> Result<String, String> {
+) -> Result<String, CommandError> {
     let manager = registry.0.read().await.get_or_create(&session_id).await?;
-    manager.publish_sandbox(&sandbox_id).await
+    manager
+        .publish_sandbox(&sandbox_id)
+        .await
+        .map_err(CommandError::from)
 }
 
 #[tauri::command]
 pub async fn sandbox_compare(
     session_id: String,
     registry: tauri::State<'_, SnapshotRegistry>,
-) -> Result<Vec<SandboxComparison>, String> {
+) -> Result<Vec<SandboxComparison>, CommandError> {
     let manager = registry.0.read().await.get_or_create(&session_id).await?;
     Ok(manager.compare_sandboxes().await)
 }

@@ -470,4 +470,72 @@ mod architecture_guards {
             violations.join("\n")
         );
     }
+
+    #[test]
+    fn command_layer_never_returns_raw_string_error() {
+        let cmd_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("command");
+        let mut files = Vec::new();
+        collect_rs_files(&cmd_dir, &mut files);
+        let mut violations = Vec::new();
+
+        for file in files {
+            let content = std::fs::read_to_string(&file)
+                .unwrap_or_else(|e| panic!("读取 {} 失败: {}", file.display(), e));
+            let lines: Vec<&str> = content.lines().collect();
+            let mut in_tauri_command_sig = false;
+            let mut sig_start_line = 0usize;
+            let mut sig_buf = String::new();
+            for (idx, line) in lines.iter().enumerate() {
+                let code = line.split("//").next().unwrap_or("").trim();
+                if code.starts_with("#[tauri::command") {
+                    in_tauri_command_sig = true;
+                    sig_start_line = idx + 1;
+                    sig_buf.clear();
+                    continue;
+                }
+                if in_tauri_command_sig {
+                    if !code.is_empty() {
+                        if !sig_buf.is_empty() {
+                            sig_buf.push(' ');
+                        }
+                        sig_buf.push_str(code);
+                    }
+                    if code.contains('{') {
+                        let compact = sig_buf.replace(" ", "");
+                        if let Some(after_arrow) = compact.split("->").nth(1) {
+                            let ret = after_arrow
+                                .split('{')
+                                .next()
+                                .unwrap_or("")
+                                .split("where")
+                                .next()
+                                .unwrap_or("");
+                            if ret.starts_with("Result<")
+                                && (ret.ends_with(",String>")
+                                    || ret.ends_with(",String,>")
+                                    || ret.ends_with(",std::string::String>")
+                                    || ret.ends_with(",std::string::String,>"))
+                            {
+                                violations.push(format!(
+                                    "{}:{}: Tauri 命令必须返回 Result<_, CommandError>，禁止裸 String 错误 -> {}",
+                                    file.display(),
+                                    sig_start_line,
+                                    sig_buf
+                                ));
+                            }
+                        }
+                        in_tauri_command_sig = false;
+                        sig_buf.clear();
+                    }
+                }
+            }
+        }
+        assert!(
+            violations.is_empty(),
+            "检测到 command 层仍有未迁移到 CommandError 的裸 String 错误命令：\n{}",
+            violations.join("\n")
+        );
+    }
 }

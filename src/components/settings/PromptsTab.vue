@@ -15,9 +15,16 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { invoke } from '@tauri-apps/api/core';
+import {
+  getAssembledSystemPrompt,
+  getPromptDetail,
+  listPrompts,
+  resetPrompt,
+  savePrompt,
+} from '../../api';
 import type { PromptMeta, PromptDetail } from '../../types';
 import { usePreferences } from '../../composables/usePreferences';
+import { extractCommandErrorMessage } from '../../utils/commandError';
 
 const { t } = useI18n();
 const uiPrefs = usePreferences();
@@ -66,13 +73,13 @@ const grouped = computed(() => {
 
 onMounted(async () => {
   try {
-    prompts.value = await invoke<PromptMeta[]>('list_prompts');
+    prompts.value = await listPrompts();
     // 默认选中第一项
     if (prompts.value.length > 0) {
       await selectPrompt(prompts.value[0].path);
     }
   } catch (err) {
-    error.value = String(err);
+    error.value = extractCommandErrorMessage(err);
     console.error('Failed to load prompts:', err);
   } finally {
     loading.value = false;
@@ -85,12 +92,12 @@ const selectPrompt = async (path: string) => {
   detailLoading.value = true;
   detail.value = null;
   try {
-    detail.value = await invoke<PromptDetail>('get_prompt_detail', { path });
+    detail.value = await getPromptDetail(path);
     editText.value = detail.value.currentContent;
     dirty.value = false;
   } catch (err) {
     console.error('Failed to load prompt detail:', err);
-    error.value = String(err);
+    error.value = extractCommandErrorMessage(err);
   } finally {
     detailLoading.value = false;
   }
@@ -104,14 +111,14 @@ const save = async () => {
   if (!selectedPath.value) return;
   saving.value = true;
   try {
-    await invoke('save_prompt', { path: selectedPath.value, content: editText.value });
+    await savePrompt(selectedPath.value, editText.value);
     // 刷新列表状态（customized 徽标、体积）
-    prompts.value = await invoke<PromptMeta[]>('list_prompts');
-    detail.value = await invoke<PromptDetail>('get_prompt_detail', { path: selectedPath.value });
+    prompts.value = await listPrompts();
+    detail.value = await getPromptDetail(selectedPath.value);
     dirty.value = false;
   } catch (err) {
     console.error('Failed to save prompt:', err);
-    error.value = String(err);
+    error.value = extractCommandErrorMessage(err);
   } finally {
     saving.value = false;
   }
@@ -126,14 +133,14 @@ const reset = async () => {
     : 'settings.prompts.resetConfirm';
   if (!confirm(t(confirmKey))) return;
   try {
-    await invoke('reset_prompt', { path: selectedPath.value });
-    prompts.value = await invoke<PromptMeta[]>('list_prompts');
-    detail.value = await invoke<PromptDetail>('get_prompt_detail', { path: selectedPath.value });
+    await resetPrompt(selectedPath.value);
+    prompts.value = await listPrompts();
+    detail.value = await getPromptDetail(selectedPath.value);
     editText.value = detail.value.currentContent;
     dirty.value = false;
   } catch (err) {
     console.error('Failed to reset prompt:', err);
-    error.value = String(err);
+    error.value = extractCommandErrorMessage(err);
   }
 };
 
@@ -145,7 +152,7 @@ const openPreview = async () => {
 const rePreview = async () => {
   previewLoading.value = true;
   try {
-    previewContent.value = await invoke<string>('get_assembled_system_prompt', {
+    previewContent.value = await getAssembledSystemPrompt({
       target: previewTarget.value,
       audience: uiPrefs.agentAudience.value,
       // 模式只对动态上下文有意义（mode_rules 是它的一部分）；system 两份不受模式影响
@@ -153,7 +160,7 @@ const rePreview = async () => {
       workspace: '',
     });
   } catch (err) {
-    previewContent.value = String(err);
+    previewContent.value = extractCommandErrorMessage(err);
   } finally {
     previewLoading.value = false;
   }

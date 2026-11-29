@@ -14,9 +14,9 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { emit } from '@tauri-apps/api/event';
 import {
   clearSessionAllowances as clearSessionAllowancesApi,
+  emitTyped,
   getPermissionState,
   getSessionContextSnapshot,
   listenTyped,
@@ -329,7 +329,7 @@ const toggleExpand = (runId: string) => {
 };
 
 const openSubAgentChat = async (run: { runId: string; sessionId: string }) => {
-  await emit('open-subagent-chat', { runId: run.runId, sessionId: run.sessionId });
+  await emitTyped('open-subagent-chat', { runId: run.runId, sessionId: run.sessionId });
 };
 
 const phaseClass = (phase: string): string => `phase-${phase}`;
@@ -410,7 +410,7 @@ const closePanel = async () => {
   agent.showAgentPanel = false;
   if (props.standalone) {
     await persistCurrentWindowState();
-    await emit('monitor-window-closed');
+    await emitTyped('monitor-window-closed');
     await getCurrentWindow().close();
   }
 };

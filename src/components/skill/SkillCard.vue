@@ -13,7 +13,7 @@
 -->
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n';
-import { invoke } from '@tauri-apps/api/core';
+import { setSkillActive } from '../../api';
 import type { SkillMeta } from '../../types';
 
 const props = defineProps<{
@@ -35,7 +35,7 @@ const handleToggle = async (event: Event) => {
   event.stopPropagation();
   const newActive = !props.skill.active;
   try {
-    await invoke('set_skill_active', { skillName: props.skill.name, active: newActive });
+    await setSkillActive(props.skill.name, newActive);
     emit('toggle-active', props.skill.name, newActive);
   } catch (err) {
     console.error('Failed to toggle skill:', err);

@@ -284,8 +284,8 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
-import { invoke } from '@tauri-apps/api/core'
 import { useI18n } from 'vue-i18n'
+import { getShellSettings, saveShellSettings } from '../../api'
 import {
   usePreferences,
   type AgentPanelPosition,
@@ -293,6 +293,7 @@ import {
 } from '../../composables/usePreferences'
 import { useWindow } from '../../composables/useWindow'
 import { showToast } from '../../composables/useToast'
+import { extractCommandErrorMessage } from '../../utils/commandError'
 import type { AgentUserMode, ShellMode, ShellResolution } from '../../types'
 import type { ThinkingDefault } from '../../utils/thinking'
 
@@ -332,7 +333,7 @@ const shellSaving = ref(false)
 
 const loadShell = async () => {
   try {
-    const res = await invoke<ShellResolution>('get_shell_settings')
+    const res = await getShellSettings()
     shell.value = res
     shellMode.value = res.mode
     shellPath.value = res.gitBashPath ?? ''
@@ -344,17 +345,15 @@ const loadShell = async () => {
 const saveShell = async () => {
   shellSaving.value = true
   try {
-    const res = await invoke<ShellResolution>('save_shell_settings', {
-      settings: {
-        mode: shellMode.value,
-        gitBashPath: shellPath.value.trim() || null,
-      },
+    const res = await saveShellSettings({
+      mode: shellMode.value,
+      gitBashPath: shellPath.value.trim() || null,
     })
     shell.value = res
     showToast(t('settings.general.shellSaved'))
   } catch (err) {
     console.error('保存 Shell 设置失败:', err)
-    showToast(t('settings.general.shellSaveError', { error: String(err) }), 'error')
+    showToast(t('settings.general.shellSaveError', { error: extractCommandErrorMessage(err) }), 'error')
   } finally {
     shellSaving.value = false
   }

@@ -12,6 +12,7 @@
 
 use crate::core::rollback::{Patch, Snapshot, SnapshotSummary, SnapshotTreeView, Workspace};
 use crate::core::runtime::SnapshotRegistry;
+use crate::infra::types::error::CommandError;
 
 /// 基于 patch 列表创建快照
 #[tauri::command]
@@ -22,18 +23,19 @@ pub async fn snapshot_create(
     agent_id: Option<String>,
     workspace_id: Option<String>,
     registry: tauri::State<'_, SnapshotRegistry>,
-) -> Result<Snapshot, String> {
+) -> Result<Snapshot, CommandError> {
     let manager = registry.0.read().await.get_or_create(&session_id).await?;
     manager
         .create_snapshot(patches, message, agent_id, workspace_id, None, None)
         .await
+        .map_err(CommandError::from)
 }
 
 #[tauri::command]
 pub async fn snapshot_get_tree_view(
     session_id: String,
     registry: tauri::State<'_, SnapshotRegistry>,
-) -> Result<SnapshotTreeView, String> {
+) -> Result<SnapshotTreeView, CommandError> {
     let manager = registry.0.read().await.get_or_create(&session_id).await?;
     Ok(manager.get_tree_view().await)
 }
@@ -43,7 +45,7 @@ pub async fn snapshot_get_summaries(
     session_id: String,
     snapshot_ids: Vec<String>,
     registry: tauri::State<'_, SnapshotRegistry>,
-) -> Result<Vec<SnapshotSummary>, String> {
+) -> Result<Vec<SnapshotSummary>, CommandError> {
     let manager = registry.0.read().await.get_or_create(&session_id).await?;
     Ok(manager.get_summaries(&snapshot_ids).await)
 }
@@ -53,9 +55,12 @@ pub async fn snapshot_get_detail(
     session_id: String,
     snapshot_id: String,
     registry: tauri::State<'_, SnapshotRegistry>,
-) -> Result<Option<Snapshot>, String> {
+) -> Result<Option<Snapshot>, CommandError> {
     let manager = registry.0.read().await.get_or_create(&session_id).await?;
-    manager.get_snapshot(&snapshot_id).await
+    manager
+        .get_snapshot(&snapshot_id)
+        .await
+        .map_err(CommandError::from)
 }
 
 #[tauri::command]
@@ -66,11 +71,12 @@ pub async fn snapshot_create_branch(
     agent_id: Option<String>,
     description: Option<String>,
     registry: tauri::State<'_, SnapshotRegistry>,
-) -> Result<(), String> {
+) -> Result<(), CommandError> {
     let manager = registry.0.read().await.get_or_create(&session_id).await?;
     manager
         .create_branch(branch_name, from_snapshot_id, agent_id, description)
         .await
+        .map_err(CommandError::from)
 }
 
 #[tauri::command]
@@ -78,9 +84,12 @@ pub async fn snapshot_switch_branch(
     session_id: String,
     branch_name: String,
     registry: tauri::State<'_, SnapshotRegistry>,
-) -> Result<(), String> {
+) -> Result<(), CommandError> {
     let manager = registry.0.read().await.get_or_create(&session_id).await?;
-    manager.switch_branch(&branch_name).await
+    manager
+        .switch_branch(&branch_name)
+        .await
+        .map_err(CommandError::from)
 }
 
 #[tauri::command]
@@ -89,7 +98,7 @@ pub async fn snapshot_rollback(
     snapshot_id: String,
     target_dir: String,
     registry: tauri::State<'_, SnapshotRegistry>,
-) -> Result<Workspace, String> {
+) -> Result<Workspace, CommandError> {
     let manager = registry.0.read().await.get_or_create(&session_id).await?;
     let target_path = std::path::PathBuf::from(target_dir);
     let (workspace, outcome) = manager.rollback_to(&snapshot_id, &target_path).await?;
@@ -112,7 +121,7 @@ pub async fn snapshot_list(
     session_id: String,
     branch_name: Option<String>,
     registry: tauri::State<'_, SnapshotRegistry>,
-) -> Result<Vec<Snapshot>, String> {
+) -> Result<Vec<Snapshot>, CommandError> {
     let manager = registry.0.read().await.get_or_create(&session_id).await?;
     Ok(manager.list_snapshots(branch_name.as_deref()).await)
 }
@@ -121,7 +130,7 @@ pub async fn snapshot_list(
 pub async fn snapshot_list_branches(
     session_id: String,
     registry: tauri::State<'_, SnapshotRegistry>,
-) -> Result<Vec<crate::core::rollback::snapshot::Branch>, String> {
+) -> Result<Vec<crate::core::rollback::snapshot::Branch>, CommandError> {
     let manager = registry.0.read().await.get_or_create(&session_id).await?;
     Ok(manager.list_branches().await)
 }
@@ -130,7 +139,7 @@ pub async fn snapshot_list_branches(
 pub async fn snapshot_get_current(
     session_id: String,
     registry: tauri::State<'_, SnapshotRegistry>,
-) -> Result<(String, String), String> {
+) -> Result<(String, String), CommandError> {
     let manager = registry.0.read().await.get_or_create(&session_id).await?;
     Ok((
         manager.get_current_branch().await,

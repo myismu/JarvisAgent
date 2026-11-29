@@ -14,6 +14,7 @@ import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useSessionStore } from '../../stores/session';
 import { SnapshotTimelineService } from '../../services/snapshotService';
+import { extractCommandErrorMessage } from '../../utils/commandError';
 import type { SnapshotNode, SnapshotSummary, SnapshotTreeView } from '../../types';
 
 const session = useSessionStore();
@@ -75,7 +76,7 @@ async function loadSnapshotSection(force = false) {
       await selectSnapshot(selectedSnapshotId.value);
     }
   } catch (err) {
-    errorMessage.value = typeof err === 'string' ? err : err instanceof Error ? err.message : String(err);
+    errorMessage.value = extractCommandErrorMessage(err);
   } finally {
     loading.value = false;
   }
@@ -88,7 +89,7 @@ async function selectSnapshot(id: string) {
     const summaries = await service.loadSummaries([id]);
     selectedSummary.value = summaries[0] ?? null;
   } catch (err) {
-    errorMessage.value = typeof err === 'string' ? err : err instanceof Error ? err.message : String(err);
+    errorMessage.value = extractCommandErrorMessage(err);
   }
 }
 

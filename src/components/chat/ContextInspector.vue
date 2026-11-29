@@ -20,8 +20,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { invoke } from '@tauri-apps/api/core';
-import { emit as tauriEmit } from '@tauri-apps/api/event';
+import { compactConversation, emitTyped, isSessionCompacting } from '../../api';
 import ConfirmModal from '../common/ConfirmModal.vue';
 import { useSessionStore } from '../../stores/session';
 import { canManuallyCompact, COMPACT_MIN_MESSAGES, COMPACT_SUGGEST_PERCENT, COMPACT_TRIGGER_PERCENT, isContextMeasured, resolveContextPercent, resolveContextTokens } from '../../utils/contextUsage';
@@ -362,14 +361,14 @@ const confirmCompact = async () => {
   compactError.value = '';
   compactMessage.value = '';
   try {
-    const result = await invoke<string>('compact_conversation', { sessionId: compactSessionId });
+    const result = await compactConversation(compactSessionId);
     if (props.sessionId === compactSessionId) {
       compactMessage.value = result;
       setTimeout(() => {
         if (toastGeneration === compactToastGeneration) compactMessage.value = '';
       }, 4000);
     }
-    tauriEmit('session-compacted', { sessionId: compactSessionId });
+    void emitTyped('session-compacted', { sessionId: compactSessionId });
     emit('compacted', compactSessionId);
   } catch (err) {
     if (props.sessionId === compactSessionId) {
@@ -398,7 +397,7 @@ watch(() => props.sessionId, async (sid) => {
     return;
   }
   try {
-    const active = await invoke<boolean>('is_session_compacting', { sessionId: sid });
+    const active = await isSessionCompacting(sid);
     if (
       generation === compactingSessionQueryGeneration
       && queryGeneration === compactingQueryGeneration

@@ -27,22 +27,11 @@ prompt cache 前缀就整体失效。所以改完开关只对新会话生效。
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
-import { invoke } from '@tauri-apps/api/core';
 import { useI18n } from 'vue-i18n';
+import { listTools, setToolActive } from '../../api';
+import type { ToolMeta } from '../../types';
 import { showToast } from '../../composables/useToast';
-
-/** 与后端 `command/tool.rs::ToolMeta` 对应 */
-interface ToolMeta {
-  name: string;
-  description: string;
-  category: string;
-  /** true = 按需工具（需 GetToolCatalog → DiscoverTools → ExecuteTool 三步才能用）。
-   *  字段名沿用后端的 `should_defer`：那边保留"延迟"是准确的机制描述，见 ToolDef 的注释。 */
-  deferred: boolean;
-  enabled: boolean;
-  /** 完整 JSON Schema，与模型收到的那份是同一个对象 */
-  schema?: JsonSchema;
-}
+import { extractCommandErrorMessage } from '../../utils/commandError';
 
 /** Anthropic 工具 schema 的形状（只声明我们渲染用到的字段） */
 interface JsonSchema {
@@ -114,7 +103,7 @@ const noMatch = computed(
   () => !loading.value && keyword.value.trim() !== '' && groups.value.every((g) => g.items.length === 0),
 );
 
-const formatError = (err: unknown) => (err instanceof Error ? err.message : String(err));
+const formatError = (err: unknown) => extractCommandErrorMessage(err);
 
 /**
  * 把 JSON Schema 的 properties 拍平成参数行。
@@ -123,7 +112,8 @@ const formatError = (err: unknown) => (err instanceof Error ? err.message : Stri
  * `{type:"array", items:{type:"string"}}` 两层嵌套）。
  */
 const paramsOf = (tool: ToolMeta): ParamRow[] => {
-  const inputSchema = tool.schema?.input_schema;
+  const schema = tool.schema as JsonSchema | undefined;
+  const inputSchema = schema?.input_schema;
   const properties = inputSchema?.properties ?? {};
   const required = inputSchema?.required ?? [];
   return Object.entries(properties).map(([name, prop]) => {
@@ -147,7 +137,8 @@ const paramsOf = (tool: ToolMeta): ParamRow[] => {
  * 两者通常不同。相同就不必重复显示。
  */
 const fullDescription = (tool: ToolMeta): string => {
-  const text = (tool.schema?.description ?? '').trim();
+  const schema = tool.schema as JsonSchema | undefined;
+  const text = (schema?.description ?? '').trim();
   return text === tool.description.trim() ? '' : text;
 };
 
@@ -164,7 +155,7 @@ const toggleSchema = (name: string) => {
 
 const load = async () => {
   try {
-    tools.value = await invoke<ToolMeta[]>('list_tools');
+    tools.value = await listTools();
   } catch (err) {
     console.error('加载工具列表失败:', err);
     showToast(t('settings.tools.loadError', { error: formatError(err) }), 'error');
@@ -176,7 +167,7 @@ const load = async () => {
 const toggle = async (tool: ToolMeta) => {
   const next = !tool.enabled;
   try {
-    await invoke('set_tool_active', { toolName: tool.name, enabled: next });
+    await setToolActive(tool.name, next);
     // 后端写成功后只回显本地状态，不重新拉列表（省一次往返，且避免顺序错乱）
     tool.enabled = next;
     showToast(t('settings.tools.savedHint'));

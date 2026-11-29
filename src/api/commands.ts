@@ -1,12 +1,13 @@
 /**
  * # commands.ts — 前端强类型 Tauri IPC 命令契约层
  *
- * 集中定义 Rust 后端 `#[tauri::command]` 的「命令名 -> 入参类型 -> 返回类型」映射表 `CommandMap`，
+ * 集中定义 Rust 后端全部 140 个 `#[tauri::command]` 的「命令名 -> 入参类型 -> 返回类型」映射表 `CommandMap`，
  * 所有跨端 DTO 直接复用 `src/types`（由 Rust 侧 `ts-rs` 自动生成），并提供 `invokeTyped()` 统一调用入口。
  *
  * ## Key Exports
- * - `CommandMap`: 强类型 IPC 命令契约映射表
+ * - `CommandMap`: 强类型 IPC 命令契约映射表（与 `src-tauri/src/lib.rs` 100% 对齐）
  * - `CommandName`: 合法命令名联合类型
+ * - `UiPreferencesPayload`: 保存 UI 偏好时的兼容载荷类型
  * - `invokeTyped()`: 编译期强校验参数与返回值的 Tauri `invoke` 包装
  *
  * ## Dependencies
@@ -21,30 +22,80 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AgentRun,
   AgentRunLoopEvent,
+  AgentSandbox,
   AppConfig,
   BackgroundTask,
   BatchOpResult,
+  Branch,
+  Checkpoint,
+  CheckpointTree,
+  Conflict,
+  ConflictResolution,
+  CustomWindowState,
+  ImageCompressConfig,
   JarvisResult,
+  LspSettings,
+  LspStatusResponse,
+  McpImportItemResult,
+  McpPromptItemView,
+  McpPromptRenderResult,
+  McpResourceItemView,
+  McpResourceReadResult,
+  McpServerConfig,
+  McpServerSummary,
+  McpTestConfigResult,
+  McpToolView,
+  MergeResult,
+  ModelCapabilities,
+  ModelRegistryEntry,
   PagedSessionMessages,
+  Patch,
   PermissionStateView,
   PlanDocument,
   ProjectMeta,
+  PromptDetail,
+  PromptMeta,
   ResolvePermissionResult,
   ResolveUserQuestionResult,
   ResumeAgentRunPlan,
+  RollbackPreviewResult,
+  RollbackRecallResult,
+  SandboxComparison,
   SessionContextSnapshot,
   SessionMessage,
   SessionMeta,
   SessionPermissionSettingsView,
   SessionThinkingSnapshot,
   SessionUsageView,
+  ShellResolution,
+  ShellSettings,
+  SkillDetail,
+  SkillMeta,
+  Snapshot,
+  SnapshotBranch,
+  SnapshotSummary,
+  SnapshotTreeView,
   SubAgentRun,
   SubAgentTraceEvent,
   SubAgentTraceRunSummary,
   TodoGroup,
+  ToolMeta,
+  UiPreferences,
   UsageBreakdown,
   UserQuestionAnswerItem,
+  UserQuestionRequestEvent,
+  Workspace,
 } from "../types";
+
+/**
+ * 保存 UI 偏好时的请求载荷类型。
+ * 后端对历史退役字段（如 `codeFontSize` / `compactMode`）均有 `#[serde(default)]` 兜底，
+ * 前端按实际维护的偏好键集提交即可。
+ */
+export type UiPreferencesPayload = Partial<UiPreferences> & {
+  expandExecutionWhileRunning?: boolean;
+  reflectionMode?: string;
+};
 
 /**
  * 强类型 Tauri 命令契约表（类似 Java Feign Client 的接口声明）。
@@ -101,12 +152,13 @@ export interface CommandMap {
   };
   resume_jarvis: { args: { sessionId: string; reason: string }; result: JarvisResult };
   cancel_jarvis: { args: { sessionId: string }; result: void };
+  recall_last_message: { args: { sessionId: string }; result: string };
   recall_message: {
     args: {
       sessionId: string;
       messageId: string | null;
       userMessageIndex?: number | null;
-      pruneMetadataCutoff: number | null;
+      pruneMetadataCutoff?: number | null;
       keepEmptySession?: boolean | null;
     };
     result: string;
@@ -118,7 +170,7 @@ export interface CommandMap {
   };
   recover_interrupted_session_messages: { args: { sessionId: string }; result: boolean };
 
-  // === Agent 运行态、计划、待办与子代理 ===
+  // === Agent 运行态、计划、待办、后台任务与子代理 ===
   list_agent_runs: { args: { sessionId: string | null }; result: AgentRun[] };
   list_agent_run_events: {
     args: { sessionId: string | null; runId: string | null };
@@ -127,11 +179,12 @@ export interface CommandMap {
   prepare_resume_agent_run: { args: { runId: string }; result: ResumeAgentRunPlan };
   list_plan_documents: { args: { sessionId: string }; result: PlanDocument[] };
   get_session_todos: { args: { sessionId: string }; result: TodoGroup[] };
+  get_subagent_runs: { args: { sessionId?: string | null }; result: SubAgentRun[] };
   list_subagents: { args: { sessionId: string | null }; result: SubAgentRun[] };
   list_subagent_trace_runs: { args: { sessionId: string }; result: SubAgentTraceRunSummary[] };
   list_subagent_trace_events: { args: { runId: string }; result: SubAgentTraceEvent[] };
   cancel_subagent_run: { args: { runId: string }; result: SubAgentRun };
-  get_background_tasks: { args: { sessionId: string | null }; result: BackgroundTask[] };
+  get_background_tasks: { args: { sessionId?: string | null }; result: BackgroundTask[] };
   dismiss_background_task: { args: { taskId: string }; result: boolean };
   kill_background_task: { args: { taskId: string }; result: boolean };
   clear_session_background_tasks: { args: { sessionId: string }; result: number };
@@ -167,17 +220,248 @@ export interface CommandMap {
   };
   resolve_user_question: {
     args: {
-      id: string;
+      requestId: string;
       sessionId: string;
-      status: string;
+      decision: string;
       answers?: UserQuestionAnswerItem[] | null;
     };
     result: ResolveUserQuestionResult;
   };
+  get_pending_user_questions: {
+    args: { sessionId: string };
+    result: UserQuestionRequestEvent[];
+  };
 
-  // === 应用配置 ===
+  // === 应用配置、模型能力、Shell、窗口状态与 UI 偏好 ===
   get_config: { args: undefined; result: AppConfig };
   save_config_cmd: { args: { newConfig: AppConfig }; result: void };
+  get_image_compress_config: { args: undefined; result: ImageCompressConfig };
+  get_model_capabilities: { args: { modelId: string }; result: ModelCapabilities | null };
+  list_model_registry: { args: undefined; result: ModelRegistryEntry[] };
+  get_shell_settings: { args: undefined; result: ShellResolution };
+  save_shell_settings: { args: { settings: ShellSettings }; result: ShellResolution };
+  get_custom_window_state: { args: { label: string }; result: CustomWindowState | null };
+  list_custom_window_states: { args: undefined; result: Record<string, CustomWindowState> };
+  clear_custom_window_states: { args: undefined; result: void };
+  save_custom_window_state: {
+    args: { label: string; state: CustomWindowState };
+    result: void;
+  };
+  get_ui_preferences: { args: undefined; result: UiPreferences };
+  save_ui_preferences: { args: { preferences: UiPreferencesPayload }; result: void };
+
+  // === 提示词、技能与工具开关 ===
+  list_prompts: { args: undefined; result: PromptMeta[] };
+  get_prompt_detail: { args: { path: string }; result: PromptDetail };
+  save_prompt: { args: { path: string; content: string }; result: void };
+  reset_prompt: { args: { path: string }; result: void };
+  get_assembled_system_prompt: {
+    args: {
+      target: string;
+      audience: string;
+      workMode?: string | null;
+      workspace?: string | null;
+    };
+    result: string;
+  };
+  get_skill_activations: { args: undefined; result: Record<string, boolean> };
+  set_skill_active: { args: { skillName: string; active: boolean }; result: void };
+  list_skills: { args: undefined; result: SkillMeta[] };
+  get_skill_detail: { args: { name: string }; result: SkillDetail | null };
+  list_tools: { args: undefined; result: ToolMeta[] };
+  set_tool_active: { args: { toolName: string; enabled: boolean }; result: void };
+
+  // === 检查点与回滚 ===
+  list_checkpoints: {
+    args: { sessionId: string; branchName?: string | null };
+    result: Checkpoint[];
+  };
+  get_checkpoint_tree: { args: { sessionId: string }; result: CheckpointTree };
+  rollback_to_checkpoint: {
+    args: {
+      sessionId: string;
+      checkpointId: string;
+      rollbackFiles?: boolean | null;
+    };
+    result: string[];
+  };
+  preview_rollback_to_checkpoint_with_recall: {
+    args: {
+      sessionId: string;
+      checkpointId: string;
+      messageId?: string | null;
+      userMessageIndex?: number | null;
+    };
+    result: RollbackPreviewResult;
+  };
+  rollback_to_checkpoint_with_recall: {
+    args: {
+      sessionId: string;
+      checkpointId: string;
+      rollbackFiles?: boolean | null;
+      messageId?: string | null;
+      userMessageIndex?: number | null;
+      keepEmptySession?: boolean | null;
+    };
+    result: RollbackRecallResult;
+  };
+  create_branch: {
+    args: {
+      sessionId: string;
+      branchName: string;
+      fromCheckpointId?: string | null;
+      agentId?: string | null;
+      description?: string | null;
+    };
+    result: Branch;
+  };
+  switch_branch: { args: { sessionId: string; branchName: string }; result: Branch };
+  list_branches: { args: { sessionId: string }; result: Branch[] };
+  delete_branch: { args: { sessionId: string; branchName: string }; result: void };
+  get_active_branch: { args: { sessionId: string }; result: Branch };
+  commit_checkpoint: {
+    args: {
+      sessionId: string;
+      triggerMessage: string;
+      agentId?: string | null;
+      workspaceId?: string | null;
+    };
+    result: Checkpoint;
+  };
+  clear_pending_operations: { args: { sessionId: string }; result: void };
+
+  // === 快照引擎、多 Agent 沙箱与分支合并 ===
+  snapshot_create: {
+    args: {
+      sessionId: string;
+      patches: Patch[];
+      message?: string | null;
+      agentId?: string | null;
+      workspaceId?: string | null;
+    };
+    result: Snapshot;
+  };
+  snapshot_get_tree_view: { args: { sessionId: string }; result: SnapshotTreeView };
+  snapshot_get_summaries: {
+    args: { sessionId: string; snapshotIds: string[] };
+    result: SnapshotSummary[];
+  };
+  snapshot_get_detail: {
+    args: { sessionId: string; snapshotId: string };
+    result: Snapshot | null;
+  };
+  snapshot_create_branch: {
+    args: {
+      sessionId: string;
+      branchName: string;
+      fromSnapshotId?: string | null;
+      agentId?: string | null;
+      description?: string | null;
+    };
+    result: void;
+  };
+  snapshot_switch_branch: { args: { sessionId: string; branchName: string }; result: void };
+  snapshot_rollback: {
+    args: { sessionId: string; snapshotId: string; targetDir: string };
+    result: Workspace;
+  };
+  snapshot_list: {
+    args: { sessionId: string; branchName?: string | null };
+    result: Snapshot[];
+  };
+  snapshot_list_branches: { args: { sessionId: string }; result: SnapshotBranch[] };
+  snapshot_get_current: { args: { sessionId: string }; result: [string, string] };
+  sandbox_create: {
+    args: {
+      sessionId: string;
+      agentId: string;
+      baseSnapshotId: string;
+      description?: string | null;
+    };
+    result: AgentSandbox;
+  };
+  sandbox_get: {
+    args: { sessionId: string; sandboxId: string };
+    result: AgentSandbox | null;
+  };
+  sandbox_list: { args: { sessionId: string }; result: AgentSandbox[] };
+  sandbox_complete: { args: { sessionId: string; sandboxId: string }; result: void };
+  sandbox_abandon: { args: { sessionId: string; sandboxId: string }; result: void };
+  sandbox_publish: { args: { sessionId: string; sandboxId: string }; result: string };
+  sandbox_compare: { args: { sessionId: string }; result: SandboxComparison[] };
+  merge_preview: {
+    args: { sessionId: string; sourceBranch: string; targetBranch: string };
+    result: MergeResult;
+  };
+  merge_execute: {
+    args: {
+      sessionId: string;
+      sourceBranch: string;
+      targetBranch: string;
+      resolutions: Record<string, ConflictResolution>;
+      message?: string | null;
+    };
+    result: Snapshot;
+  };
+  merge_get_conflicts: {
+    args: { sessionId: string; sourceBranch: string; targetBranch: string };
+    result: Conflict[];
+  };
+
+  // === MCP 扩展服务 ===
+  mcp_list_servers: { args: undefined; result: McpServerSummary[] };
+  mcp_save_server: {
+    args: { name: string; config: McpServerConfig };
+    result: McpServerSummary;
+  };
+  mcp_delete_server: { args: { name: string }; result: void };
+  mcp_import_json: { args: { rawJson: string }; result: McpImportItemResult[] };
+  mcp_set_server_enabled: { args: { name: string; enabled: boolean }; result: void };
+  mcp_set_server_trusted: { args: { name: string; trusted: boolean }; result: void };
+  mcp_restart_server: { args: { name: string }; result: McpServerSummary };
+  mcp_stop_server: { args: { name: string }; result: void };
+  mcp_test_config: { args: { config: McpServerConfig }; result: McpTestConfigResult };
+  mcp_list_tools: { args: { serverName?: string | null }; result: McpToolView[] };
+  mcp_set_tool_enabled: {
+    args: { serverName: string; toolName: string; enabled: boolean };
+    result: void;
+  };
+  mcp_list_resources: {
+    args: { serverName?: string | null };
+    result: McpResourceItemView[];
+  };
+  mcp_read_resource: {
+    args: { serverName: string; uri: string };
+    result: McpResourceReadResult;
+  };
+  mcp_list_prompts: {
+    args: { serverName?: string | null };
+    result: McpPromptItemView[];
+  };
+  mcp_get_prompt: {
+    args: {
+      serverName: string;
+      promptName: string;
+      arguments?: Record<string, string> | null;
+    };
+    result: McpPromptRenderResult;
+  };
+  mcp_get_server_logs: { args: { name: string }; result: string[] };
+
+  // === LSP 语言服务 ===
+  get_lsp_status: { args: undefined; result: LspStatusResponse };
+  save_lsp_settings: { args: { settings: LspSettings }; result: LspStatusResponse };
+  install_lsp_server: { args: { language: string }; result: LspStatusResponse };
+  uninstall_lsp_server: { args: { language: string }; result: LspStatusResponse };
+  restart_lsp_servers: { args: undefined; result: LspStatusResponse };
+  start_lsp_server: {
+    args: { language: string; workspaceRoot: string };
+    result: LspStatusResponse;
+  };
+  stop_lsp_server: {
+    args: { language: string; workspaceRoot?: string | null };
+    result: LspStatusResponse;
+  };
 }
 
 export type CommandName = keyof CommandMap;

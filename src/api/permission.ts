@@ -1,13 +1,13 @@
 /**
- * # permission.ts — 权限控制与会话授权领域 API
+ * # permission.ts — 权限控制、会话授权与用户咨询领域 API
  *
  * 封装权限待办状态读取、权限/方案审批决议、权限档位与只读模式设置、
- * 以及会话级“已允许”清单的撤销与清空操作。
+ * 会话级“已允许”清单撤销与清空，以及向用户提问卡片的回答提交与挂起查询。
  *
  * ## Key Exports
- * - `getPermissionState()` / `resolvePermission()`
- * - `setSessionApprovalMode()` / `setAgentReadOnly()`
- * - `clearSessionAllowances()` / `revokeSessionAllowance()`
+ * - 权限审批：`getPermissionState` / `getSessionPermissionSettings` / `resolvePermission`
+ * - 权限档位与清单：`setSessionApprovalMode` / `setAgentReadOnly` / `clearSessionAllowances` / `revokeSessionAllowance`
+ * - 用户咨询：`resolveUserQuestion` / `getPendingUserQuestions`
  *
  * ## Dependencies
  * - Internal: `./commands`
@@ -17,6 +17,9 @@ import type { CommandMap } from "./commands";
 
 export const getPermissionState = (sessionId: string) =>
   invokeTyped("get_permission_state", { sessionId });
+
+export const getSessionPermissionSettings = (sessionId: string) =>
+  invokeTyped("get_session_permission_settings", { sessionId });
 
 export const resolvePermission = (args: CommandMap["resolve_permission"]["args"]) =>
   invokeTyped("resolve_permission", args);
@@ -32,3 +35,9 @@ export const clearSessionAllowances = (sessionId: string) =>
 
 export const revokeSessionAllowance = (sessionId: string, kind: string, scope: string) =>
   invokeTyped("revoke_session_allowance", { sessionId, kind, scope });
+
+export const resolveUserQuestion = (args: CommandMap["resolve_user_question"]["args"]) =>
+  invokeTyped("resolve_user_question", args);
+
+export const getPendingUserQuestions = (sessionId: string) =>
+  invokeTyped("get_pending_user_questions", { sessionId });

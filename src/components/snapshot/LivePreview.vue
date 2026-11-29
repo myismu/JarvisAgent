@@ -1,16 +1,7 @@
 <script setup lang="ts">
 import { ref, watch, onUnmounted, computed } from "vue";
-import { listen } from "@tauri-apps/api/event";
-import { invoke } from "@tauri-apps/api/core";
-
-interface BackgroundTask {
-  id: string;
-  command: string;
-  status: string;
-  result: string | null;
-  port: number | null;
-  task_type: string | null;
-}
+import { getBackgroundTasks, listenTyped } from "../../api";
+import type { BackgroundTask } from "../../types";
 
 const props = defineProps<{
   workspacePath?: string;
@@ -44,7 +35,7 @@ const activePreviewPort = computed(() => {
 
 const fetchBackgroundTasks = async () => {
   try {
-    const tasks = await invoke<BackgroundTask[]>("get_background_tasks");
+    const tasks = await getBackgroundTasks();
     backgroundTasks.value = tasks;
     
     if (previewMode.value === "auto") {
@@ -53,7 +44,7 @@ const fetchBackgroundTasks = async () => {
       );
       if (frontendTask && frontendTask.port) {
         autoDetectedPort.value = frontendTask.port;
-        autoDetectedType.value = frontendTask.task_type;
+        autoDetectedType.value = frontendTask.task_type ?? null;
       }
     }
   } catch (e) {
@@ -129,7 +120,7 @@ let unlistenSnapshot: (() => void) | null = null;
 let taskPollInterval: ReturnType<typeof setInterval> | null = null;
 
 (async () => {
-  unlistenSnapshot = await listen("snapshot-created", () => {
+  unlistenSnapshot = await listenTyped("snapshot-created", () => {
     if (showPreview.value && previewMode.value === "file") {
       refreshPreview();
     }

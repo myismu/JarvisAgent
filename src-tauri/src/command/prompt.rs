@@ -16,6 +16,7 @@ use crate::core::agent::prompts::{
     embedded_prompt, get_system_prompt, has_disk_override, is_registered_prompt, prompt_disk_dir,
     resolve_prompt, PromptCategory, PromptFileMeta, PROMPT_FILES,
 };
+use crate::infra::types::error::CommandError;
 use serde::Serialize;
 
 /// 列表项：注册表元数据 + 磁盘覆盖状态 + 当前生效版体积
@@ -78,7 +79,7 @@ fn char_len(s: &str) -> usize {
 
 /// 列出全部提示词文件（以注册表为准，不扫描磁盘目录）
 #[tauri::command]
-pub async fn list_prompts() -> Result<Vec<PromptMeta>, String> {
+pub async fn list_prompts() -> Result<Vec<PromptMeta>, CommandError> {
     Ok(PROMPT_FILES
         .iter()
         .map(|meta| {
@@ -100,11 +101,11 @@ pub async fn list_prompts() -> Result<Vec<PromptMeta>, String> {
 
 /// 获取单个提示词详情（编辑器初始内容 = 当前生效版）
 #[tauri::command]
-pub async fn get_prompt_detail(path: String) -> Result<PromptDetail, String> {
+pub async fn get_prompt_detail(path: String) -> Result<PromptDetail, CommandError> {
     let meta: &PromptFileMeta = PROMPT_FILES
         .iter()
         .find(|m| m.path == path)
-        .ok_or_else(|| format!("未注册的提示词文件：{}", path))?;
+        .ok_or_else(|| CommandError::not_found(format!("未注册的提示词文件：{}", path)))?;
     let customized = has_disk_override(meta.path);
     Ok(PromptDetail {
         path: meta.path.to_string(),
@@ -120,28 +121,38 @@ pub async fn get_prompt_detail(path: String) -> Result<PromptDetail, String> {
 
 /// 保存用户自定义版（懒落盘：这一步才真正写 data/prompts/）
 #[tauri::command]
-pub async fn save_prompt(path: String, content: String) -> Result<(), String> {
+pub async fn save_prompt(path: String, content: String) -> Result<(), CommandError> {
     // 白名单：path 必须精确命中注册表，杜绝 "../" 穿越写出 data 目录
     if !is_registered_prompt(&path) {
-        return Err(format!("未注册的提示词文件，拒绝保存：{}", path));
+        return Err(CommandError::invalid_input(format!(
+            "未注册的提示词文件，拒绝保存：{}",
+            path
+        )));
     }
     if content.trim().is_empty() {
-        return Err("提示词内容不能为空（想恢复默认请用「恢复默认」删除自定义版）".to_string());
+        return Err(CommandError::invalid_input(
+            "提示词内容不能为空（想恢复默认请用「恢复默认」删除自定义版）",
+        ));
     }
     let target = prompt_disk_dir().join(&path);
     if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{}", e))?;
+        std::fs::create_dir_all(parent)
+            .map_err(|e| CommandError::internal(format!("创建目录失败：{}", e)))?;
     }
-    std::fs::write(&target, content).map_err(|e| format!("写入失败：{}", e))?;
+    std::fs::write(&target, content)
+        .map_err(|e| CommandError::internal(format!("写入失败：{}", e)))?;
     println!("[PROMPT] 用户自定义提示词已保存：{}", path);
     Ok(())
 }
 
 /// 恢复出厂默认（删除磁盘覆盖文件，文件不存在则静默成功）
 #[tauri::command]
-pub async fn reset_prompt(path: String) -> Result<(), String> {
+pub async fn reset_prompt(path: String) -> Result<(), CommandError> {
     if !is_registered_prompt(&path) {
-        return Err(format!("未注册的提示词文件：{}", path));
+        return Err(CommandError::invalid_input(format!(
+            "未注册的提示词文件：{}",
+            path
+        )));
     }
     let target = prompt_disk_dir().join(&path);
     match std::fs::remove_file(&target) {
@@ -150,7 +161,7 @@ pub async fn reset_prompt(path: String) -> Result<(), String> {
             Ok(())
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("删除失败：{}", e)),
+        Err(e) => Err(CommandError::internal(format!("删除失败：{}", e))),
     }
 }
 
@@ -171,7 +182,7 @@ pub async fn get_assembled_system_prompt(
     audience: String,
     work_mode: Option<String>,
     workspace: Option<String>,
-) -> Result<String, String> {
+) -> Result<String, CommandError> {
     let ws_buf = workspace
         .map(std::path::PathBuf::from)
         .filter(|p| !p.as_os_str().is_empty());

@@ -1,18 +1,39 @@
 /**
- * # config.ts — 应用配置领域 API
+ * # config.ts — 应用配置、模型能力、Shell 与窗口偏好领域 API
  *
- * 封装模型配置与预设的强类型读写 IPC，避免在组件与 Store 中直接 `invoke<any>('get_config')`。
+ * 封装模型配置预设、模型能力查询、Shell 执行方言、UI 偏好与自定义窗口状态的强类型 IPC。
  *
  * ## Key Exports
- * - `getConfig()`: 读取完整 `AppConfig`
- * - `saveConfig()`: 保存完整 `AppConfig`
+ * - 模型配置：`getConfig` / `saveConfig` / `getImageCompressConfig` / `getModelCapabilities` / `listModelRegistry`
+ * - Shell 方言：`getShellSettings` / `saveShellSettings`
+ * - UI 偏好与窗口状态：`getUiPreferences` / `saveUiPreferences` / `getCustomWindowState` / `saveCustomWindowState` / `clearCustomWindowStates`
  *
  * ## Dependencies
  * - Internal: `./commands`, `@/types`
  */
-import type { AppConfig } from "../types";
-import { invokeTyped } from "./commands";
+import type { AppConfig, CustomWindowState, ShellSettings } from "../types";
+import { invokeTyped, type UiPreferencesPayload } from "./commands";
 
 export const getConfig = () => invokeTyped("get_config");
 export const saveConfig = (newConfig: AppConfig) =>
   invokeTyped("save_config_cmd", { newConfig });
+export const getImageCompressConfig = () => invokeTyped("get_image_compress_config");
+
+export const getModelCapabilities = (modelId: string) =>
+  invokeTyped("get_model_capabilities", { modelId });
+export const listModelRegistry = () => invokeTyped("list_model_registry");
+
+export const getShellSettings = () => invokeTyped("get_shell_settings");
+export const saveShellSettings = (settings: ShellSettings) =>
+  invokeTyped("save_shell_settings", { settings });
+
+export const getUiPreferences = () => invokeTyped("get_ui_preferences");
+export const saveUiPreferences = (preferences: UiPreferencesPayload) =>
+  invokeTyped("save_ui_preferences", { preferences });
+
+export const getCustomWindowState = (label: string) =>
+  invokeTyped("get_custom_window_state", { label });
+export const listCustomWindowStates = () => invokeTyped("list_custom_window_states");
+export const saveCustomWindowState = (label: string, state: CustomWindowState) =>
+  invokeTyped("save_custom_window_state", { label, state });
+export const clearCustomWindowStates = () => invokeTyped("clear_custom_window_states");

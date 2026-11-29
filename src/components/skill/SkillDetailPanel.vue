@@ -13,8 +13,9 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { invoke } from '@tauri-apps/api/core';
+import { getSkillDetail } from '../../api';
 import type { SkillDetail } from '../../types';
+import { extractCommandErrorMessage } from '../../utils/commandError';
 
 const props = defineProps<{
   modelValue: boolean;
@@ -39,9 +40,9 @@ const loadSkillDetail = async (name: string) => {
   error.value = null;
   skill.value = null;
   try {
-    skill.value = await invoke<SkillDetail | null>('get_skill_detail', { name });
+    skill.value = await getSkillDetail(name);
   } catch (err) {
-    error.value = String(err);
+    error.value = extractCommandErrorMessage(err);
     console.error('Failed to load skill detail:', err);
   } finally {
     loading.value = false;

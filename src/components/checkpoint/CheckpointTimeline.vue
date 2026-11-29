@@ -11,9 +11,16 @@
 -->
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, watch, computed } from 'vue';
-import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
-import type { Checkpoint, Branch, CheckpointTree } from '../../types';
+import {
+  createBranch,
+  getActiveBranch,
+  getCheckpointTree,
+  listBranches,
+  listenTyped,
+  rollbackToCheckpoint,
+  switchBranch as switchBranchApi,
+} from '../../api';
+import type { Checkpoint, Branch } from '../../types';
 import FileOpIcon from '../snapshot/FileOpIcon.vue';
 import { formatRelativeTime, getFileOpLabel } from '../../utils/timeline';
 import { extractCommandErrorMessage } from '../../utils/commandError';
@@ -44,19 +51,13 @@ const loadCheckpointTree = async () => {
   error.value = null;
   
   try {
-    const tree = await invoke<CheckpointTree>('get_checkpoint_tree', { 
-      sessionId: props.sessionId 
-    });
+    const tree = await getCheckpointTree(props.sessionId);
     checkpoints.value = tree.checkpoints;
     
-    const branchList = await invoke<Branch[]>('list_branches', { 
-      sessionId: props.sessionId 
-    });
+    const branchList = await listBranches(props.sessionId);
     branches.value = branchList;
     
-    const active = await invoke<Branch>('get_active_branch', { 
-      sessionId: props.sessionId 
-    });
+    const active = await getActiveBranch(props.sessionId);
     activeBranch.value = active;
   } catch (err) {
     console.error('加载检查点失败:', err);
@@ -70,9 +71,9 @@ const handleRollback = async (checkpointId: string) => {
   if (!props.sessionId) return;
   
   try {
-    const result = await invoke<string[]>('rollback_to_checkpoint', {
+    const result = await rollbackToCheckpoint({
       sessionId: props.sessionId,
-      checkpointId
+      checkpointId,
     });
     rollbackResult.value = result;
     rollbackConfirm.value = null;
@@ -89,10 +90,7 @@ const switchBranch = async (branchName: string) => {
   if (!props.sessionId) return;
   
   try {
-    await invoke('switch_branch', {
-      sessionId: props.sessionId,
-      branchName
-    });
+    await switchBranchApi(props.sessionId, branchName);
     await loadCheckpointTree();
   } catch (err) {
     console.error('切换分支失败:', err);
@@ -107,11 +105,11 @@ const createNewBranch = async (fromCheckpointId: string) => {
   if (!branchName) return;
   
   try {
-    await invoke('create_branch', {
+    await createBranch({
       sessionId: props.sessionId,
       branchName,
       fromCheckpointId,
-      description: `从检查点 ${fromCheckpointId} 创建`
+      description: `从检查点 ${fromCheckpointId} 创建`,
     });
     await loadCheckpointTree();
   } catch (err) {
@@ -137,7 +135,7 @@ onMounted(async () => {
     await loadCheckpointTree();
   }
   
-  unlistenCheckpoint = await listen('checkpoint-created', () => {
+  unlistenCheckpoint = await listenTyped('checkpoint-created', () => {
     if (props.sessionId) {
       loadCheckpointTree();
     }

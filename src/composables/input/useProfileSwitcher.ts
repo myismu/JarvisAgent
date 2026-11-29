@@ -13,12 +13,18 @@
  */
 import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { invoke } from "@tauri-apps/api/core";
+import {
+  getActiveSessionId,
+  getConfig,
+  getModelCapabilities,
+  saveConfig,
+  updateSessionProfile,
+} from "../../api";
 import { useSessionStore } from "../../stores/session";
 import { useAgentStore } from "../../stores/agent";
 import { useThinkingMode } from "../useThinkingMode";
 import { isThinkingToggleDisabled, type ThinkingCaps } from "../../utils/thinking";
-import type { AppConfig, ModelCapabilities, ModelProfile } from "../../types";
+import type { AppConfig, ModelProfile } from "../../types";
 
 const MENU_GAP = 12;
 const MENU_SAFE_MARGIN = 12;
@@ -85,7 +91,7 @@ export function useProfileSwitcher() {
   const checkModelCapabilities = async (modelId: string) => {
     if (!modelId) return;
     try {
-      const caps = await invoke<ModelCapabilities | null>("get_model_capabilities", { modelId });
+      const caps = await getModelCapabilities(modelId);
       if (caps) {
         canModelVision.value = caps.vision ?? true;
         modelThinkingCaps.value = {
@@ -105,7 +111,7 @@ export function useProfileSwitcher() {
 
   const loadConfig = async () => {
     try {
-      appConfig.value = await invoke<AppConfig>("get_config");
+      appConfig.value = await getConfig();
       const activeProfile = appConfig.value.profiles.find(
         (p) => p.id === appConfig.value?.activeProfileId,
       );
@@ -133,7 +139,7 @@ export function useProfileSwitcher() {
       const modelId = profile?.config?.[field];
       if (!modelId) continue;
       try {
-        const caps = await invoke<ModelCapabilities | null>("get_model_capabilities", { modelId });
+        const caps = await getModelCapabilities(modelId);
         if (caps?.status === "retired") {
           return { field, modelId };
         }
@@ -146,12 +152,12 @@ export function useProfileSwitcher() {
 
   const doSwitchProfile = async (id: string) => {
     if (!appConfig.value) return;
-    const currentSessionId = await invoke<string | null>("get_active_session_id").catch(() => null);
+    const currentSessionId = await getActiveSessionId().catch(() => null);
     appConfig.value.activeProfileId = id;
     try {
-      await invoke("save_config_cmd", { newConfig: appConfig.value });
+      await saveConfig(appConfig.value);
       if (currentSessionId) {
-        await invoke("update_session_profile", { id: currentSessionId, profileId: id });
+        await updateSessionProfile(currentSessionId, id);
       }
       showProfileMenu.value = false;
       const activeProfile = appConfig.value.profiles.find((p) => p.id === id);

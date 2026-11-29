@@ -12,16 +12,18 @@
  * - External: `@tauri-apps/api/core`, `vue`
  */
 import { computed, ref, watch } from "vue";
-import { invoke } from "@tauri-apps/api/core";
+import {
+  getSessionPermissionSettings,
+  getSessionWorkMode,
+  isSessionCompacting,
+  setAgentReadOnly,
+  setSessionApprovalMode,
+  setSessionWorkMode,
+} from "../../api";
 import { useSessionStore } from "../../stores/session";
 import { usePreferences } from "../usePreferences";
 import { extractCommandErrorMessage } from "../../utils/commandError";
-import type {
-  AgentApprovalMode,
-  AgentUserMode,
-  AgentWorkMode,
-  SessionPermissionSettingsView,
-} from "../../types";
+import type { AgentApprovalMode, AgentUserMode, AgentWorkMode } from "../../types";
 
 export function useSessionControlModes() {
   const session = useSessionStore();
@@ -50,7 +52,7 @@ export function useSessionControlModes() {
     compactingQueryVersions.set(sessionId, queryVersion);
     const eventVersion = compactingEventVersions.get(sessionId) ?? 0;
     try {
-      const compacting = await invoke<boolean>("is_session_compacting", { sessionId });
+      const compacting = await isSessionCompacting(sessionId);
       if (
         compactingQueryVersions.get(sessionId) !== queryVersion ||
         (compactingEventVersions.get(sessionId) ?? 0) !== eventVersion
@@ -122,7 +124,7 @@ export function useSessionControlModes() {
     workModeWarning.value = "";
     try {
       if (session.activeSessionId) {
-        await invoke("set_agent_read_only", { sessionId: session.activeSessionId, enabled: next });
+        await setAgentReadOnly(session.activeSessionId, next);
       } else {
         session.pendingReadOnly = next;
       }
@@ -143,7 +145,7 @@ export function useSessionControlModes() {
     try {
       const sid = session.activeSessionId;
       if (sid) {
-        await invoke("set_session_approval_mode", { sessionId: sid, mode });
+        await setSessionApprovalMode(sid, mode);
         session.pendingApprovalMode = null;
       } else {
         session.pendingApprovalMode = mode;
@@ -164,7 +166,7 @@ export function useSessionControlModes() {
     try {
       const sid = session.activeSessionId;
       if (sid) {
-        await invoke("set_session_work_mode", { sessionId: sid, mode });
+        await setSessionWorkMode(sid, mode);
         session.pendingWorkMode = null;
       } else {
         session.pendingWorkMode = mode;
@@ -189,12 +191,9 @@ export function useSessionControlModes() {
     session.pendingReadOnly = null;
     session.pendingThinkingEnabled = null;
     try {
-      const mode = await invoke<AgentWorkMode>("get_session_work_mode", { sessionId: sid });
-      currentWorkMode.value = mode;
-      const settings = await invoke<SessionPermissionSettingsView>(
-        "get_session_permission_settings",
-        { sessionId: sid },
-      );
+      const mode = await getSessionWorkMode(sid);
+      currentWorkMode.value = mode as AgentWorkMode;
+      const settings = await getSessionPermissionSettings(sid);
       currentApprovalMode.value = settings.approvalMode as AgentApprovalMode;
       agentReadOnly.value = settings.readOnly === true;
     } catch (e) {

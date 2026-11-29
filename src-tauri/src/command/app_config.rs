@@ -13,38 +13,42 @@
 //! - External: `tauri`
 
 use crate::infra::config::app_config::{self, CustomWindowState, UiPreferences};
+use crate::infra::types::error::CommandError;
 use std::collections::HashMap;
 use tauri::Emitter;
 
 // ── Window state commands ──
 
 #[tauri::command]
-pub async fn get_custom_window_state(label: String) -> Result<Option<CustomWindowState>, String> {
+pub async fn get_custom_window_state(
+    label: String,
+) -> Result<Option<CustomWindowState>, CommandError> {
     Ok(app_config::get_window_state(&label))
 }
 
 #[tauri::command]
-pub async fn list_custom_window_states() -> Result<HashMap<String, CustomWindowState>, String> {
+pub async fn list_custom_window_states() -> Result<HashMap<String, CustomWindowState>, CommandError>
+{
     Ok(app_config::list_window_states())
 }
 
 #[tauri::command]
-pub async fn clear_custom_window_states() -> Result<(), String> {
-    app_config::clear_window_states()
+pub async fn clear_custom_window_states() -> Result<(), CommandError> {
+    app_config::clear_window_states().map_err(CommandError::from)
 }
 
 #[tauri::command]
 pub async fn save_custom_window_state(
     label: String,
     state: CustomWindowState,
-) -> Result<(), String> {
-    app_config::save_window_state(label, state)
+) -> Result<(), CommandError> {
+    app_config::save_window_state(label, state).map_err(CommandError::from)
 }
 
 // ── UI preferences commands ──
 
 #[tauri::command]
-pub async fn get_ui_preferences() -> Result<UiPreferences, String> {
+pub async fn get_ui_preferences() -> Result<UiPreferences, CommandError> {
     Ok(app_config::get_ui_preferences())
 }
 
@@ -52,7 +56,7 @@ pub async fn get_ui_preferences() -> Result<UiPreferences, String> {
 pub async fn save_ui_preferences(
     app: tauri::AppHandle,
     preferences: UiPreferences,
-) -> Result<(), String> {
+) -> Result<(), CommandError> {
     app_config::save_ui_preferences(preferences)?;
     // 通知所有窗口（包括监控窗口）偏好已更新
     let _ = app.emit("ui-preferences-changed", ());
@@ -62,11 +66,11 @@ pub async fn save_ui_preferences(
 // ── Skill activation commands ──
 
 #[tauri::command]
-pub async fn get_skill_activations() -> Result<HashMap<String, bool>, String> {
+pub async fn get_skill_activations() -> Result<HashMap<String, bool>, CommandError> {
     Ok(app_config::get_all_skill_activations())
 }
 
 #[tauri::command]
-pub async fn set_skill_active(skill_name: String, active: bool) -> Result<(), String> {
-    app_config::set_skill_activation(&skill_name, active)
+pub async fn set_skill_active(skill_name: String, active: bool) -> Result<(), CommandError> {
+    app_config::set_skill_activation(&skill_name, active).map_err(CommandError::from)
 }

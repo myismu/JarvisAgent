@@ -13,7 +13,7 @@
 -->
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
-import { invoke } from '@tauri-apps/api/core';
+import { resolveUserQuestion } from '../../api';
 import { usePermissionStore } from '../../stores/permission';
 import type { UserQuestionAnswerItem, UserQuestionItem } from '../../types';
 import ComposerDockCard from './ComposerDockCard.vue';
@@ -136,7 +136,7 @@ async function submitDecision(decision: 'answered' | 'skipped') {
       : [];
 
   try {
-    await invoke('resolve_user_question', {
+    await resolveUserQuestion({
       requestId: req.id,
       sessionId: req.sessionId,
       decision,

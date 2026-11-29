@@ -20,8 +20,8 @@ import { useTurnMetrics } from '../../composables/input/useTurnMetrics';
 import { useMediaAttachments } from '../../composables/input/useMediaAttachments';
 import { useProfileSwitcher } from '../../composables/input/useProfileSwitcher';
 import { useSessionControlModes } from '../../composables/input/useSessionControlModes';
-import { invoke } from '@tauri-apps/api/core';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import type { UnlistenFn } from '@tauri-apps/api/event';
+import { listenTyped, saveConfig } from '../../api';
 import ConfirmModal from '../common/ConfirmModal.vue';
 import CacheHitTooltip from './CacheHitTooltip.vue';
 import McpPromptPickerModal from './McpPromptPickerModal.vue';
@@ -228,33 +228,24 @@ onMounted(async () => {
   await syncPermissionFromSession();
   if (!session.activeSessionId && appConfig.value?.globalProfileId) {
     appConfig.value.activeProfileId = appConfig.value.globalProfileId;
-    await invoke('save_config_cmd', { newConfig: appConfig.value });
+    await saveConfig(appConfig.value);
   }
 
-  unlistenConfig = await listen('config-updated', () => {
+  unlistenConfig = await listenTyped('config-updated', () => {
     void loadConfig();
   });
-  unlistenWorkMode = await listen<{ from: string; to: string; reason: string }>(
-    'agent-work-mode-changed',
-    (event) => {
-      currentWorkMode.value = event.payload.to as AgentWorkMode;
-    },
-  );
-  unlistenApprovalMode = await listen<{ mode: AgentApprovalMode }>(
-    'approval-mode-changed',
-    (event) => {
-      currentApprovalMode.value = event.payload.mode;
-    },
-  );
-  unlistenCompacting = await listen<{ sessionId: string; compacting: boolean }>(
-    'bg-compacting-changed',
-    (event) => {
-      if (event.payload?.sessionId) {
-        applyCompactingStatus(event.payload.sessionId, event.payload.compacting);
-      }
-    },
-  );
-  unlistenSessionCompacted = await listen<{ sessionId: string }>('session-compacted', (event) => {
+  unlistenWorkMode = await listenTyped('agent-work-mode-changed', (event) => {
+    currentWorkMode.value = event.payload.to as AgentWorkMode;
+  });
+  unlistenApprovalMode = await listenTyped('approval-mode-changed', (event) => {
+    currentApprovalMode.value = event.payload.mode as AgentApprovalMode;
+  });
+  unlistenCompacting = await listenTyped('bg-compacting-changed', (event) => {
+    if (event.payload?.sessionId) {
+      applyCompactingStatus(event.payload.sessionId, event.payload.compacting);
+    }
+  });
+  unlistenSessionCompacted = await listenTyped('session-compacted', (event) => {
     if (event.payload?.sessionId) {
       applyCompactingStatus(event.payload.sessionId, false);
     }

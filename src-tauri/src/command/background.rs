@@ -17,13 +17,14 @@ use crate::core::orchestration::subagents::{
 };
 use crate::core::runtime::SessionManager;
 use crate::infra::background::{BackgroundManager, BackgroundState, BackgroundTask};
+use crate::infra::types::error::CommandError;
 use crate::infra::types::models::TodoGroup;
 
 #[tauri::command]
 pub async fn get_background_tasks(
     session_id: Option<String>,
     bg_state: tauri::State<'_, BackgroundState>,
-) -> Result<Vec<BackgroundTask>, String> {
+) -> Result<Vec<BackgroundTask>, CommandError> {
     let bg = bg_state.0.lock().await;
     let tasks: Vec<_> = if let Some(sid) = session_id {
         bg.tasks
@@ -41,12 +42,15 @@ pub async fn get_background_tasks(
 pub async fn dismiss_background_task(
     task_id: String,
     app: tauri::AppHandle,
-) -> Result<bool, String> {
+) -> Result<bool, CommandError> {
     Ok(BackgroundManager::dismiss_task(&app, &task_id).await)
 }
 
 #[tauri::command]
-pub async fn kill_background_task(task_id: String, app: tauri::AppHandle) -> Result<bool, String> {
+pub async fn kill_background_task(
+    task_id: String,
+    app: tauri::AppHandle,
+) -> Result<bool, CommandError> {
     Ok(BackgroundManager::kill_task(&app, &task_id).await)
 }
 
@@ -54,7 +58,7 @@ pub async fn kill_background_task(task_id: String, app: tauri::AppHandle) -> Res
 pub async fn clear_session_background_tasks(
     session_id: String,
     app: tauri::AppHandle,
-) -> Result<usize, String> {
+) -> Result<usize, CommandError> {
     Ok(BackgroundManager::clear_session_tasks(&app, &session_id).await)
 }
 
@@ -62,7 +66,7 @@ pub async fn clear_session_background_tasks(
 pub async fn get_subagent_runs(
     session_id: Option<String>,
     monitor_state: tauri::State<'_, SubAgentMonitorState>,
-) -> Result<Vec<SubAgentRun>, String> {
+) -> Result<Vec<SubAgentRun>, CommandError> {
     let mut monitor = monitor_state.0.lock().await;
     Ok(monitor.list(session_id.as_deref()))
 }
@@ -71,7 +75,7 @@ pub async fn get_subagent_runs(
 pub async fn list_subagents(
     session_id: Option<String>,
     monitor_state: tauri::State<'_, SubAgentMonitorState>,
-) -> Result<Vec<SubAgentRun>, String> {
+) -> Result<Vec<SubAgentRun>, CommandError> {
     let mut monitor = monitor_state.0.lock().await;
     Ok(monitor.list(session_id.as_deref()))
 }
@@ -79,32 +83,38 @@ pub async fn list_subagents(
 #[tauri::command]
 pub async fn list_subagent_trace_runs(
     session_id: String,
-) -> Result<Vec<SubAgentTraceRunSummary>, String> {
+) -> Result<Vec<SubAgentTraceRunSummary>, CommandError> {
     tokio::task::spawn_blocking(move || SubAgentMonitor::list_trace_runs(&session_id))
         .await
-        .map_err(|e| format!("查询子代理轨迹列表后台任务异常: {}", e))?
+        .map_err(|e| CommandError::internal(format!("查询子代理轨迹列表后台任务异常: {}", e)))?
+        .map_err(CommandError::from)
 }
 
 #[tauri::command]
-pub async fn list_subagent_trace_events(run_id: String) -> Result<Vec<SubAgentTraceEvent>, String> {
+pub async fn list_subagent_trace_events(
+    run_id: String,
+) -> Result<Vec<SubAgentTraceEvent>, CommandError> {
     tokio::task::spawn_blocking(move || SubAgentMonitor::list_trace_events(&run_id))
         .await
-        .map_err(|e| format!("查询子代理轨迹事件后台任务异常: {}", e))?
+        .map_err(|e| CommandError::internal(format!("查询子代理轨迹事件后台任务异常: {}", e)))?
+        .map_err(CommandError::from)
 }
 
 #[tauri::command]
 pub async fn cancel_subagent_run(
     run_id: String,
     app: tauri::AppHandle,
-) -> Result<SubAgentRun, String> {
-    SubAgentMonitor::cancel_run(&app, &run_id).await
+) -> Result<SubAgentRun, CommandError> {
+    SubAgentMonitor::cancel_run(&app, &run_id)
+        .await
+        .map_err(CommandError::from)
 }
 
 #[tauri::command]
 pub async fn get_session_todos(
     session_id: String,
     session_manager: tauri::State<'_, SessionManager>,
-) -> Result<Vec<TodoGroup>, String> {
+) -> Result<Vec<TodoGroup>, CommandError> {
     let ctx = session_manager.get_or_create(&session_id).await;
     let todos = ctx.todos.lock().await;
     Ok(todos.clone())

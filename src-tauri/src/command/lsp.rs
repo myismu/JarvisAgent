@@ -7,6 +7,7 @@ use crate::core::lsp::{
     LspManagerState,
 };
 use crate::infra::config::app_config::{self, LspSettings};
+use crate::infra::types::error::CommandError;
 use serde::Serialize;
 use tauri::State;
 use ts_rs::TS;
@@ -48,7 +49,7 @@ pub struct LspStatusResponse {
 #[tauri::command]
 pub async fn get_lsp_status(
     lsp_state: State<'_, LspManagerState>,
-) -> Result<LspStatusResponse, String> {
+) -> Result<LspStatusResponse, CommandError> {
     let settings = app_config::get_lsp_settings();
     let languages = LspLanguage::all()
         .iter()
@@ -81,7 +82,7 @@ pub async fn get_lsp_status(
 pub async fn save_lsp_settings(
     settings: LspSettings,
     lsp_state: State<'_, LspManagerState>,
-) -> Result<LspStatusResponse, String> {
+) -> Result<LspStatusResponse, CommandError> {
     let prev = app_config::get_lsp_settings();
     app_config::save_lsp_settings(settings.clone())?;
 
@@ -109,9 +110,9 @@ pub async fn install_lsp_server(
     app: tauri::AppHandle,
     language: String,
     lsp_state: State<'_, LspManagerState>,
-) -> Result<LspStatusResponse, String> {
+) -> Result<LspStatusResponse, CommandError> {
     let lang = LspLanguage::from_id(&language)
-        .ok_or_else(|| format!("暂不支持的语言标识: {language}"))?;
+        .ok_or_else(|| CommandError::invalid_input(format!("暂不支持的语言标识: {language}")))?;
     lsp_state.0.shutdown_language(lang).await;
     install_language(&app, lang).await?;
     get_lsp_status(lsp_state).await
@@ -121,9 +122,9 @@ pub async fn install_lsp_server(
 pub async fn uninstall_lsp_server(
     language: String,
     lsp_state: State<'_, LspManagerState>,
-) -> Result<LspStatusResponse, String> {
+) -> Result<LspStatusResponse, CommandError> {
     let lang = LspLanguage::from_id(&language)
-        .ok_or_else(|| format!("暂不支持的语言标识: {language}"))?;
+        .ok_or_else(|| CommandError::invalid_input(format!("暂不支持的语言标识: {language}")))?;
     lsp_state.0.shutdown_language(lang).await;
     uninstall_language(lang)?;
     get_lsp_status(lsp_state).await
@@ -132,7 +133,7 @@ pub async fn uninstall_lsp_server(
 #[tauri::command]
 pub async fn restart_lsp_servers(
     lsp_state: State<'_, LspManagerState>,
-) -> Result<LspStatusResponse, String> {
+) -> Result<LspStatusResponse, CommandError> {
     lsp_state.0.shutdown_all().await;
     get_lsp_status(lsp_state).await
 }
@@ -142,16 +143,21 @@ pub async fn start_lsp_server(
     language: String,
     workspace_root: String,
     lsp_state: State<'_, LspManagerState>,
-) -> Result<LspStatusResponse, String> {
+) -> Result<LspStatusResponse, CommandError> {
     let lang = LspLanguage::from_id(&language)
-        .ok_or_else(|| format!("暂不支持的语言标识: {language}"))?;
+        .ok_or_else(|| CommandError::invalid_input(format!("暂不支持的语言标识: {language}")))?;
     let trimmed_ws = workspace_root.trim();
     if trimmed_ws.is_empty() {
-        return Err("当前为独立会话（未绑定项目目录），请先进入一个项目会话后再启动语言服务".to_string());
+        return Err(CommandError::invalid_input(
+            "当前为独立会话（未绑定项目目录），请先进入一个项目会话后再启动语言服务",
+        ));
     }
     let ws_path = std::path::Path::new(trimmed_ws);
     if !ws_path.is_dir() {
-        return Err(format!("项目工作区目录不存在: {}", trimmed_ws));
+        return Err(CommandError::not_found(format!(
+            "项目工作区目录不存在: {}",
+            trimmed_ws
+        )));
     }
     lsp_state.0.start_explicit(ws_path, lang).await?;
     get_lsp_status(lsp_state).await
@@ -162,10 +168,14 @@ pub async fn stop_lsp_server(
     language: String,
     workspace_root: Option<String>,
     lsp_state: State<'_, LspManagerState>,
-) -> Result<LspStatusResponse, String> {
+) -> Result<LspStatusResponse, CommandError> {
     let lang = LspLanguage::from_id(&language)
-        .ok_or_else(|| format!("暂不支持的语言标识: {language}"))?;
-    if let Some(ws) = workspace_root.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        .ok_or_else(|| CommandError::invalid_input(format!("暂不支持的语言标识: {language}")))?;
+    if let Some(ws) = workspace_root
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         lsp_state
             .0
             .shutdown_instance(std::path::Path::new(ws), lang)

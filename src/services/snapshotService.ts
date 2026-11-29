@@ -1,14 +1,47 @@
-import { invoke } from "@tauri-apps/api/core";
+/**
+ * # snapshotService.ts — 快照时间线、沙箱与分支合并前端服务
+ *
+ * 为快照时间线 UI 提供带本地缓存的树形查询、摘要懒加载、快照/分支操作，
+ * 以及多 Agent 沙箱与分支合并能力；全部跨端调用统一走 `@/api` 强类型契约层。
+ *
+ * ## Key Exports
+ * - `SnapshotTimelineService`: 会话级快照与沙箱操作服务类
+ * - `collectAllIdsFromTree()`: 从快照树递归收集全部快照 ID
+ *
+ * ## Dependencies
+ * - Internal: `@/api`, `@/types`
+ */
+import {
+  mergeExecute,
+  mergeGetConflicts,
+  mergePreview,
+  sandboxAbandon,
+  sandboxCompare,
+  sandboxComplete,
+  sandboxCreate,
+  sandboxGet,
+  sandboxList,
+  sandboxPublish,
+  snapshotCreate,
+  snapshotCreateBranch,
+  snapshotGetCurrent,
+  snapshotGetDetail,
+  snapshotGetSummaries,
+  snapshotGetTreeView,
+  snapshotRollback,
+  snapshotSwitchBranch,
+} from "../api";
 import type {
-  SnapshotTreeView,
-  SnapshotSummary,
-  Snapshot,
-  Patch,
   AgentSandbox,
-  SandboxComparison,
-  MergeResult,
   Conflict,
   ConflictResolution,
+  MergeResult,
+  Patch,
+  SandboxComparison,
+  Snapshot,
+  SnapshotNode,
+  SnapshotSummary,
+  SnapshotTreeView,
 } from "../types";
 
 export class SnapshotTimelineService {
@@ -23,9 +56,7 @@ export class SnapshotTimelineService {
 
   async loadTree(): Promise<SnapshotTreeView> {
     if (!this.treeCache) {
-      this.treeCache = await invoke<SnapshotTreeView>("snapshot_get_tree_view", {
-        sessionId: this.sessionId,
-      });
+      this.treeCache = await snapshotGetTreeView(this.sessionId);
     }
     return this.treeCache;
   }
@@ -33,13 +64,7 @@ export class SnapshotTimelineService {
   async loadSummaries(ids: string[]): Promise<SnapshotSummary[]> {
     const uncached = ids.filter((id) => !this.summaryCache.has(id));
     if (uncached.length > 0) {
-      const summaries = await invoke<SnapshotSummary[]>(
-        "snapshot_get_summaries",
-        {
-          sessionId: this.sessionId,
-          snapshotIds: uncached,
-        }
-      );
+      const summaries = await snapshotGetSummaries(this.sessionId, uncached);
       summaries.forEach((s) => this.summaryCache.set(s.id, s));
     }
     return ids.map((id) => this.summaryCache.get(id)!).filter(Boolean);
@@ -47,10 +72,7 @@ export class SnapshotTimelineService {
 
   async loadDetail(id: string): Promise<Snapshot | null> {
     if (!this.detailCache.has(id)) {
-      const detail = await invoke<Snapshot | null>("snapshot_get_detail", {
-        sessionId: this.sessionId,
-        snapshotId: id,
-      });
+      const detail = await snapshotGetDetail(this.sessionId, id);
       if (detail) {
         this.detailCache.set(id, detail);
       }
@@ -63,9 +85,9 @@ export class SnapshotTimelineService {
     patches: Patch[],
     message?: string,
     agentId?: string,
-    workspaceId?: string
+    workspaceId?: string,
   ): Promise<Snapshot> {
-    const snapshot = await invoke<Snapshot>("snapshot_create", {
+    const snapshot = await snapshotCreate({
       sessionId: this.sessionId,
       patches,
       message,
@@ -81,9 +103,9 @@ export class SnapshotTimelineService {
     branchName: string,
     fromSnapshotId?: string,
     agentId?: string,
-    description?: string
+    description?: string,
   ): Promise<void> {
-    await invoke("snapshot_create_branch", {
+    await snapshotCreateBranch({
       sessionId: this.sessionId,
       branchName,
       fromSnapshotId,
@@ -94,29 +116,17 @@ export class SnapshotTimelineService {
   }
 
   async switchBranch(branchName: string): Promise<void> {
-    await invoke("snapshot_switch_branch", {
-      sessionId: this.sessionId,
-      branchName,
-    });
+    await snapshotSwitchBranch(this.sessionId, branchName);
     this.treeCache = null;
   }
 
   async rollback(snapshotId: string, targetDir: string): Promise<void> {
-    await invoke("snapshot_rollback", {
-      sessionId: this.sessionId,
-      snapshotId,
-      targetDir,
-    });
+    await snapshotRollback(this.sessionId, snapshotId, targetDir);
     this.treeCache = null;
   }
 
   async getCurrent(): Promise<{ branch: string; snapshotId: string }> {
-    const [branch, snapshotId] = await invoke<[string, string]>(
-      "snapshot_get_current",
-      {
-        sessionId: this.sessionId,
-      }
-    );
+    const [branch, snapshotId] = await snapshotGetCurrent(this.sessionId);
     return { branch, snapshotId };
   }
 
@@ -131,9 +141,9 @@ export class SnapshotTimelineService {
   async createSandbox(
     agentId: string,
     baseSnapshotId: string,
-    description?: string
+    description?: string,
   ): Promise<AgentSandbox> {
-    const sandbox = await invoke<AgentSandbox>("sandbox_create", {
+    const sandbox = await sandboxCreate({
       sessionId: this.sessionId,
       agentId,
       baseSnapshotId,
@@ -144,79 +154,55 @@ export class SnapshotTimelineService {
   }
 
   async getSandbox(sandboxId: string): Promise<AgentSandbox | null> {
-    return invoke<AgentSandbox | null>("sandbox_get", {
-      sessionId: this.sessionId,
-      sandboxId,
-    });
+    return sandboxGet(this.sessionId, sandboxId);
   }
 
   async listSandboxes(): Promise<AgentSandbox[]> {
-    return invoke<AgentSandbox[]>("sandbox_list", {
-      sessionId: this.sessionId,
-    });
+    return sandboxList(this.sessionId);
   }
 
   async completeSandbox(sandboxId: string): Promise<void> {
-    await invoke("sandbox_complete", {
-      sessionId: this.sessionId,
-      sandboxId,
-    });
+    await sandboxComplete(this.sessionId, sandboxId);
   }
 
   async abandonSandbox(sandboxId: string): Promise<void> {
-    await invoke("sandbox_abandon", {
-      sessionId: this.sessionId,
-      sandboxId,
-    });
+    await sandboxAbandon(this.sessionId, sandboxId);
     this.treeCache = null;
   }
 
   async publishSandbox(sandboxId: string): Promise<string> {
-    const result = await invoke<string>("sandbox_publish", {
-      sessionId: this.sessionId,
-      sandboxId,
-    });
+    const result = await sandboxPublish(this.sessionId, sandboxId);
     this.treeCache = null;
     return result;
   }
 
   async compareSandboxes(): Promise<SandboxComparison[]> {
-    return invoke<SandboxComparison[]>("sandbox_compare", {
-      sessionId: this.sessionId,
-    });
+    return sandboxCompare(this.sessionId);
   }
 
   // === P7: 分支合并方法 ===
 
   async previewMerge(
     sourceBranch: string,
-    targetBranch: string
+    targetBranch: string,
   ): Promise<MergeResult> {
-    return invoke<MergeResult>("merge_preview", {
-      sessionId: this.sessionId,
-      sourceBranch,
-      targetBranch,
-    });
+    return mergePreview(this.sessionId, sourceBranch, targetBranch);
   }
 
   async getMergeConflicts(
     sourceBranch: string,
-    targetBranch: string
+    targetBranch: string,
   ): Promise<Conflict[]> {
-    return invoke<Conflict[]>("merge_get_conflicts", {
-      sessionId: this.sessionId,
-      sourceBranch,
-      targetBranch,
-    });
+    return mergeGetConflicts(this.sessionId, sourceBranch, targetBranch);
   }
 
   async executeMerge(
     sourceBranch: string,
     targetBranch: string,
     resolutions: Record<string, ConflictResolution>,
-    message?: string
+    message?: string,
   ): Promise<Snapshot> {
-    const snapshot = await invoke<Snapshot>("merge_execute", {
+    const snapshot = await mergeExecute({
       sessionId: this.sessionId,
       sourceBranch,
       targetBranch,
@@ -228,7 +214,7 @@ export class SnapshotTimelineService {
   }
 }
 
-function collectAllSnapshotIds(node: { id: string; children: any[] }): string[] {
+function collectAllSnapshotIds(node: SnapshotNode): string[] {
   const ids = [node.id];
   if (node.children) {
     for (const child of node.children) {

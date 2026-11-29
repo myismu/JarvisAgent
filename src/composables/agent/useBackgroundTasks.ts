@@ -12,8 +12,14 @@
  * - External: `@tauri-apps/api/core`, `@tauri-apps/api/event`, `vue`
  */
 import { computed, onUnmounted, ref, watch, type Ref } from "vue";
-import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import {
+  clearSessionBackgroundTasks,
+  dismissBackgroundTask,
+  getBackgroundTasks,
+  killBackgroundTask,
+  listenTyped,
+} from "../../api";
 import { useSessionStore } from "../../stores/session";
 import type { BackgroundTask } from "../../types";
 
@@ -32,9 +38,7 @@ export function useBackgroundTasks(panelVisible: Ref<boolean>) {
   const refreshBackgroundTasks = async () => {
     try {
       const sid = session.activeSessionId;
-      backgroundTasks.value = await invoke<BackgroundTask[]>("get_background_tasks", {
-        sessionId: sid,
-      });
+      backgroundTasks.value = await getBackgroundTasks(sid);
     } catch (err) {
       console.error("加载后台任务失败:", err);
     }
@@ -43,7 +47,7 @@ export function useBackgroundTasks(panelVisible: Ref<boolean>) {
   const dismissTask = async (taskId: string) => {
     dismissingTasks.value.add(taskId);
     try {
-      await invoke("dismiss_background_task", { taskId });
+      await dismissBackgroundTask(taskId);
       backgroundTasks.value = backgroundTasks.value.filter((t) => t.id !== taskId);
     } catch (err) {
       console.error("清理后台任务失败:", err);
@@ -55,7 +59,7 @@ export function useBackgroundTasks(panelVisible: Ref<boolean>) {
   const killTask = async (taskId: string) => {
     dismissingTasks.value.add(taskId);
     try {
-      await invoke("kill_background_task", { taskId });
+      await killBackgroundTask(taskId);
       await refreshBackgroundTasks();
     } catch (err) {
       console.error("终止后台任务失败:", err);
@@ -68,14 +72,14 @@ export function useBackgroundTasks(panelVisible: Ref<boolean>) {
     const sid = session.activeSessionId;
     if (!sid) return;
     try {
-      await invoke("clear_session_background_tasks", { sessionId: sid });
+      await clearSessionBackgroundTasks(sid);
       await refreshBackgroundTasks();
     } catch (err) {
       console.error("清理后台任务失败:", err);
     }
   };
 
-  void listen("bg-task-done", () => {
+  void listenTyped("bg-task-done", () => {
     void refreshBackgroundTasks();
   }).then((fn) => {
     unlistenDone = fn;

@@ -21,6 +21,7 @@
 //!   出现在选项里，不构成任何防护承诺。
 
 use crate::core::tools::framework::registry::ToolRegistry;
+use crate::infra::types::error::CommandError;
 use serde::Serialize;
 
 /// 工具的元数据（供设置面板渲染开关列表）。
@@ -47,7 +48,7 @@ pub struct ToolMeta {
 
 /// 列出全部已注册工具（含启用状态）。
 #[tauri::command]
-pub async fn list_tools() -> Result<Vec<ToolMeta>, String> {
+pub async fn list_tools() -> Result<Vec<ToolMeta>, CommandError> {
     let registry = ToolRegistry::global();
     let states = crate::infra::config::app_config::get_all_tool_states();
 
@@ -79,8 +80,9 @@ pub async fn list_tools() -> Result<Vec<ToolMeta>, String> {
 /// ⚠️ 改完只对**新会话**生效（核心工具 schema 必须会话内字节恒定，详见文件头约束）。
 /// 想让当前会话立刻用上，调 [`apply_tool_filter_now`]。
 #[tauri::command]
-pub async fn set_tool_active(tool_name: String, enabled: bool) -> Result<(), String> {
+pub async fn set_tool_active(tool_name: String, enabled: bool) -> Result<(), CommandError> {
     crate::infra::config::app_config::set_tool_enabled(&tool_name, enabled)
+        .map_err(CommandError::from)
 }
 
 // 这里曾有一个 `apply_tool_filter_now`（丢掉会话快照、让当前会话立刻用上最新开关）。

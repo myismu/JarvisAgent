@@ -10,6 +10,7 @@
 use crate::core::orchestration::multi_agent::{Conflict, ConflictResolution, MergeResult};
 use crate::core::rollback::Snapshot;
 use crate::core::runtime::SnapshotRegistry;
+use crate::infra::types::error::CommandError;
 use std::collections::HashMap as StdHashMap;
 
 /// 预览两个分支的合并结果
@@ -19,9 +20,12 @@ pub async fn merge_preview(
     source_branch: String,
     target_branch: String,
     registry: tauri::State<'_, SnapshotRegistry>,
-) -> Result<MergeResult, String> {
+) -> Result<MergeResult, CommandError> {
     let manager = registry.0.read().await.get_or_create(&session_id).await?;
-    manager.preview_merge(&source_branch, &target_branch).await
+    manager
+        .preview_merge(&source_branch, &target_branch)
+        .await
+        .map_err(CommandError::from)
 }
 
 #[tauri::command]
@@ -32,11 +36,12 @@ pub async fn merge_execute(
     resolutions: StdHashMap<String, ConflictResolution>,
     message: Option<String>,
     registry: tauri::State<'_, SnapshotRegistry>,
-) -> Result<Snapshot, String> {
+) -> Result<Snapshot, CommandError> {
     let manager = registry.0.read().await.get_or_create(&session_id).await?;
     manager
         .execute_merge(&source_branch, &target_branch, resolutions, message)
         .await
+        .map_err(CommandError::from)
 }
 
 #[tauri::command]
@@ -45,9 +50,10 @@ pub async fn merge_get_conflicts(
     source_branch: String,
     target_branch: String,
     registry: tauri::State<'_, SnapshotRegistry>,
-) -> Result<Vec<Conflict>, String> {
+) -> Result<Vec<Conflict>, CommandError> {
     let manager = registry.0.read().await.get_or_create(&session_id).await?;
     manager
         .get_merge_conflicts(&source_branch, &target_branch)
         .await
+        .map_err(CommandError::from)
 }

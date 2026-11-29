@@ -12,8 +12,8 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted } from "vue";
 import { useI18n } from "vue-i18n";
-import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { getActiveSessionId, getSessionMeta } from "./api";
 import { useAgentEvents } from "./composables/useAgentEvents";
 import { useWindow } from "./composables/useWindow";
 import { useTheme } from "./composables/useTheme";
@@ -21,7 +21,6 @@ import { usePreferences } from "./composables/usePreferences";
 import { useAgentStore } from "./stores/agent";
 import { useSessionStore } from "./stores/session";
 import { normalizeLocale } from "./i18n";
-import type { SessionMeta } from "./types";
 import AgentPanel from "./components/chat/AgentPanel.vue";
 
 useTheme(); // 初始化主题并监听同步
@@ -49,7 +48,7 @@ let isUnmounted = false;
 
 const hydrateMonitorState = async (targetSessionId?: string | null) => {
   const activeSessionId = targetSessionId === undefined
-    ? await invoke<string | null>("get_active_session_id")
+    ? await getActiveSessionId()
     : targetSessionId;
   if (isUnmounted) return;
   session.activeSessionId = activeSessionId;
@@ -60,7 +59,7 @@ const hydrateMonitorState = async (targetSessionId?: string | null) => {
     return;
   }
 
-  const meta = await invoke<SessionMeta>("get_session_meta", { id: activeSessionId });
+  const meta = await getSessionMeta(activeSessionId);
   if (isUnmounted) return;
   session.workingDirectory = meta.workingDirectory || null;
   session.setSessionUsageTotals(activeSessionId, {

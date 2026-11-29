@@ -11,7 +11,7 @@
 -->
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, watch, computed } from "vue";
-import { listen } from "@tauri-apps/api/event";
+import { getWorkspaceDir, listenTyped } from "../../api";
 import {
   SnapshotTimelineService,
   collectAllIdsFromTree,
@@ -25,6 +25,7 @@ import type {
 import DiffViewer from "./DiffViewer.vue";
 import FileOpIcon from "./FileOpIcon.vue";
 import { formatRelativeTime } from "../../utils/timeline";
+import { extractCommandErrorMessage } from "../../utils/commandError";
 
 const props = defineProps<{
   sessionId: string | null;
@@ -65,7 +66,7 @@ const loadTree = async () => {
     }
   } catch (err) {
     console.error("加载快照树失败:", err);
-    error.value = String(err);
+    error.value = extractCommandErrorMessage(err);
   } finally {
     loading.value = false;
   }
@@ -96,10 +97,9 @@ const handleRollback = async (snapshotId: string) => {
   if (!service) return;
 
   let targetDir = props.workspacePath;
-  if (!targetDir) {
+  if (!targetDir && props.sessionId) {
     try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      const ws = await invoke<string | null>("get_workspace_dir", { sessionId: props.sessionId });
+      const ws = await getWorkspaceDir(props.sessionId);
       if (ws) {
         targetDir = ws;
       }
@@ -118,7 +118,7 @@ const handleRollback = async (snapshotId: string) => {
     await loadTree();
   } catch (err) {
     console.error("回滚失败:", err);
-    error.value = `回滚失败: ${err}`;
+    error.value = `回滚失败: ${extractCommandErrorMessage(err)}`;
   }
 };
 
@@ -130,7 +130,7 @@ const switchBranch = async (branchName: string) => {
     await loadTree();
   } catch (err) {
     console.error("切换分支失败:", err);
-    error.value = `切换分支失败: ${err}`;
+    error.value = `切换分支失败: ${extractCommandErrorMessage(err)}`;
   }
 };
 
@@ -145,7 +145,7 @@ const createNewBranch = async (fromSnapshotId: string) => {
     await loadTree();
   } catch (err) {
     console.error("创建分支失败:", err);
-    error.value = `创建分支失败: ${err}`;
+    error.value = `创建分支失败: ${extractCommandErrorMessage(err)}`;
   }
 };
 
@@ -198,7 +198,7 @@ onMounted(async () => {
     await loadTree();
   }
 
-  unlistenSnapshot = await listen("snapshot-created", () => {
+  unlistenSnapshot = await listenTyped("snapshot-created", () => {
     if (service) {
       service.clearCache();
       loadTree();

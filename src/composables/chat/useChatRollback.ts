@@ -13,18 +13,19 @@
  */
 import { ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { invoke } from "@tauri-apps/api/core";
-import { getSessionMeta } from "../../api";
+import {
+  getSessionMeta,
+  listPlanDocuments,
+  previewRollbackToCheckpointWithRecall,
+  recallLastMessage,
+  recallMessage,
+  rollbackToCheckpointWithRecall,
+} from "../../api";
 import { useSessionStore } from "../../stores/session";
 import { useChatStore } from "../../stores/chat";
 import { usePermissionStore } from "../../stores/permission";
 import { extractCommandErrorMessage } from "../../utils/commandError";
-import type {
-  PatchSummary,
-  PlanDocument,
-  RollbackPreviewResult,
-  RollbackRecallResult,
-} from "../../types";
+import type { PatchSummary } from "../../types";
 
 export interface RollbackPreviewState {
   loading: boolean;
@@ -162,15 +163,12 @@ export function useChatRollback() {
           alert(t("rollback.noSession"));
           return;
         }
-        const result = await invoke<RollbackPreviewResult>(
-          "preview_rollback_to_checkpoint_with_recall",
-          {
-            sessionId,
-            checkpointId:
-              rollbackMenu.value.snapshotId || rollbackMenu.value.fallbackSnapshotId || "",
-            messageId: rollbackMenu.value.messageId,
-          },
-        );
+        const result = await previewRollbackToCheckpointWithRecall({
+          sessionId,
+          checkpointId:
+            rollbackMenu.value.snapshotId || rollbackMenu.value.fallbackSnapshotId || "",
+          messageId: rollbackMenu.value.messageId,
+        });
         rollbackPreview.value = {
           loading: false,
           checkpointId: result.targetCheckpointId,
@@ -256,7 +254,7 @@ export function useChatRollback() {
       const keepEmptySession = Boolean(params.keepEmptySession);
       let recalledText: string | null = null;
       if (params.snapshotId || params.fallbackSnapshotId || params.mode === "both") {
-        const result = await invoke<RollbackRecallResult>("rollback_to_checkpoint_with_recall", {
+        const result = await rollbackToCheckpointWithRecall({
           sessionId,
           checkpointId: params.snapshotId || params.fallbackSnapshotId || "",
           rollbackFiles: params.mode === "both",
@@ -266,13 +264,13 @@ export function useChatRollback() {
         recalledText = result.recalledText;
         restoreWarnings = result.restoreWarnings ?? [];
       } else if (params.messageId) {
-        recalledText = await invoke<string | null>("recall_message", {
+        recalledText = await recallMessage({
           sessionId,
           messageId: params.messageId,
           keepEmptySession,
         });
       } else {
-        recalledText = await invoke<string | null>("recall_last_message", { sessionId });
+        recalledText = await recallLastMessage(sessionId);
       }
 
       rollbackPreview.value = createEmptyPreview();
@@ -306,7 +304,7 @@ export function useChatRollback() {
           console.error("加载会话消息失败:", err);
           session.setSessionLoadError(sessionId, true);
         }
-        const planDocuments = await invoke<PlanDocument[]>("list_plan_documents", { sessionId });
+        const planDocuments = await listPlanDocuments(sessionId);
         perm.planDocumentsBySession = {
           ...perm.planDocumentsBySession,
           [sessionId]: planDocuments,
@@ -410,14 +408,11 @@ export function useChatRollback() {
 
     rollbackLoading.value = true;
     try {
-      const result = await invoke<RollbackPreviewResult>(
-        "preview_rollback_to_checkpoint_with_recall",
-        {
-          sessionId,
-          checkpointId: snapshotId,
-          messageId,
-        },
-      );
+      const result = await previewRollbackToCheckpointWithRecall({
+        sessionId,
+        checkpointId: snapshotId,
+        messageId,
+      });
       const previewMessage = result.initialState
         ? t("rollback.editResendBothInitialMessage", { count: result.files.length })
         : t("rollback.editResendBothRangeMessage", {

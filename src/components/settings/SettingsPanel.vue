@@ -407,6 +407,7 @@ import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useWindow } from '../../composables/useWindow'
 import { useProfilesEditor } from '../../composables/settings/useProfilesEditor'
+import { extractCommandErrorMessage } from '../../utils/commandError'
 import ConfirmModal from '../common/ConfirmModal.vue'
 import GeneralTab from './GeneralTab.vue'
 import AppearanceTab from './AppearanceTab.vue'
@@ -483,7 +484,7 @@ const resetDefaultWindows = async () => {
     setSuccessStatus(t('settings.general.restoreLayoutSuccess'))
   } catch (e) {
     console.error('恢复默认窗口失败:', e)
-    setErrorStatus(t('settings.general.restoreLayoutError', { error: String(e) }))
+    setErrorStatus(t('settings.general.restoreLayoutError', { error: extractCommandErrorMessage(e) }))
   } finally {
     actionLoading.value = false
   }
