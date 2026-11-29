@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
+    "lint": "eslint src",
     "test": "vitest run",
     "test:watch": "vitest",
     "gen:types": "node -e \"const { execSync } = require('child_process'); execSync('cargo test ts_contracts_are_up_to_date', { cwd: 'src-tauri', stdio: 'inherit', env: { ...process.env, UPDATE_TS_BINDINGS: '1' } });\"",
@@ -30,14 +31,20 @@
     "vue-i18n": "^9.14.4"
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.5",
     "@tauri-apps/cli": "~2.12.6",
     "@types/node": "^26.6.10",
     "@vitejs/plugin-vue": "^5.2.1",
     "@vue/test-utils": "^2.6.0",
+    "eslint": "^9.39.5",
+    "eslint-plugin-vue": "^10.12.1",
+    "globals": "^15.15.0",
     "happy-dom": "^21.0.4",
     "typescript": "~5.6.2",
+    "typescript-eslint": "^8.74.0",
     "vite": "^6.0.3",
     "vitest": "^5.1.1",
+    "vue-eslint-parser": "^10.4.2",
     "vue-tsc": "^2.1.10"
   }
 }

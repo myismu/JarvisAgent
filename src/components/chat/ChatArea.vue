@@ -29,7 +29,17 @@ import WelcomeScreen from './WelcomeScreen.vue';
 import MessageRail from './MessageRail.vue';
 import UserMessageBubble from './UserMessageBubble.vue';
 import { noticeTextFromBackend } from '../../utils/agentTurnState';
-import type { AgentTurnSnapshot, AgentCurrentTurn } from '../../types';
+import type {
+  AgentBlockStatus,
+  AgentCurrentTurn,
+  AgentTextBlock,
+  AgentTextBlockKind,
+  AgentThinkingBlock,
+  AgentToolCallView,
+  AgentToolStatus,
+  ChatTurnSnapshot,
+  ChatViewMessage,
+} from '../../types';
 
 const { t } = useI18n();
 
@@ -156,17 +166,32 @@ const awaitingFirstEvent = computed(
  * 去重是必需的：append 与 showAgentTurn 的更新不在同一个同步调用里，
  * 若正式消息已出现在 messages 中，虚拟项必须立刻退场，否则 key 重复。
  */
-const renderMessages = computed(() => {
+const renderMessages = computed<ChatViewMessage[]>(() => {
   const stored = chat.messages;
   const liveId = session.currentSessionView.liveTurnId;
   if ((!showAgentTurn.value && !awaitingFirstEvent.value) || !liveId) return stored;
-  if (stored.some((message: any) => message.id === liveId)) return stored;
+  if (stored.some((message) => message.id === liveId)) return stored;
   return [...stored, { id: liveId, role: "agent", live: true }];
 });
 
 /** 消息 → 本轮 turn：live 项用内存 currentTurn，历史项用快照转换（带 WeakMap 缓存） */
-function turnOfMessage(message: any): AgentCurrentTurn {
-  return message.live ? currentTurn.value : convertSnapshotToTurn(message.snapshot);
+function turnOfMessage(message: ChatViewMessage): AgentCurrentTurn {
+  if (message.live || !message.snapshot) return currentTurn.value;
+  return convertSnapshotToTurn(message.snapshot);
+}
+
+function normalizeBlockKind(kind: string): AgentTextBlockKind {
+  if (kind === "tool_stream" || kind === "system") return kind;
+  return "assistant";
+}
+
+function normalizeBlockStatus(status: string): AgentBlockStatus {
+  return status === "streaming" ? "streaming" : "done";
+}
+
+function normalizeToolStatus(status: string): AgentToolStatus {
+  if (status === "pending" || status === "running" || status === "error") return status;
+  return "completed";
 }
 
 // 运行中用时的唯一事实源：后端 `agent_runs.started_at`。
@@ -182,7 +207,7 @@ const awaitingDecision = computed(
 );
 const { elapsed: runElapsed } = useRunElapsed(runningAgentRun, awaitingDecision);
 
-// 将 AgentTurnSnapshot 转换为 AgentCurrentTurn 格式（供 AgentTurn 组件渲染历史消息）
+// 将 ChatTurnSnapshot（AgentTurnSnapshot 或后端 HistoryTurnSnapshot）转换为 AgentCurrentTurn 格式（供 AgentTurn 组件渲染历史消息）
 // 注意：**新增快照字段时必须同步到这里**，否则该字段在界面永远不生效
 // （notice 就曾因为漏拷而完全不显示）。
 //
@@ -199,27 +224,42 @@ const { elapsed: runElapsed } = useRunElapsed(runningAgentRun, awaitingDecision)
 // 被替换，引用会变），必须先让它脱离本缓存，否则会拿到陈旧值。
 // 历史上唯一的原地改写者是 utils/agentTurnRender.ts 的 extractInterruptNotice（旧 HTML
 // 渲染路径），该路径已随死代码清理删除，当前无人在写 snapshot。
-const turnCache = new WeakMap<AgentTurnSnapshot, AgentCurrentTurn>();
+const turnCache = new WeakMap<ChatTurnSnapshot, AgentCurrentTurn>();
 
-function convertSnapshotToTurn(snapshot: AgentTurnSnapshot): AgentCurrentTurn {
+function convertSnapshotToTurn(snapshot: ChatTurnSnapshot): AgentCurrentTurn {
   const cached = turnCache.get(snapshot);
   if (cached) return cached;
+
+  const textBlocks: AgentTextBlock[] = snapshot.textBlocks.map((block) => ({
+    ...block,
+    kind: normalizeBlockKind(block.kind),
+    status: normalizeBlockStatus(block.status),
+  }));
+  const thinkingBlocks: AgentThinkingBlock[] = snapshot.thinkingBlocks.map((block) => ({
+    ...block,
+    status: normalizeBlockStatus(block.status),
+  }));
+  const toolCalls: AgentToolCallView[] = snapshot.toolCalls.map((call) => ({
+    ...call,
+    status: normalizeToolStatus(call.status),
+  }));
+  const noticeDetail = "noticeDetail" in snapshot ? snapshot.noticeDetail : undefined;
 
   const turn: AgentCurrentTurn = {
     id: snapshot.createdAt.toString(),
     loop: 1,
     revision: 1,
     isRunning: false,
-    hasToolActivity: snapshot.toolCalls.length > 0,
+    hasToolActivity: toolCalls.length > 0,
     activeTextBlockId: null,
     activeThinkingBlockId: null,
-    textBlocks: snapshot.textBlocks,
-    thinkingBlocks: snapshot.thinkingBlocks,
-    toolCalls: snapshot.toolCalls,
+    textBlocks,
+    thinkingBlocks,
+    toolCalls,
     logs: snapshot.logs,
     // 状态标注（气泡下方小字）：中断/取消/等待说明。
     // 后端只给 i18n key，这里用语言包成句 —— 切语言时这条标注会跟着变。
-    notice: noticeTextFromBackend(snapshot.noticeI18nKey, snapshot.noticeDetail),
+    notice: noticeTextFromBackend(snapshot.noticeI18nKey, noticeDetail),
     startedAt: snapshot.createdAt,
     // 轮次真实用时（毫秒）：折叠头「用时 N 秒」直接读它，不再用首尾时间戳差推算
     durationMs: snapshot.durationMs,
@@ -231,7 +271,7 @@ function convertSnapshotToTurn(snapshot: AgentTurnSnapshot): AgentCurrentTurn {
 
 const editingMsgId = ref<string | null>(null);
 
-function startEditUserMsg(message: any) {
+function startEditUserMsg(message: ChatViewMessage) {
   if (session.isCurrentSessionRunning || rollbackLoading.value) return;
   closeRollbackMenu();
   editingMsgId.value = message.id;
@@ -242,14 +282,14 @@ function cancelEditUserMsg() {
   editingMsgId.value = null;
 }
 
-async function handleConfirmEditUserMsg(message: any, nextText: string) {
+async function handleConfirmEditUserMsg(message: ChatViewMessage, nextText: string) {
   if (rollbackLoading.value || session.isCurrentSessionRunning) return;
   await submitEditedMessage(message, nextText, () => {
     editingMsgId.value = null;
   });
 }
 
-function isRollbackMenuActiveFor(message: any): boolean {
+function isRollbackMenuActiveFor(message: ChatViewMessage): boolean {
   if (!rollbackMenu.value.visible) return false;
   if (message.messageId && rollbackMenu.value.messageId === message.messageId) return true;
   if (message.rollbackCheckpointId && rollbackMenu.value.snapshotId === message.rollbackCheckpointId) {
@@ -387,7 +427,7 @@ onUnmounted(() => {
               :turn="turnOfMessage(message)"
               :display-mode="prefs.agentAudience.value"
               :elapsed="message.live ? runElapsed : 0"
-              :status="message.live ? session.currentSessionView.status : message.snapshot.status"
+              :status="message.live ? session.currentSessionView.status : (message.snapshot?.status ?? '')"
               :awaiting="message.live && awaitingFirstEvent"
             />
           </div>

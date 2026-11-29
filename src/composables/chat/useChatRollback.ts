@@ -25,7 +25,7 @@ import { useSessionStore } from "../../stores/session";
 import { useChatStore } from "../../stores/chat";
 import { usePermissionStore } from "../../stores/permission";
 import { extractCommandErrorMessage } from "../../utils/commandError";
-import type { PatchSummary } from "../../types";
+import type { ChatViewMessage, PatchSummary } from "../../types";
 
 export interface RollbackPreviewState {
   loading: boolean;
@@ -135,7 +135,7 @@ export function useChatRollback() {
     rollbackMenu.value.visible = false;
   };
 
-  const handleRollbackClickVue = (message: any, event: MouseEvent) => {
+  const handleRollbackClickVue = (message: ChatViewMessage, event: MouseEvent) => {
     const rollbackMode = message.rollbackMode === "both" ? "both" : "session";
     const rollbackCheckpointId = message.rollbackCheckpointId || "";
     const position = getRollbackMenuPosition(event.clientX, event.clientY, rollbackMode);
@@ -368,7 +368,7 @@ export function useChatRollback() {
    * 返回 `false` 表示已打开弹窗等待用户选择或发生错误（调用方应保持编辑态）。
    */
   const submitEditedMessage = async (
-    message: any,
+    message: ChatViewMessage,
     editedText: string,
     onDone?: () => void,
   ): Promise<boolean> => {

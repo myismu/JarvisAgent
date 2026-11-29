@@ -25,7 +25,7 @@ import { createAgentEventsLoaders } from "../agentEvents/loaders";
 import type { AgentEventsContext, EventRegisterFn } from "../agentEvents/types";
 import type { AgentRun, SubAgentRun } from "../../types";
 
-type Handler = (event: { payload: any }) => void | Promise<void>;
+type Handler = (event: { payload: unknown }) => void | Promise<void>;
 
 async function createTestHarness(options?: { syncChatMessages?: boolean }) {
   const session = useSessionStore();

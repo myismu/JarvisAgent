@@ -103,7 +103,9 @@ const handleRollback = async (snapshotId: string) => {
       if (ws) {
         targetDir = ws;
       }
-    } catch {}
+    } catch (err) {
+      console.warn("获取工作区路径失败:", err);
+    }
   }
   if (!targetDir) {
     error.value = "无法确定工作区路径，请先设置工作目录";

@@ -474,7 +474,7 @@ const handleRecallEdit = async () => {
             class="profile-btn"
             @click="showWorkModeMenu = false; showOptionsMenu = false; showProfileMenu = !showProfileMenu; showProfileMenu && openProfileMenuLayout()"
           >
-            {{ appConfig?.profiles.find((p: any) => p.id === appConfig?.activeProfileId)?.name || t('input.selectModel') }}
+            {{ appConfig?.profiles.find((p) => p.id === appConfig?.activeProfileId)?.name || t('input.selectModel') }}
             <svg viewBox="0 0 24 24" width="11" height="11" stroke="currentColor" stroke-width="2" fill="none"><polyline points="6 9 12 15 18 9"></polyline></svg>
           </button>
 
@@ -750,7 +750,7 @@ const handleRecallEdit = async () => {
   <ConfirmModal
     :open="showProfileCacheWarning"
     :title="t('settings.tabs.presets')"
-    :message="t('settings.profiles.cacheWarning', { name: appConfig?.profiles.find((p: any) => p.id === pendingProfileId)?.name || '' })"
+    :message="t('settings.profiles.cacheWarning', { name: appConfig?.profiles.find((p) => p.id === pendingProfileId)?.name || '' })"
     confirm-kind="primary"
     @cancel="showProfileCacheWarning = false; pendingProfileId = null"
     @confirm="confirmSwitchProfile"

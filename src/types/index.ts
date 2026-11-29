@@ -645,4 +645,30 @@ export interface SubAgentConversationItem extends SubAgentTraceRunSummary {
 
 // 检查点 / 快照 / 沙箱 / 合并 / Skill / Prompt 等跨端 DTO 均已迁移至 ./generated/contracts.ts。
 
+/** 后端历史快照与前端运行期终态快照的统一视图类型 */
+export type ChatTurnSnapshot =
+  | AgentTurnSnapshot
+  | (HistoryTurnSnapshot & { finalContent?: string; noticeDetail?: string });
+
+/**
+ * 对话区渲染与会话视图存储的统一消息结构。
+ * 兼容后端分页返回的 `SessionMessage`、前端即时追加的待回填用户消息与 Agent 终态消息，
+ * 以及 `ChatArea` 末项拼入的虚拟流式轮次项（`live: true`）。
+ */
+export interface ChatViewMessage {
+  role: string;
+  id: string;
+  snapshot?: ChatTurnSnapshot;
+  snapshotId?: string;
+  messageId?: string;
+  userContent?: string;
+  content?: string;
+  text?: string;
+  images?: string[] | null;
+  rollbackCheckpointId?: string;
+  rollbackMode?: string;
+  /** 仅 ChatArea 渲染列表末项的虚拟流式轮次为 true */
+  live?: boolean;
+}
+
 export type AppView = 'chat' | 'extensions' | 'archive';

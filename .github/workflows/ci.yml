@@ -66,6 +66,9 @@ jobs:
       - name: 安装依赖（冻结锁文件，不许 CI 里改动它）
         run: pnpm install --frozen-lockfile
 
+      - name: 前端静态检查（ESLint）
+        run: pnpm lint
+
       - name: 前端单元测试
         run: pnpm test
 

@@ -1,4 +1,4 @@
-import { marked } from "marked";
+import { marked, type RendererThis, type Tokens } from "marked";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { i18n } from "../i18n";
 
@@ -49,7 +49,7 @@ export function resolveMarkdownImageSrc(rawHref: string): string {
 
 marked.use({
   renderer: {
-    image(token: any) {
+    image(token: Tokens.Image) {
       const rawHref = String(token.href || "");
       const src = resolveMarkdownImageSrc(rawHref);
       const alt = escapeHtmlForAttr(String(token.text || ""));
@@ -59,7 +59,7 @@ marked.use({
       // 块级 <figure> 会破坏 <p> 结构；inline-block 的 span 既合法又美观。
       return `<span class="markdown-image-wrap"><img class="markdown-image" src="${escapeHtmlForAttr(src)}" alt="${alt}"${titleAttr} /></span>`;
     },
-    code(token: any) {
+    code(token: Tokens.Code) {
       const language = String(token.lang || "").match(/\S+/)?.[0] || "";
       const languageClass = language ? ` class="language-${escapeHtmlForAttr(language)}"` : "";
       const languageLabel = language || "code";
@@ -74,8 +74,8 @@ marked.use({
 </div>
 `;
     },
-    table(this: any, token: any) {
-      const renderCell = (cell: any) => {
+    table(this: RendererThis, token: Tokens.Table) {
+      const renderCell = (cell: Tokens.TableCell) => {
         const tag = cell.header ? "th" : "td";
         const align = cell.align ? ` align="${escapeHtmlForAttr(String(cell.align))}"` : "";
         const content = this.parser.parseInline(cell.tokens || []);
@@ -84,7 +84,7 @@ marked.use({
       };
       const header = token.header.map(renderCell).join("");
       const rows = token.rows
-        .map((row: any[]) => `<tr>
+        .map((row: Tokens.TableCell[]) => `<tr>
 ${row.map(renderCell).join("")}</tr>
 `)
         .join("");

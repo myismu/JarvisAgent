@@ -168,7 +168,7 @@ describe("useChatStore render throttling & scroll callbacks", () => {
     setActivePinia(createPinia());
     invokeMock.mockReset();
     vi.useFakeTimers();
-    let now = 1000;
+    const now = 1000;
     vi.stubGlobal("performance", { now: () => now });
     vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
       cb(now);

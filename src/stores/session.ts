@@ -17,7 +17,9 @@ import { ref, computed, markRaw } from "vue";
 import type {
   AgentCurrentTurn,
   AgentApprovalMode,
+  AgentStep,
   AgentUserMode,
+  ChatViewMessage,
   SessionUsageBreakdown,
 } from "../types";
 import { createEmptyAgentCurrentTurn, resetAgentCurrentTurn } from "../utils/agentTurnState";
@@ -32,7 +34,7 @@ import {
   normalizeSessionUsageBreakdown,
 } from "../utils/usageBreakdown";
 
-interface LatestCheckpoint {
+export interface LatestCheckpoint {
   id: string;
   hasOperations: boolean;
   hasPatches: boolean;
@@ -55,7 +57,7 @@ export type SessionHydration = 'idle' | 'loading' | 'ready' | 'stale';
 
 export interface SessionViewState {
   status: string;
-  messages: any[];
+  messages: ChatViewMessage[];
   /**
    * 会话消息**加载失败**标记：结构化接口报错且没有兜底通道可用时置起，
    * 由界面显示一句可翻译的提示（`chat.loadFailed`）。
@@ -72,7 +74,7 @@ export interface SessionViewState {
   lastUserMessage: string;
   showRecallEdit: boolean;
   latestCheckpoint: LatestCheckpoint | null;
-  agentSteps: any[];
+  agentSteps: AgentStep[];
   currentTurnStepsStart: number;
   /** 视图生命周期状态；含义与合法转移见 `SessionHydration` 与各 `markSession*` 方法 */
   hydration: SessionHydration;
@@ -359,8 +361,8 @@ export const useSessionStore = defineStore("session", () => {
  * 历史消息及其深层 `snapshot`（含数百个 textBlocks / toolCalls / logs）一经落库即不可变，
  * 跳过 Vue 深度响应式 Proxy 包装可显著降低长会话内存占用，并确保 `ChatArea` 的 WeakMap 缓存命中原始引用。
  */
-function normalizeHistoryMessage(msg: any) {
-  const normalized = {
+function normalizeHistoryMessage(msg: ChatViewMessage): ChatViewMessage {
+  const normalized: ChatViewMessage = {
     ...msg,
     snapshot: msg.snapshot && typeof msg.snapshot === "object" ? markRaw(msg.snapshot) : msg.snapshot,
     // 后端返回 userContent，前端 Vue 组件使用 text/images（或 content 作为兼容）
@@ -374,7 +376,7 @@ function normalizeHistoryMessage(msg: any) {
   return markRaw(normalized);
 }
 
-  function replaceSessionMessages(sessionId: string | null | undefined, messages: any[]) {
+  function replaceSessionMessages(sessionId: string | null | undefined, messages: ChatViewMessage[]) {
     const view = getSessionView(sessionId);
     view.messages = messages.map(normalizeHistoryMessage);
     view.loadError = false;
@@ -402,7 +404,7 @@ function normalizeHistoryMessage(msg: any) {
     }
   }
 
-  function appendSessionMessage(sessionId: string | null | undefined, message: any) {
+  function appendSessionMessage(sessionId: string | null | undefined, message: ChatViewMessage) {
     const view = getSessionView(sessionId);
     // 仅对不可变 Agent 终态快照套用 markRaw；刚发出的 pending 用户消息仍需在回执/run 到达时响应式回填 messageId / rollbackMode
     if (message && typeof message === "object" && message.snapshot && typeof message.snapshot === "object") {
@@ -416,7 +418,7 @@ function normalizeHistoryMessage(msg: any) {
   }
 
   /** 懒加载：把更早的历史消息插入到 messages **头部**（不触碰尾部与游标状态） */
-  function prependSessionMessages(sessionId: string | null | undefined, messages: any[]) {
+  function prependSessionMessages(sessionId: string | null | undefined, messages: ChatViewMessage[]) {
     if (!messages.length) return;
     const view = getSessionView(sessionId);
     const mapped = messages.map(normalizeHistoryMessage);

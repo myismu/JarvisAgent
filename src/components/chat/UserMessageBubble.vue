@@ -17,10 +17,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import type { ChatViewMessage } from '../../types';
 import { isLongUserText, plainUserText } from '../../utils/userMessage';
 
 const props = defineProps<{
-  message: any;
+  message: ChatViewMessage;
   index: number;
   isEditing: boolean;
   menuOpen: boolean;
@@ -30,10 +31,10 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  (e: 'start-edit', message: any): void;
+  (e: 'start-edit', message: ChatViewMessage): void;
   (e: 'cancel-edit'): void;
-  (e: 'confirm-edit', message: any, nextText: string): void;
-  (e: 'open-rollback', message: any, event: MouseEvent): void;
+  (e: 'confirm-edit', message: ChatViewMessage, nextText: string): void;
+  (e: 'open-rollback', message: ChatViewMessage, event: MouseEvent): void;
 }>();
 
 const { t } = useI18n();
