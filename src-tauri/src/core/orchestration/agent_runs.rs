@@ -326,6 +326,20 @@ pub fn list_loop_events(session_id: Option<&str>, run_id: Option<&str>) -> Vec<A
     out
 }
 
+/// 单轮循环事件落盘参数（供 `upsert_loop_event` 使用，避免位置参数错位）。
+pub struct LoopEventUpsert<'a> {
+    pub run_id: &'a str,
+    pub session_id: &'a str,
+    pub loop_index: usize,
+    pub resp_blocks: Vec<ContentBlock>,
+    pub tool_results: Vec<ContentBlock>,
+    pub status: &'a str,
+    pub error: Option<String>,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub model: Option<String>,
+}
+
 /// 写入/覆盖某一轮的完整事件行（**loop 收尾**调用，结构化）。
 ///
 /// 无论「崩溃保护」开关是否开启，loop 收尾这一次写入都必然发生——
@@ -334,32 +348,20 @@ pub fn list_loop_events(session_id: Option<&str>, run_id: Option<&str>) -> Vec<A
 /// 不需要 `AppHandle`：前端进度靠既有的流式事件（`chat-content` / `chat-tool-*`）
 /// 推进，轮次行是**崩溃重建的落盘数据**，不是实时通道，没有要广播的东西。
 /// （旧 `save_checkpoint` 收 `app` 只是历史惯性，参数从未被真正使用。）
-#[allow(clippy::too_many_arguments)]
-pub fn upsert_loop_event(
-    run_id: &str,
-    session_id: &str,
-    loop_index: usize,
-    resp_blocks: Vec<ContentBlock>,
-    tool_results: Vec<ContentBlock>,
-    status: &str,
-    error: Option<String>,
-    input_tokens: u64,
-    output_tokens: u64,
-    model: Option<String>,
-) {
+pub fn upsert_loop_event(params: LoopEventUpsert<'_>) {
     let now = now_millis();
     let event = AgentRunLoopEvent {
         event_id: format!("are_{}", &uuid::Uuid::new_v4().to_string()[..8]),
-        run_id: run_id.to_string(),
-        session_id: session_id.to_string(),
-        loop_index,
-        resp_blocks,
-        tool_results,
-        status: status.to_string(),
-        error,
-        input_tokens,
-        output_tokens,
-        model,
+        run_id: params.run_id.to_string(),
+        session_id: params.session_id.to_string(),
+        loop_index: params.loop_index,
+        resp_blocks: params.resp_blocks,
+        tool_results: params.tool_results,
+        status: params.status.to_string(),
+        error: params.error,
+        input_tokens: params.input_tokens,
+        output_tokens: params.output_tokens,
+        model: params.model,
         // 反思判定不在这里写：它由 `mark_loop_reflection` 单独 UPDATE，
         // 且刻意不进 `upsert_loop_event` 的覆盖集合（见结构体字段注释）
         reflection_judgment: None,
@@ -512,12 +514,14 @@ pub fn complete_run(
     finish_run(
         app,
         run_id,
-        AgentRunStatus::Completed,
-        input_tokens,
-        output_tokens,
-        summary,
-        None,
-        wait_ms,
+        RunFinishParams {
+            status: AgentRunStatus::Completed,
+            input_tokens,
+            output_tokens,
+            summary,
+            kind: None,
+            wait_ms,
+        },
     );
 }
 
@@ -532,12 +536,14 @@ pub fn cancel_run(
     finish_run(
         app,
         run_id,
-        AgentRunStatus::Cancelled,
-        input_tokens,
-        output_tokens,
-        summary,
-        Some(InterruptKind::UserCancel),
-        wait_ms,
+        RunFinishParams {
+            status: AgentRunStatus::Cancelled,
+            input_tokens,
+            output_tokens,
+            summary,
+            kind: Some(InterruptKind::UserCancel),
+            wait_ms,
+        },
     );
 }
 
@@ -559,12 +565,14 @@ pub fn fail_run(
     finish_run(
         app,
         run_id,
-        AgentRunStatus::Failed,
-        input_tokens,
-        output_tokens,
-        None,
-        Some(InterruptKind::PipelineError),
-        wait_ms,
+        RunFinishParams {
+            status: AgentRunStatus::Failed,
+            input_tokens,
+            output_tokens,
+            summary: None,
+            kind: Some(InterruptKind::PipelineError),
+            wait_ms,
+        },
     );
 }
 
@@ -586,12 +594,14 @@ pub fn interrupt_run(
     finish_run(
         app,
         run_id,
-        AgentRunStatus::Interrupted,
-        input_tokens,
-        output_tokens,
-        None,
-        Some(kind),
-        wait_ms,
+        RunFinishParams {
+            status: AgentRunStatus::Interrupted,
+            input_tokens,
+            output_tokens,
+            summary: None,
+            kind: Some(kind),
+            wait_ms,
+        },
     );
 }
 
@@ -957,17 +967,25 @@ pub fn mark_run_closed(app: &tauri::AppHandle, run_id: &str, wait_ms: u64) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn finish_run(
-    app: &tauri::AppHandle,
-    run_id: &str,
+/// `finish_run` 内部收尾参数，收束状态、用量、摘要与中断类型。
+struct RunFinishParams {
     status: AgentRunStatus,
     input_tokens: u64,
     output_tokens: u64,
     summary: Option<String>,
     kind: Option<InterruptKind>,
     wait_ms: u64,
-) {
+}
+
+fn finish_run(app: &tauri::AppHandle, run_id: &str, params: RunFinishParams) {
+    let RunFinishParams {
+        status,
+        input_tokens,
+        output_tokens,
+        summary,
+        kind,
+        wait_ms,
+    } = params;
     if let Ok(run) = update_run_by_id(run_id, |run| {
         run.status = status.clone();
         run.input_tokens = input_tokens;

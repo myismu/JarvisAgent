@@ -4,6 +4,7 @@
 //! 支持参数自动修复、取消检查、`RunSubagentsSequentially` 调度器特殊处理等。
 //!
 //! ## 关键导出
+//! - `ToolBatchContext`: 并行工具批处理执行上下文
 //! - `execute_tool_calls()`: 执行所有工具调用，返回结果块、手动压缩标记和子 agent token 统计
 //!
 //! ## 依赖
@@ -79,24 +80,37 @@ fn is_abortable_on_cancel(name: &str) -> bool {
     )
 }
 
+/// 并行工具批处理执行上下文（收束运行定位、取消信号及当前意图/工作模式）。
+pub struct ToolBatchContext<'a> {
+    pub app: &'a tauri::AppHandle,
+    pub sid: &'a str,
+    pub run_id: &'a str,
+    pub loop_count: usize,
+    pub cancel_token: &'a tokio_util::sync::CancellationToken,
+    pub intent: &'a str,
+    pub work_mode: &'a str,
+}
+
 /// 执行所有工具调用（并行模式）
 ///
 /// 三阶段流水线：
 /// 1. 预处理（串行）：解析参数、emit "running" 事件、收集 ToolTaskData
 /// 2. 并行执行：tokio::spawn 每个工具调用，join_all 收集结果
 /// 3. 排序汇总：按原始 index 排序，emit "completed" 事件，组装返回
-#[allow(clippy::too_many_arguments)]
 pub async fn execute_tool_calls(
     current_blocks: &mut [ContentBlock],
     tool_input_buffers: std::collections::HashMap<usize, String>,
-    app: &tauri::AppHandle,
-    sid: &str,
-    run_id: &str,
-    loop_count: usize,
-    cancel_token: &tokio_util::sync::CancellationToken,
-    intent: &str,
-    work_mode: &str,
+    ctx: ToolBatchContext<'_>,
 ) -> (Vec<ContentBlock>, bool, u64, u64) {
+    let ToolBatchContext {
+        app,
+        sid,
+        run_id,
+        loop_count,
+        cancel_token,
+        intent,
+        work_mode,
+    } = ctx;
     let mut manual_compact = false;
 
     // ========== 阶段 1：预处理（串行） ==========

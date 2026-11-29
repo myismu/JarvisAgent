@@ -243,19 +243,19 @@ pub async fn handle_execute_tool(
     let name = match input["name"].as_str() {
         Some(n) => n,
         None => {
-            logger.log_deferred_call(
+            logger.log_deferred_call(super::tool_call_logger::DeferredToolCallLog {
                 session_id,
                 agent_type,
-                "",
-                input,
+                tool_name: "",
+                args: input,
                 intent,
                 work_mode,
-                super::tool_call_logger::ToolCallStatus::Error,
-                Some(super::tool_call_logger::ErrorType::MissingParam),
-                Some("缺少必填参数 'name'".to_string()),
-                false,
-                super::tool_call_logger::TokenUsage::NONE,
-            );
+                status: super::tool_call_logger::ToolCallStatus::Error,
+                error_type: Some(super::tool_call_logger::ErrorType::MissingParam),
+                error_message: Some("缺少必填参数 'name'".to_string()),
+                searched_before: false,
+                usage: super::tool_call_logger::TokenUsage::NONE,
+            });
             return super::ToolCallResult::error(
                 "缺少必填参数 'name'（要执行的工具名称）。".to_string(),
             );
@@ -270,14 +270,16 @@ pub async fn handle_execute_tool(
     if crate::core::mcp::is_mcp_tool_name(name) {
         return execute_mcp_deferred_tool(
             app,
-            name,
-            &args,
-            input,
-            session_id,
-            agent_type,
-            intent,
-            work_mode,
-            searched_before,
+            McpDeferredToolCall {
+                qualified_name: name,
+                args: &args,
+                raw_input: input,
+                session_id,
+                agent_type,
+                intent,
+                work_mode,
+                searched_before,
+            },
         )
         .await;
     }
@@ -286,19 +288,19 @@ pub async fn handle_execute_tool(
     let tool_def = match ToolRegistry::global().get(name) {
         Some(def) => def,
         None => {
-            logger.log_deferred_call(
+            logger.log_deferred_call(super::tool_call_logger::DeferredToolCallLog {
                 session_id,
                 agent_type,
-                name,
-                input,
+                tool_name: name,
+                args: input,
                 intent,
                 work_mode,
-                super::tool_call_logger::ToolCallStatus::Error,
-                Some(super::tool_call_logger::ErrorType::ToolNotFound),
-                Some(format!("工具 '{}' 不存在", name)),
+                status: super::tool_call_logger::ToolCallStatus::Error,
+                error_type: Some(super::tool_call_logger::ErrorType::ToolNotFound),
+                error_message: Some(format!("工具 '{}' 不存在", name)),
                 searched_before,
-                super::tool_call_logger::TokenUsage::NONE,
-            );
+                usage: super::tool_call_logger::TokenUsage::NONE,
+            });
             return super::ToolCallResult::error(format!(
                 "工具 '{}' 不存在。请使用 DiscoverTools 查询可用工具。",
                 name
@@ -308,19 +310,19 @@ pub async fn handle_execute_tool(
 
     // 校验：是否为按需工具
     if !tool_def.should_defer {
-        logger.log_deferred_call(
+        logger.log_deferred_call(super::tool_call_logger::DeferredToolCallLog {
             session_id,
             agent_type,
-            name,
-            input,
+            tool_name: name,
+            args: input,
             intent,
             work_mode,
-            super::tool_call_logger::ToolCallStatus::Error,
-            Some(super::tool_call_logger::ErrorType::NotDeferred),
-            Some(format!("工具 '{}' 是核心工具", name)),
+            status: super::tool_call_logger::ToolCallStatus::Error,
+            error_type: Some(super::tool_call_logger::ErrorType::NotDeferred),
+            error_message: Some(format!("工具 '{}' 是核心工具", name)),
             searched_before,
-            super::tool_call_logger::TokenUsage::NONE,
-        );
+            usage: super::tool_call_logger::TokenUsage::NONE,
+        });
         return super::ToolCallResult::error(format!(
             "工具 '{}' 是核心工具，请直接调用，无需通过 ExecuteTool。",
             name
@@ -347,41 +349,41 @@ pub async fn handle_execute_tool(
                 available.join(", ")
             )
         };
-        logger.log_deferred_call(
+        logger.log_deferred_call(super::tool_call_logger::DeferredToolCallLog {
             session_id,
             agent_type,
-            name,
-            input,
+            tool_name: name,
+            args: input,
             intent,
             work_mode,
-            super::tool_call_logger::ToolCallStatus::Error,
-            Some(super::tool_call_logger::ErrorType::IntentBlocked),
-            Some(format!(
+            status: super::tool_call_logger::ToolCallStatus::Error,
+            error_type: Some(super::tool_call_logger::ErrorType::IntentBlocked),
+            error_message: Some(format!(
                 "工具 '{}' 在 {} 意图 / {} 模式下不可用",
                 name, intent, work_mode
             )),
             searched_before,
-            super::tool_call_logger::TokenUsage::NONE,
-        );
+            usage: super::tool_call_logger::TokenUsage::NONE,
+        });
         return super::ToolCallResult::error(reason);
     }
 
     // 兜底防护：写操作工具在 CHAT/QUESTION 意图下被拦截（模式限制已在上面的可用性判定里覆盖）
     if crate::core::tools::should_block_write_tool(name, intent, work_mode) {
         let msg = "当前状态下只能使用只读工具。";
-        logger.log_deferred_call(
+        logger.log_deferred_call(super::tool_call_logger::DeferredToolCallLog {
             session_id,
             agent_type,
-            name,
-            input,
+            tool_name: name,
+            args: input,
             intent,
             work_mode,
-            super::tool_call_logger::ToolCallStatus::Blocked,
-            Some(super::tool_call_logger::ErrorType::ModeBlocked),
-            Some(msg.to_string()),
+            status: super::tool_call_logger::ToolCallStatus::Blocked,
+            error_type: Some(super::tool_call_logger::ErrorType::ModeBlocked),
+            error_message: Some(msg.to_string()),
             searched_before,
-            super::tool_call_logger::TokenUsage::NONE,
-        );
+            usage: super::tool_call_logger::TokenUsage::NONE,
+        });
         return super::ToolCallResult::error(format!(
             "工具 '{}' 在当前状态下不可用。{}",
             name, msg
@@ -399,33 +401,39 @@ pub async fn handle_execute_tool(
     // （RunSubagent、RunSubagentsSequentially）是非零，其余工具恒为 0
     // （见 TokenUsage 的说明；用法由 ToolCallResult::with_usage 写入）。
     if result.is_error {
-        logger.log_deferred_call(
+        logger.log_deferred_call(super::tool_call_logger::DeferredToolCallLog {
             session_id,
             agent_type,
-            name,
-            input,
+            tool_name: name,
+            args: input,
             intent,
             work_mode,
-            super::tool_call_logger::ToolCallStatus::Error,
-            Some(super::tool_call_logger::ErrorType::ExecutionFailed),
-            Some(result.output.chars().take(500).collect()),
+            status: super::tool_call_logger::ToolCallStatus::Error,
+            error_type: Some(super::tool_call_logger::ErrorType::ExecutionFailed),
+            error_message: Some(result.output.chars().take(500).collect()),
             searched_before,
-            super::tool_call_logger::TokenUsage::new(result.input_tokens, result.output_tokens),
-        );
+            usage: super::tool_call_logger::TokenUsage::new(
+                result.input_tokens,
+                result.output_tokens,
+            ),
+        });
     } else {
-        logger.log_deferred_call(
+        logger.log_deferred_call(super::tool_call_logger::DeferredToolCallLog {
             session_id,
             agent_type,
-            name,
-            input,
+            tool_name: name,
+            args: input,
             intent,
             work_mode,
-            super::tool_call_logger::ToolCallStatus::Ok,
-            None,
-            None,
+            status: super::tool_call_logger::ToolCallStatus::Ok,
+            error_type: None,
+            error_message: None,
             searched_before,
-            super::tool_call_logger::TokenUsage::new(result.input_tokens, result.output_tokens),
-        );
+            usage: super::tool_call_logger::TokenUsage::new(
+                result.input_tokens,
+                result.output_tokens,
+            ),
+        });
     }
 
     // 直接返回 ToolCallResult，保留 break_loop/is_error 标志
@@ -433,19 +441,33 @@ pub async fn handle_execute_tool(
     result
 }
 
+/// 动态 MCP 按需工具调用上下文。
+struct McpDeferredToolCall<'a> {
+    qualified_name: &'a str,
+    args: &'a serde_json::Value,
+    raw_input: &'a serde_json::Value,
+    session_id: &'a str,
+    agent_type: &'a str,
+    intent: &'a str,
+    work_mode: &'a str,
+    searched_before: bool,
+}
+
 /// 动态 MCP 工具代理执行分支（可用性唯一口径校验 → 权限审批 → 懒启动调用 → 审计日志）
-#[allow(clippy::too_many_arguments)]
 async fn execute_mcp_deferred_tool(
     app: &tauri::AppHandle,
-    qualified_name: &str,
-    args: &serde_json::Value,
-    raw_input: &serde_json::Value,
-    session_id: &str,
-    agent_type: &str,
-    intent: &str,
-    work_mode: &str,
-    searched_before: bool,
+    call: McpDeferredToolCall<'_>,
 ) -> super::ToolCallResult {
+    let McpDeferredToolCall {
+        qualified_name,
+        args,
+        raw_input,
+        session_id,
+        agent_type,
+        intent,
+        work_mode,
+        searched_before,
+    } = call;
     use tauri::Manager;
     let logger = super::tool_call_logger::tool_call_logger();
 
@@ -464,19 +486,19 @@ async fn execute_mcp_deferred_tool(
     {
         Ok(desc) => desc,
         Err(reason) => {
-            logger.log_deferred_call(
+            logger.log_deferred_call(super::tool_call_logger::DeferredToolCallLog {
                 session_id,
                 agent_type,
-                qualified_name,
-                raw_input,
+                tool_name: qualified_name,
+                args: raw_input,
                 intent,
                 work_mode,
-                super::tool_call_logger::ToolCallStatus::Blocked,
-                Some(super::tool_call_logger::ErrorType::ModeBlocked),
-                Some(reason.clone()),
+                status: super::tool_call_logger::ToolCallStatus::Blocked,
+                error_type: Some(super::tool_call_logger::ErrorType::ModeBlocked),
+                error_message: Some(reason.clone()),
                 searched_before,
-                super::tool_call_logger::TokenUsage::NONE,
-            );
+                usage: super::tool_call_logger::TokenUsage::NONE,
+            });
             return super::ToolCallResult::error(reason);
         }
     };
@@ -487,19 +509,19 @@ async fn execute_mcp_deferred_tool(
         {
             super::policy_guard::EnforceResult::Allow { user_note } => user_note,
             super::policy_guard::EnforceResult::Block(blocked) => {
-                logger.log_deferred_call(
+                logger.log_deferred_call(super::tool_call_logger::DeferredToolCallLog {
                     session_id,
                     agent_type,
-                    qualified_name,
-                    raw_input,
+                    tool_name: qualified_name,
+                    args: raw_input,
                     intent,
                     work_mode,
-                    super::tool_call_logger::ToolCallStatus::Blocked,
-                    Some(super::tool_call_logger::ErrorType::ModeBlocked),
-                    Some(blocked.output.chars().take(500).collect()),
+                    status: super::tool_call_logger::ToolCallStatus::Blocked,
+                    error_type: Some(super::tool_call_logger::ErrorType::ModeBlocked),
+                    error_message: Some(blocked.output.chars().take(500).collect()),
                     searched_before,
-                    super::tool_call_logger::TokenUsage::NONE,
-                );
+                    usage: super::tool_call_logger::TokenUsage::NONE,
+                });
                 return blocked;
             }
         };
@@ -575,33 +597,33 @@ async fn execute_mcp_deferred_tool(
     }
 
     if result.is_error {
-        logger.log_deferred_call(
+        logger.log_deferred_call(super::tool_call_logger::DeferredToolCallLog {
             session_id,
             agent_type,
-            qualified_name,
-            raw_input,
+            tool_name: qualified_name,
+            args: raw_input,
             intent,
             work_mode,
-            super::tool_call_logger::ToolCallStatus::Error,
-            Some(super::tool_call_logger::ErrorType::ExecutionFailed),
-            Some(result.output.chars().take(500).collect()),
+            status: super::tool_call_logger::ToolCallStatus::Error,
+            error_type: Some(super::tool_call_logger::ErrorType::ExecutionFailed),
+            error_message: Some(result.output.chars().take(500).collect()),
             searched_before,
-            super::tool_call_logger::TokenUsage::NONE,
-        );
+            usage: super::tool_call_logger::TokenUsage::NONE,
+        });
     } else {
-        logger.log_deferred_call(
+        logger.log_deferred_call(super::tool_call_logger::DeferredToolCallLog {
             session_id,
             agent_type,
-            qualified_name,
-            raw_input,
+            tool_name: qualified_name,
+            args: raw_input,
             intent,
             work_mode,
-            super::tool_call_logger::ToolCallStatus::Ok,
-            None,
-            None,
+            status: super::tool_call_logger::ToolCallStatus::Ok,
+            error_type: None,
+            error_message: None,
             searched_before,
-            super::tool_call_logger::TokenUsage::NONE,
-        );
+            usage: super::tool_call_logger::TokenUsage::NONE,
+        });
     }
 
     result

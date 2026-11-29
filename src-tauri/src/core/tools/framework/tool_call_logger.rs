@@ -6,6 +6,7 @@
 //!
 //! ## Key Exports
 //! - `ToolCallLogger`: 全局日志写入器（单例，线程安全）
+//! - `DeferredToolCallLog` / `CoreToolCallLog`: 按需与核心工具调用审计入参结构体
 //! - `log_deferred_call()`: 记录 ExecuteTool 调用（含校验失败和执行结果）
 //! - `log_core_call()`: 记录核心工具直接调用
 //! - `flush_session_summary()`: 生成 session 级汇总统计
@@ -259,6 +260,33 @@ pub struct ToolCallLogger {
     sessions: Mutex<HashMap<String, SessionToolAudit>>,
 }
 
+/// ExecuteTool（按需工具）审计日志入参。
+pub struct DeferredToolCallLog<'a> {
+    pub session_id: &'a str,
+    pub agent_type: &'a str,
+    pub tool_name: &'a str,
+    pub args: &'a serde_json::Value,
+    pub intent: &'a str,
+    pub work_mode: &'a str,
+    pub status: ToolCallStatus,
+    pub error_type: Option<ErrorType>,
+    pub error_message: Option<String>,
+    pub searched_before: bool,
+    pub usage: TokenUsage,
+}
+
+/// 核心工具直接调用审计日志入参。
+pub struct CoreToolCallLog<'a> {
+    pub session_id: &'a str,
+    pub agent_type: &'a str,
+    pub tool_name: &'a str,
+    pub args: &'a serde_json::Value,
+    pub intent: &'a str,
+    pub work_mode: &'a str,
+    pub status: ToolCallStatus,
+    pub error_message: Option<String>,
+}
+
 impl ToolCallLogger {
     pub fn new() -> Self {
         let log_dir = crate::infra::config::data_paths::logs_dir().join("tool_calls");
@@ -271,21 +299,20 @@ impl ToolCallLogger {
     }
 
     /// 记录 ExecuteTool 调用
-    #[allow(clippy::too_many_arguments)]
-    pub fn log_deferred_call(
-        &self,
-        session_id: &str,
-        agent_type: &str,
-        tool_name: &str,
-        args: &serde_json::Value,
-        intent: &str,
-        work_mode: &str,
-        status: ToolCallStatus,
-        error_type: Option<ErrorType>,
-        error_message: Option<String>,
-        searched_before: bool,
-        usage: TokenUsage,
-    ) {
+    pub fn log_deferred_call(&self, entry: DeferredToolCallLog<'_>) {
+        let DeferredToolCallLog {
+            session_id,
+            agent_type,
+            tool_name,
+            args,
+            intent,
+            work_mode,
+            status,
+            error_type,
+            error_message,
+            searched_before,
+            usage,
+        } = entry;
         let mut sessions = self.sessions.lock().unwrap();
         let audit = sessions
             .entry(session_id.to_string())
@@ -333,18 +360,17 @@ impl ToolCallLogger {
     }
 
     /// 记录核心工具直接调用
-    #[allow(clippy::too_many_arguments)]
-    pub fn log_core_call(
-        &self,
-        session_id: &str,
-        agent_type: &str,
-        tool_name: &str,
-        args: &serde_json::Value,
-        intent: &str,
-        work_mode: &str,
-        status: ToolCallStatus,
-        error_message: Option<String>,
-    ) {
+    pub fn log_core_call(&self, entry: CoreToolCallLog<'_>) {
+        let CoreToolCallLog {
+            session_id,
+            agent_type,
+            tool_name,
+            args,
+            intent,
+            work_mode,
+            status,
+            error_message,
+        } = entry;
         let mut sessions = self.sessions.lock().unwrap();
         let audit = sessions
             .entry(session_id.to_string())

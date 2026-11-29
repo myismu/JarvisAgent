@@ -392,6 +392,35 @@ impl Drop for DebugLogger {
     }
 }
 
+/// 流式响应摘要审计日志入参（供 `DebugLogger::log_response` 使用）。
+pub struct DebugResponseLog<'a> {
+    pub session_id: &'a str,
+    pub agent_type: &'a str,
+    pub loop_count: usize,
+    pub text_len: usize,
+    pub thinking_len: usize,
+    pub tool_blocks: usize,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_hit_tokens: Option<u64>,
+    pub cache_miss_tokens: Option<u64>,
+    pub cache_source: Option<&'a str>,
+    pub cache_inferred: bool,
+    pub usage_raw: Option<&'a str>,
+}
+
+/// Agent 思考与响应文本审计日志入参（供 `DebugLogger::log_thoughts` 使用）。
+pub struct DebugThoughtsLog<'a> {
+    pub session_id: &'a str,
+    pub agent_type: &'a str,
+    pub loop_count: usize,
+    pub thinking: &'a str,
+    pub response_text: &'a str,
+    pub tool_calls: &'a [(String, String)],
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
+
 impl DebugLogger {
     pub fn new() -> Self {
         let log_dir = crate::infra::config::data_paths::logs_dir().join("agent_loop");
@@ -613,23 +642,22 @@ impl DebugLogger {
     }
 
     /// 记录流式响应摘要
-    #[allow(clippy::too_many_arguments)]
-    pub fn log_response(
-        &self,
-        session_id: &str,
-        agent_type: &str,
-        loop_count: usize,
-        text_len: usize,
-        thinking_len: usize,
-        tool_blocks: usize,
-        input_tokens: u64,
-        output_tokens: u64,
-        cache_hit_tokens: Option<u64>,
-        cache_miss_tokens: Option<u64>,
-        cache_source: Option<&str>,
-        cache_inferred: bool,
-        usage_raw: Option<&str>,
-    ) {
+    pub fn log_response(&self, entry: DebugResponseLog<'_>) {
+        let DebugResponseLog {
+            session_id,
+            agent_type,
+            loop_count,
+            text_len,
+            thinking_len,
+            tool_blocks,
+            input_tokens,
+            output_tokens,
+            cache_hit_tokens,
+            cache_miss_tokens,
+            cache_source,
+            cache_inferred,
+            usage_raw,
+        } = entry;
         // 流式收尾：把本 loop 的 SSE 聚合成一条 sse_summary（默认不逐片落盘）
         self.flush_sse_summary(session_id, agent_type, loop_count);
         self.write_record(
@@ -655,18 +683,17 @@ impl DebugLogger {
     }
 
     /// 记录 Agent 思考过程
-    #[allow(clippy::too_many_arguments)]
-    pub fn log_thoughts(
-        &self,
-        session_id: &str,
-        agent_type: &str,
-        loop_count: usize,
-        thinking: &str,
-        response_text: &str,
-        tool_calls: &[(String, String)],
-        input_tokens: u64,
-        output_tokens: u64,
-    ) {
+    pub fn log_thoughts(&self, entry: DebugThoughtsLog<'_>) {
+        let DebugThoughtsLog {
+            session_id,
+            agent_type,
+            loop_count,
+            thinking,
+            response_text,
+            tool_calls,
+            input_tokens,
+            output_tokens,
+        } = entry;
         self.write_record(
             session_id,
             &ThinkingEvent {
@@ -1160,21 +1187,21 @@ mod tests {
         for chunk in ["{\"a\":1}", "{\"b\":2}", "[DONE]"] {
             logger.log_sse_event(sid, "MAIN", 2, chunk);
         }
-        logger.log_response(
-            sid,
-            "MAIN",
-            2,
-            110,
-            0,
-            1,
-            440,
-            24,
-            Some(1536),
-            Some(190),
-            Some("prompt_cache_hit_tokens"),
-            false,
-            None,
-        );
+        logger.log_response(DebugResponseLog {
+            session_id: sid,
+            agent_type: "MAIN",
+            loop_count: 2,
+            text_len: 110,
+            thinking_len: 0,
+            tool_blocks: 1,
+            input_tokens: 440,
+            output_tokens: 24,
+            cache_hit_tokens: Some(1536),
+            cache_miss_tokens: Some(190),
+            cache_source: Some("prompt_cache_hit_tokens"),
+            cache_inferred: false,
+            usage_raw: None,
+        });
 
         // 第三轮：历史被压缩重写（应当退化成全量）
         let mut req3 = req1.clone();

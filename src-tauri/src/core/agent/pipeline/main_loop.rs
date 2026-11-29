@@ -166,11 +166,13 @@ impl PipelineState {
                 let mut result = process_stream(
                     &mut stream,
                     req_api_format,
-                    &self.app,
-                    &self.sid,
-                    &self.run_id,
-                    self.total_loop_count + 1,
-                    &self.cancel_token,
+                    StreamContext {
+                        app: &self.app,
+                        sid: &self.sid,
+                        run_id: &self.run_id,
+                        loop_count: self.total_loop_count + 1,
+                        cancel_token: &self.cancel_token,
+                    },
                     StreamConfig {
                         is_subagent: false,
                         cache_usage_style: cache_usage_style.clone(),
@@ -204,11 +206,13 @@ impl PipelineState {
                                 process_stream(
                                     &mut stream2,
                                     req_api_format,
-                                    &self.app,
-                                    &self.sid,
-                                    &self.run_id,
-                                    self.total_loop_count + 1,
-                                    &self.cancel_token,
+                                    StreamContext {
+                                        app: &self.app,
+                                        sid: &self.sid,
+                                        run_id: &self.run_id,
+                                        loop_count: self.total_loop_count + 1,
+                                        cancel_token: &self.cancel_token,
+                                    },
                                     StreamConfig {
                                         is_subagent: false,
                                         cache_usage_style,
@@ -372,34 +376,35 @@ impl PipelineState {
                 tool_calls.iter().map(|(name, _)| name.clone()).collect();
 
             // 记录响应摘要（含缓存命中：provider 未报告时是 None，不是 0）
-            debug_logger::debug_logger().log_response(
-                &self.sid,
-                "MAIN",
-                self.total_loop_count + 1,
-                current_text_this_turn.len(),
-                current_thinking_this_turn.len(),
-                tool_calls.len(),
-                turn_in_tokens,
-                turn_out_tokens,
+            debug_logger::debug_logger().log_response(debug_logger::DebugResponseLog {
+                session_id: &self.sid,
+                agent_type: "MAIN",
+                loop_count: self.total_loop_count + 1,
+                text_len: current_text_this_turn.len(),
+                thinking_len: current_thinking_this_turn.len(),
+                tool_blocks: tool_calls.len(),
+                input_tokens: turn_in_tokens,
+                output_tokens: turn_out_tokens,
                 cache_hit_tokens,
                 cache_miss_tokens,
                 cache_source,
                 // provider 本次没报字段、数值来自端点记忆推断 ⇒ 日志里标明
-                stream_result.cache_hit_tokens.is_none() && cache_hit_tokens.is_some(),
-                stream_result.usage_raw.as_deref(),
-            );
+                cache_inferred: stream_result.cache_hit_tokens.is_none()
+                    && cache_hit_tokens.is_some(),
+                usage_raw: stream_result.usage_raw.as_deref(),
+            });
 
             // 记录思考过程
-            debug_logger::debug_logger().log_thoughts(
-                &self.sid,
-                "MAIN",
-                self.total_loop_count + 1,
-                &current_thinking_this_turn,
-                &current_text_this_turn,
-                &tool_calls,
-                self.req_input_tokens,
-                self.req_output_tokens,
-            );
+            debug_logger::debug_logger().log_thoughts(debug_logger::DebugThoughtsLog {
+                session_id: &self.sid,
+                agent_type: "MAIN",
+                loop_count: self.total_loop_count + 1,
+                thinking: &current_thinking_this_turn,
+                response_text: &current_text_this_turn,
+                tool_calls: &tool_calls,
+                input_tokens: self.req_input_tokens,
+                output_tokens: self.req_output_tokens,
+            });
 
             // 步骤 8：并行执行工具调用（tools_runner 三阶段流水线）
             // 工具执行
@@ -407,13 +412,15 @@ impl PipelineState {
             let (mut tool_results, manual_compact, sub_in, sub_out) = execute_tool_calls(
                 &mut current_blocks,
                 tool_input_buffers,
-                &self.app,
-                &self.sid,
-                &self.run_id,
-                self.total_loop_count + 1,
-                &self.cancel_token,
-                &self.detected_intent,
-                &work_mode,
+                ToolBatchContext {
+                    app: &self.app,
+                    sid: &self.sid,
+                    run_id: &self.run_id,
+                    loop_count: self.total_loop_count + 1,
+                    cancel_token: &self.cancel_token,
+                    intent: &self.detected_intent,
+                    work_mode: &work_mode,
+                },
             )
             .await;
             self.req_input_tokens += sub_in;
@@ -734,15 +741,19 @@ impl PipelineState {
                     };
 
                     match crate::core::agent::reflection::strategy::execute_review(
-                        &self.client,
-                        &self.api_key,
-                        &self.base_url,
-                        &self.cfg.utility_model,
-                        self.api_format,
-                        &session_messages,
-                        &self.msg,
-                        &current_blocks,
-                        &[],
+                        crate::core::agent::reflection::strategy::ReflectionReviewRequest {
+                            endpoint: api_client::LlmEndpoint {
+                                client: &self.client,
+                                url: &self.base_url,
+                                api_key: &self.api_key,
+                                api_format: self.api_format,
+                            },
+                            model_id: &self.cfg.utility_model,
+                            session_messages: &session_messages,
+                            user_request: &self.msg,
+                            current_assistant_blocks: &current_blocks,
+                            current_tool_results: &[],
+                        },
                     )
                     .await
                     {
@@ -852,18 +863,18 @@ impl PipelineState {
                     )
                     .await;
                 }
-                agent_runs::upsert_loop_event(
-                    &self.run_id,
-                    &self.sid,
-                    self.total_loop_count + 1,
-                    current_blocks.clone(),
-                    tool_results.clone(),
-                    "complete",
-                    None,
-                    turn_in_tokens,
-                    turn_out_tokens,
-                    Some(self.model_id.clone()),
-                );
+                agent_runs::upsert_loop_event(agent_runs::LoopEventUpsert {
+                    run_id: &self.run_id,
+                    session_id: &self.sid,
+                    loop_index: self.total_loop_count + 1,
+                    resp_blocks: current_blocks.clone(),
+                    tool_results: tool_results.clone(),
+                    status: "complete",
+                    error: None,
+                    input_tokens: turn_in_tokens,
+                    output_tokens: turn_out_tokens,
+                    model: Some(self.model_id.clone()),
+                });
                 drop(session);
 
                 // 反思判定落库（独立 UPDATE，且刻意不进 upsert_loop_event 的覆盖集合——

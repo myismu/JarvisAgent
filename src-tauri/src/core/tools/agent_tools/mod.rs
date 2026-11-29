@@ -40,7 +40,7 @@ pub use memory::{
 pub use plan::propose_plan;
 pub use session_image::view_session_image;
 pub use skill::load_skill;
-pub use subagent::run_subagent;
+pub use subagent::{run_subagent, SubagentRunParams};
 pub use switch_mode::switch_work_mode;
 
 use super::framework::agent_registry::AgentRegistry;

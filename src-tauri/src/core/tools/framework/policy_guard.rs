@@ -1522,14 +1522,16 @@ pub async fn enforce(
                     _ => super::permission_audit_logger::ACTION_AUTO_APPROVE,
                 };
                 super::permission_audit_logger::permission_audit_logger().log_decision(
-                    session_id,
-                    agent_type,
-                    tool,
-                    facts.allowance.first().map(|k| k.kind),
-                    facts.allowance.first().map(|k| k.scope.as_str()),
-                    action,
-                    // 普通警示放行也把文案带进流水：事后能看出"当时提醒了什么"。
-                    facts.warning.as_deref(),
+                    super::permission_audit_logger::PermissionDecisionLog {
+                        session_id,
+                        agent_type,
+                        tool,
+                        kind: facts.allowance.first().map(|k| k.kind),
+                        scope: facts.allowance.first().map(|k| k.scope.as_str()),
+                        action,
+                        // 普通警示放行也把文案带进流水：事后能看出"当时提醒了什么"。
+                        warning: facts.warning.as_deref(),
+                    },
                 );
             }
             EnforceResult::Allow { user_note: None }
@@ -1565,13 +1567,15 @@ pub async fn enforce(
                     .collect();
                 if ctx.allowance_covers_all(&covered).await {
                     super::permission_audit_logger::permission_audit_logger().log_decision(
-                        session_id,
-                        agent_type,
-                        tool,
-                        covered.first().map(|(kind, _)| kind.as_str()),
-                        covered.first().map(|(_, scope)| scope.as_str()),
-                        super::permission_audit_logger::ACTION_KEY_HIT,
-                        facts.warning.as_deref(),
+                        super::permission_audit_logger::PermissionDecisionLog {
+                            session_id,
+                            agent_type,
+                            tool,
+                            kind: covered.first().map(|(kind, _)| kind.as_str()),
+                            scope: covered.first().map(|(_, scope)| scope.as_str()),
+                            action: super::permission_audit_logger::ACTION_KEY_HIT,
+                            warning: facts.warning.as_deref(),
+                        },
                     );
                     return EnforceResult::Allow { user_note: None };
                 }
@@ -1608,15 +1612,15 @@ pub async fn enforce(
             };
             match decision {
                 PermissionDecision::Allow { feedback } => {
-                    audit.log_decision(
+                    audit.log_decision(super::permission_audit_logger::PermissionDecisionLog {
                         session_id,
                         agent_type,
                         tool,
-                        audit_kind,
-                        audit_scope,
-                        super::permission_audit_logger::ACTION_ALLOW,
-                        facts.warning.as_deref(),
-                    );
+                        kind: audit_kind,
+                        scope: audit_scope,
+                        action: super::permission_audit_logger::ACTION_ALLOW,
+                        warning: facts.warning.as_deref(),
+                    });
                     EnforceResult::Allow {
                         user_note: feedback,
                     }
@@ -1627,29 +1631,29 @@ pub async fn enforce(
                         grant_session_allowance(app, session_id, k.kind, &k.scope, k.label.clone())
                             .await;
                     }
-                    audit.log_decision(
+                    audit.log_decision(super::permission_audit_logger::PermissionDecisionLog {
                         session_id,
                         agent_type,
                         tool,
-                        audit_kind,
-                        audit_scope,
-                        super::permission_audit_logger::ACTION_ALLOW_SESSION,
-                        facts.warning.as_deref(),
-                    );
+                        kind: audit_kind,
+                        scope: audit_scope,
+                        action: super::permission_audit_logger::ACTION_ALLOW_SESSION,
+                        warning: facts.warning.as_deref(),
+                    });
                     EnforceResult::Allow {
                         user_note: feedback,
                     }
                 }
                 other => {
-                    audit.log_decision(
+                    audit.log_decision(super::permission_audit_logger::PermissionDecisionLog {
                         session_id,
                         agent_type,
                         tool,
-                        audit_kind,
-                        audit_scope,
-                        super::permission_audit_logger::ACTION_REJECT,
-                        facts.warning.as_deref(),
-                    );
+                        kind: audit_kind,
+                        scope: audit_scope,
+                        action: super::permission_audit_logger::ACTION_REJECT,
+                        warning: facts.warning.as_deref(),
+                    });
                     EnforceResult::Block(super::ToolCallResult::blocked(format!(
                         "这个操作没有执行：{}",
                         other.model_note()

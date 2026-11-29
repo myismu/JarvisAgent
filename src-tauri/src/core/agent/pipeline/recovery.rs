@@ -252,18 +252,18 @@ impl PipelineState {
         resp_blocks: &[ContentBlock],
         tool_results: &[ContentBlock],
     ) {
-        agent_runs::upsert_loop_event(
-            &self.run_id,
-            &self.sid,
-            self.total_loop_count + 1,
-            resp_blocks.to_vec(),
-            tool_results.to_vec(),
-            "complete",
-            None,
-            self.req_input_tokens,
-            self.req_output_tokens,
-            Some(self.model_id.clone()),
-        );
+        agent_runs::upsert_loop_event(agent_runs::LoopEventUpsert {
+            run_id: &self.run_id,
+            session_id: &self.sid,
+            loop_index: self.total_loop_count + 1,
+            resp_blocks: resp_blocks.to_vec(),
+            tool_results: tool_results.to_vec(),
+            status: "complete",
+            error: None,
+            input_tokens: self.req_input_tokens,
+            output_tokens: self.req_output_tokens,
+            model: Some(self.model_id.clone()),
+        });
     }
 
     /// 用户取消处理：保留全部历史与已流式输出的部分内容，把中断原因作为
@@ -426,20 +426,20 @@ impl PipelineState {
         // 记录到审计层（agent_run_events），供界面「执行详情」展示中断原因；
         // 同时保留本轮已收到的响应块，崩溃重建时可原样还原。
         // 轮号 +1 与帧级通道/收尾覆盖同尺（见 record_loop_event 取号说明）。
-        agent_runs::upsert_loop_event(
-            &self.run_id,
-            &self.sid,
-            self.total_loop_count + 1,
-            resp_blocks_for_event,
-            Vec::new(),
-            "interrupted",
+        agent_runs::upsert_loop_event(agent_runs::LoopEventUpsert {
+            run_id: &self.run_id,
+            session_id: &self.sid,
+            loop_index: self.total_loop_count + 1,
+            resp_blocks: resp_blocks_for_event,
+            tool_results: Vec::new(),
+            status: "interrupted",
             // 审计层写**技术原因**（非用户文案）——它进「执行详情」与日志，
             // 与 notice 的 i18n key 是两回事
-            Some("上游响应超时（流内空闲超时）".to_string()),
-            0,
-            0,
-            Some(self.model_id.clone()),
-        );
+            error: Some("上游响应超时（流内空闲超时）".to_string()),
+            input_tokens: 0,
+            output_tokens: 0,
+            model: Some(self.model_id.clone()),
+        });
 
         // ⚠️ 把 run 状态落为 Interrupted（与错误中止/用户取消两条收尾路对齐）。
         //

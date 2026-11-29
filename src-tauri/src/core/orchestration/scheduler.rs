@@ -9,7 +9,7 @@
 use tauri::Emitter;
 
 use crate::core::orchestration::tasks::{TaskManager, TaskUpdateParams};
-use crate::core::tools::{run_subagent, IMPLEMENTATION_AGENT_ROLE};
+use crate::core::tools::{run_subagent, SubagentRunParams, IMPLEMENTATION_AGENT_ROLE};
 use crate::infra::types::constants::SUBAGENT_HARD_TIMEOUT_SECS;
 use crate::infra::types::models::{TaskStatus, TodoStatus};
 
@@ -403,17 +403,17 @@ fn spawn_into_set(
         let fallback_secs = SUBAGENT_HARD_TIMEOUT_SECS + 60;
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(fallback_secs),
-            run_subagent(
-                app_clone,
+            run_subagent(SubagentRunParams {
+                app: app_clone,
                 prompt,
-                false,
-                sid,
-                Some(tid),
-                Some(label),
-                Some(agent_role),
-                None,
-                None,
-            ),
+                read_only: false,
+                session_id: sid,
+                task_id: Some(tid),
+                label: Some(label),
+                subagent_type: Some(agent_role),
+                model_override: None,
+                skills: None,
+            }),
         )
         .await;
 

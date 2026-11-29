@@ -108,6 +108,29 @@ pub struct SubAgentTraceEvent {
     pub timestamp: u64,
 }
 
+/// 写入子代理轨迹事件的参数载体（供 `SubAgentMonitor::append_trace_event` 使用）。
+pub struct SubAgentTraceRecord<'a> {
+    pub run_id: &'a str,
+    pub loop_index: usize,
+    pub event_type: &'a str,
+    pub payload: &'a serde_json::Value,
+    pub model: Option<&'a str>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+}
+
+/// 启动子代理运行的登记参数（供 `SubAgentMonitor::start_run` 使用）。
+pub struct SubAgentStartParams<'a> {
+    pub session_id: &'a str,
+    pub prompt: &'a str,
+    pub read_only: bool,
+    pub task_id: Option<i32>,
+    pub label: Option<String>,
+    pub agent_role: String,
+    pub max_loops: usize,
+    pub parent_run_id: Option<String>,
+}
+
 /// 从 SQLite 恢复会话级子 Agent 列表所需的轻量索引信息。
 #[derive(Clone, Debug, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
@@ -234,17 +257,20 @@ impl SubAgentMonitor {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// 写入一条子代理轨迹事件（供前端监控详情抽屉展示与审计）。
     pub async fn append_trace_event(
         app: &tauri::AppHandle,
-        run_id: &str,
-        loop_index: usize,
-        event_type: &str,
-        payload: &serde_json::Value,
-        model: Option<&str>,
-        input_tokens: Option<u64>,
-        output_tokens: Option<u64>,
+        record: SubAgentTraceRecord<'_>,
     ) -> Result<(), String> {
+        let SubAgentTraceRecord {
+            run_id,
+            loop_index,
+            event_type,
+            payload,
+            model,
+            input_tokens,
+            output_tokens,
+        } = record;
         let state = app
             .try_state::<SubAgentMonitorState>()
             .ok_or_else(|| "Subagent monitor is not initialized".to_string())?;
@@ -302,18 +328,17 @@ impl SubAgentMonitor {
     ///
     /// 创建运行记录、注册取消令牌、启动心跳检测。
     /// 返回生成的 run_id。
-    #[allow(clippy::too_many_arguments)]
-    pub async fn start_run(
-        app: &tauri::AppHandle,
-        session_id: &str,
-        prompt: &str,
-        read_only: bool,
-        task_id: Option<i32>,
-        label: Option<String>,
-        agent_role: String,
-        max_loops: usize,
-        parent_run_id: Option<String>,
-    ) -> String {
+    pub async fn start_run(app: &tauri::AppHandle, params: SubAgentStartParams<'_>) -> String {
+        let SubAgentStartParams {
+            session_id,
+            prompt,
+            read_only,
+            task_id,
+            label,
+            agent_role,
+            max_loops,
+            parent_run_id,
+        } = params;
         let run_id = format!("sa_{}", &uuid::Uuid::new_v4().to_string()[..8]);
         let now = now_millis();
         let cancel_token = CancellationToken::new();
@@ -361,20 +386,6 @@ impl SubAgentMonitor {
             crate::jarvis_warn!("SUBAGENT", "failed to create trace run: {}", err);
         }
         emit_update(app, &run);
-        Self::push_event(
-            app,
-            &run_id,
-            "start",
-            format!("Started subagent: {}", run.label),
-            None,
-            Some(run.prompt_preview.clone()),
-            None,
-            None,
-            0,
-            0,
-            0,
-        )
-        .await;
         spawn_heartbeat(app.clone(), run_id.clone());
         run_id
     }
@@ -408,7 +419,6 @@ impl SubAgentMonitor {
         input_tokens: u64,
         output_tokens: u64,
     ) {
-        let phase_message = format!("Phase changed to {:?}", phase);
         let _ = Self::update_run(app, run_id, |run| {
             run.phase = phase;
             run.loop_count = loop_count;
@@ -417,20 +427,6 @@ impl SubAgentMonitor {
             run.input_tokens = input_tokens;
             run.output_tokens = output_tokens;
         })
-        .await;
-        Self::push_event(
-            app,
-            run_id,
-            "phase",
-            phase_message,
-            None,
-            None,
-            None,
-            None,
-            loop_count,
-            input_tokens,
-            output_tokens,
-        )
         .await;
     }
 
@@ -443,7 +439,6 @@ impl SubAgentMonitor {
         input_tokens: u64,
         output_tokens: u64,
     ) {
-        let event_input = input_summary.clone();
         let _ = Self::update_run(app, run_id, |run| {
             run.phase = SubAgentPhase::CallingTool;
             run.loop_count = loop_count;
@@ -453,32 +448,17 @@ impl SubAgentMonitor {
             run.output_tokens = output_tokens;
         })
         .await;
-        Self::push_event(
-            app,
-            run_id,
-            "tool_call",
-            format!("Calling tool {}", tool),
-            Some(tool.to_string()),
-            event_input,
-            None,
-            None,
-            loop_count,
-            input_tokens,
-            output_tokens,
-        )
-        .await;
     }
 
     pub async fn record_tool_result(
         app: &tauri::AppHandle,
         run_id: &str,
         tool: &str,
-        output_summary: Option<String>,
+        _output_summary: Option<String>,
         loop_count: usize,
         input_tokens: u64,
         output_tokens: u64,
     ) {
-        let event_output = output_summary.clone();
         let _ = Self::update_run(app, run_id, |run| {
             run.phase = SubAgentPhase::ProcessingToolResult;
             run.loop_count = loop_count;
@@ -487,20 +467,6 @@ impl SubAgentMonitor {
             run.input_tokens = input_tokens;
             run.output_tokens = output_tokens;
         })
-        .await;
-        Self::push_event(
-            app,
-            run_id,
-            "tool_result",
-            format!("Tool {} completed", tool),
-            Some(tool.to_string()),
-            None,
-            event_output,
-            None,
-            loop_count,
-            input_tokens,
-            output_tokens,
-        )
         .await;
     }
 
@@ -525,20 +491,6 @@ impl SubAgentMonitor {
         })
         .await;
         Self::remove_cancel_token(app, run_id).await;
-        Self::push_event(
-            app,
-            run_id,
-            "complete",
-            summary,
-            None,
-            None,
-            None,
-            None,
-            0,
-            input_tokens,
-            output_tokens,
-        )
-        .await;
     }
 
     pub async fn fail_run(
@@ -548,7 +500,6 @@ impl SubAgentMonitor {
         input_tokens: u64,
         output_tokens: u64,
     ) {
-        let event_error = error.clone();
         let summary = Self::build_summary(app, run_id, None, Some(error.as_str())).await;
         let _ = Self::update_run(app, run_id, |run| {
             run.status = SubAgentStatus::Failed;
@@ -563,20 +514,6 @@ impl SubAgentMonitor {
         })
         .await;
         Self::remove_cancel_token(app, run_id).await;
-        Self::push_event(
-            app,
-            run_id,
-            "error",
-            "Subagent failed".to_string(),
-            None,
-            None,
-            None,
-            Some(event_error),
-            0,
-            input_tokens,
-            output_tokens,
-        )
-        .await;
     }
 
     pub async fn cancel_run(app: &tauri::AppHandle, run_id: &str) -> Result<SubAgentRun, String> {
@@ -617,20 +554,6 @@ impl SubAgentMonitor {
         };
 
         emit_update(app, &payload);
-        Self::push_event(
-            app,
-            run_id,
-            "cancel",
-            "Subagent cancellation requested".to_string(),
-            None,
-            None,
-            None,
-            Some("Cancelled by user".to_string()),
-            payload.loop_count,
-            payload.input_tokens,
-            payload.output_tokens,
-        )
-        .await;
         Ok(payload)
     }
 
@@ -753,23 +676,6 @@ impl SubAgentMonitor {
             "完成：{}。运行 {} 轮，调用工具 {} 次{}，累计 {} tokens。",
             answer_summary, run.loop_count, tool_count, tool_part, total_tokens
         )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn push_event(
-        _app: &tauri::AppHandle,
-        _run_id: &str,
-        _event_type: &str,
-        _message: String,
-        _tool: Option<String>,
-        _input_summary: Option<String>,
-        _output_summary: Option<String>,
-        _error: Option<String>,
-        _loop_count: usize,
-        _input_tokens: u64,
-        _output_tokens: u64,
-    ) {
-        // Legacy call sites are removed as the UI migrates to persisted loop traces.
     }
 }
 

@@ -23,6 +23,7 @@ use crate::core::session;
 use crate::core::session::lifecycle::{
     align_active_profile_to_session, compact_session_memory, ensure_session_recovered,
     is_real_user_message, recall_message_locked, switch_away_and_delete_session,
+    RecallMessageParams,
 };
 use crate::infra::background::CompactingState;
 use crate::infra::config::app_config;
@@ -272,11 +273,13 @@ pub async fn recall_message(
         ));
     }
     recall_message_locked(
-        &session_id,
-        message_id,
-        user_message_index,
-        prune_metadata_cutoff,
-        keep_empty_session.unwrap_or(false),
+        RecallMessageParams {
+            session_id: &session_id,
+            message_id,
+            user_message_index,
+            prune_metadata_cutoff,
+            keep_empty_session: keep_empty_session.unwrap_or(false),
+        },
         &ctx,
         &app,
     )

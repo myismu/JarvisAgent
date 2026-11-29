@@ -698,11 +698,13 @@ impl PipelineState {
         req_json: &serde_json::Value,
     ) -> Result<Option<reqwest::Response>, AgentError> {
         let api_request = api_client::api_call_with_retry(
-            &self.client,
-            &self.base_url,
+            api_client::LlmEndpoint {
+                client: &self.client,
+                url: &self.base_url,
+                api_key: &self.api_key,
+                api_format: self.api_format,
+            },
             req_json,
-            &self.api_key,
-            self.api_format,
             api_client::MAX_API_RETRIES,
             &self.app,
             &self.sid,
@@ -832,11 +834,13 @@ impl PipelineState {
                 let parsed = process_stream(
                     &mut stream,
                     req_api_format,
-                    &self.app,
-                    &self.sid,
-                    &self.run_id,
-                    self.total_loop_count + 1,
-                    &self.cancel_token,
+                    StreamContext {
+                        app: &self.app,
+                        sid: &self.sid,
+                        run_id: &self.run_id,
+                        loop_count: self.total_loop_count + 1,
+                        cancel_token: &self.cancel_token,
+                    },
                     StreamConfig {
                         is_subagent: false,
                         cache_usage_style: crate::infra::llm::registry::cache_usage_style_for(

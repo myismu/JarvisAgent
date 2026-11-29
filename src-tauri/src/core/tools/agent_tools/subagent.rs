@@ -9,4 +9,4 @@
 //! ## Dependencies
 //! - Internal: `crate::core::agent::subagent_runner`
 
-pub use crate::core::agent::subagent_runner::run_subagent;
+pub use crate::core::agent::subagent_runner::{run_subagent, SubagentRunParams};

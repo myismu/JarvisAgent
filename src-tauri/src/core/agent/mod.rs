@@ -30,9 +30,9 @@ mod tools_runner;
 pub use context::build_dynamic_context;
 
 // Re-export stream types for use by tools/agent_tools.rs
-pub use stream::{process_stream, StreamConfig, StreamResult};
+pub use stream::{process_stream, StreamConfig, StreamContext, StreamResult};
 
-use pipeline::{resume_pipeline, run_pipeline};
+use pipeline::{resume_pipeline, run_pipeline, PipelineRunInput};
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -49,13 +49,16 @@ pub async fn ask_jarvis(
     config_state: tauri::State<'_, crate::infra::config::config::ConfigState>,
 ) -> Result<JarvisResult, AgentError> {
     run_pipeline(
-        session_id,
-        msg,
-        thinking_override,
-        image_base64_list,
-        agent_display_mode,
-        reflection_mode,
-        display_msg,
+        PipelineRunInput {
+            session_id,
+            msg,
+            thinking_override,
+            image_base64_list,
+            agent_display_mode,
+            reflection_mode_override: reflection_mode,
+            display_msg,
+            inject_user_message: true,
+        },
         app,
         session_manager,
         config_state,

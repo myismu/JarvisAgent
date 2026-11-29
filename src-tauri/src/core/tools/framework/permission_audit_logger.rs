@@ -72,6 +72,17 @@ pub struct PermissionAuditLogger {
     seqs: Mutex<HashMap<String, u64>>,
 }
 
+/// 权限决策审计记录入参（收束会话、工具、允许键与决策动作，消除长位置参数列表）。
+pub struct PermissionDecisionLog<'a> {
+    pub session_id: &'a str,
+    pub agent_type: &'a str,
+    pub tool: &'a str,
+    pub kind: Option<&'a str>,
+    pub scope: Option<&'a str>,
+    pub action: &'a str,
+    pub warning: Option<&'a str>,
+}
+
 impl PermissionAuditLogger {
     pub fn new() -> Self {
         let log_dir = crate::infra::config::data_paths::logs_dir().join("permission_decisions");
@@ -84,17 +95,16 @@ impl PermissionAuditLogger {
     }
 
     /// 记录一条权限决策。`kind`/`scope` 为本次弹卡提供的会话允许键（无键则 None）。
-    #[allow(clippy::too_many_arguments)]
-    pub fn log_decision(
-        &self,
-        session_id: &str,
-        agent_type: &str,
-        tool: &str,
-        kind: Option<&str>,
-        scope: Option<&str>,
-        action: &str,
-        warning: Option<&str>,
-    ) {
+    pub fn log_decision(&self, entry: PermissionDecisionLog<'_>) {
+        let PermissionDecisionLog {
+            session_id,
+            agent_type,
+            tool,
+            kind,
+            scope,
+            action,
+            warning,
+        } = entry;
         let seq = {
             let mut seqs = self
                 .seqs

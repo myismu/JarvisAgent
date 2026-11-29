@@ -107,12 +107,15 @@ pub async fn auto_name_session(
 
     // 辅助调用统一走带超时的客户端
     let client = api_client::build_utility_client();
+    let endpoint = api_client::LlmEndpoint {
+        client: &client,
+        url: &agent_cfg.base_url,
+        api_key: &agent_cfg.api_key,
+        api_format: agent_cfg.api_format_enum(),
+    };
     let completion = api_client::call_llm_simple(
-        &client,
-        &agent_cfg.api_key,
-        &agent_cfg.base_url,
+        endpoint,
         &agent_cfg.utility_model,
-        agent_cfg.api_format_enum(),
         "你是一个会话标题生成器。为对话生成描述性标题，概括核心主题与关键成果，避免流程节点词。只输出标题文本。",
         &summary_prompt,
         30,

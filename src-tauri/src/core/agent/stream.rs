@@ -9,6 +9,7 @@
 //! （方案见 `doc/模型接入层-流式解析拆分方案.md`）。
 //!
 //! ## 关键导出
+//! - `StreamContext`: SSE 流式解析定位信息与取消令牌上下文
 //! - `process_stream()`: 解析 SSE 流，返回内容块、工具输入缓冲、token 统计等
 //!
 //! ## 依赖
@@ -343,14 +344,22 @@ impl FrameFlusher {
     }
 }
 
+/// SSE 流式解析上下文（收束前端事件推送、日志归档定位信息与取消令牌）。
+pub struct StreamContext<'a> {
+    pub app: &'a tauri::AppHandle,
+    pub sid: &'a str,
+    pub run_id: &'a str,
+    pub loop_count: usize,
+    pub cancel_token: &'a tokio_util::sync::CancellationToken,
+}
+
 /// 接收并解析一条 SSE 流。
 ///
 /// # 参数
 /// - `stream`: SSE 事件流（HTTP 响应体按 eventsource 协议切帧后的异步迭代器）
 /// - `api_format`: 本次流使用的协议格式——**只在这一处出现**，往下全部是统一事件
-/// - `app` / `sid` / `run_id` / `loop_count`: 前端事件推送与日志归档的定位信息
-/// - `cancel_token`: 用户取消令牌；`config`: 发送行为开关（见 `StreamConfig`）
-#[allow(clippy::too_many_arguments)]
+/// - `ctx`: 前端事件推送、日志归档定位信息与取消令牌（见 `StreamContext`）
+/// - `config`: 发送行为开关（见 `StreamConfig`）
 pub async fn process_stream(
     stream: &mut (impl StreamExt<
         Item = Result<
@@ -359,13 +368,16 @@ pub async fn process_stream(
         >,
     > + Unpin),
     api_format: ApiFormat,
-    app: &tauri::AppHandle,
-    sid: &str,
-    run_id: &str,
-    loop_count: usize,
-    cancel_token: &tokio_util::sync::CancellationToken,
+    ctx: StreamContext<'_>,
     config: StreamConfig,
 ) -> StreamResult {
+    let StreamContext {
+        app,
+        sid,
+        run_id,
+        loop_count,
+        cancel_token,
+    } = ctx;
     let mut current_blocks: Vec<ContentBlock> = Vec::new();
     let mut tool_input_buffers: HashMap<usize, String> = HashMap::new();
     // "线上索引 → 内容块位置"映射表。拆分前只有 OpenAI 用（call index → 块下标），

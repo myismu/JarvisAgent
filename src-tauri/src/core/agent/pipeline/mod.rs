@@ -69,8 +69,8 @@ use crate::infra::types::error::{AgentError, ApiError};
 use crate::infra::types::models::*;
 
 use super::context::*;
-use super::stream::{process_stream, StreamConfig};
-use super::tools_runner::execute_tool_calls;
+use super::stream::{process_stream, StreamConfig, StreamContext};
+use super::tools_runner::{execute_tool_calls, ToolBatchContext};
 
 mod context_metrics;
 mod finalize;
@@ -255,34 +255,26 @@ fn blocks_to_text_and_thinking(blocks: &[ContentBlock]) -> (String, String) {
     (texts.join("\n\n"), thinkings.join("\n\n"))
 }
 
+/// 主流水线输入参数（收束 `ask_jarvis` / `resume_jarvis` 传入的会话与运行选项）。
+pub struct PipelineRunInput {
+    pub session_id: String,
+    pub msg: String,
+    pub thinking_override: Option<bool>,
+    pub image_base64_list: Option<Vec<String>>,
+    pub agent_display_mode: Option<String>,
+    pub reflection_mode_override: Option<String>,
+    pub display_msg: Option<String>,
+    pub inject_user_message: bool,
+}
+
 /// 主流程入口：依次执行 4 个阶段
-#[allow(clippy::too_many_arguments)]
 pub async fn run_pipeline(
-    session_id: String,
-    msg: String,
-    thinking_override: Option<bool>,
-    image_base64_list: Option<Vec<String>>,
-    agent_display_mode: Option<String>,
-    reflection_mode_override: Option<String>,
-    display_msg: Option<String>,
+    input: PipelineRunInput,
     app: tauri::AppHandle,
     session_manager: tauri::State<'_, crate::core::runtime::SessionManager>,
     config_state: tauri::State<'_, crate::infra::config::config::ConfigState>,
 ) -> Result<JarvisResult, AgentError> {
-    run_pipeline_inner(
-        session_id,
-        msg,
-        thinking_override,
-        image_base64_list,
-        agent_display_mode,
-        reflection_mode_override,
-        display_msg,
-        true,
-        app,
-        session_manager,
-        config_state,
-    )
-    .await
+    run_pipeline_inner(input, app, session_manager, config_state).await
 }
 
 /// 续跑入口：用户在上轮“循环超时暂停”后授权继续，或恢复被中断的 run 时调用。
@@ -296,14 +288,16 @@ pub async fn resume_pipeline(
     config_state: tauri::State<'_, crate::infra::config::config::ConfigState>,
 ) -> Result<JarvisResult, AgentError> {
     run_pipeline_inner(
-        session_id,
-        reason,
-        None,
-        None,
-        None,
-        None,
-        None,
-        false,
+        PipelineRunInput {
+            session_id,
+            msg: reason,
+            thinking_override: None,
+            image_base64_list: None,
+            agent_display_mode: None,
+            reflection_mode_override: None,
+            display_msg: None,
+            inject_user_message: false,
+        },
         app,
         session_manager,
         config_state,
@@ -315,35 +309,14 @@ pub async fn resume_pipeline(
 ///
 /// 依次执行：阶段 1 setup → 阶段 2 pre_loop
 /// → 阶段 3 run_main_loop（出错走 abort_after_error）→ 阶段 4 finalize
-#[allow(clippy::too_many_arguments)]
 async fn run_pipeline_inner(
-    session_id: String,
-    msg: String,
-    thinking_override: Option<bool>,
-    image_base64_list: Option<Vec<String>>,
-    agent_display_mode: Option<String>,
-    reflection_mode_override: Option<String>,
-    display_msg: Option<String>,
-    inject_user_message: bool,
+    input: PipelineRunInput,
     app: tauri::AppHandle,
     session_manager: tauri::State<'_, crate::core::runtime::SessionManager>,
     config_state: tauri::State<'_, crate::infra::config::config::ConfigState>,
 ) -> Result<JarvisResult, AgentError> {
     // ── 阶段 1：初始化（会话与配置准备 + 复杂任务判定）──
-    let mut state = PipelineState::setup(
-        session_id,
-        msg,
-        thinking_override,
-        image_base64_list,
-        agent_display_mode,
-        reflection_mode_override,
-        display_msg,
-        inject_user_message,
-        app,
-        session_manager,
-        config_state,
-    )
-    .await?;
+    let mut state = PipelineState::setup(input, app, session_manager, config_state).await?;
 
     // ── 阶段 2：循环前准备（崩溃恢复 + 注入用户消息 + 启动 run）──
     state.pre_loop().await;

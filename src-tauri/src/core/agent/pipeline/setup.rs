@@ -69,20 +69,22 @@ impl PipelineState {
     ///    → 产出 TASK_PLAN，首轮强制切 Plan 并广播 agent-work-mode-changed；
     ///    未命中 → 直接进入项目操作流程
     /// 5. 输入框自然语言审批：短消息 + 上轮刚提交方案 → 直接更新方案状态（同意/驳回）
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn setup(
-        session_id: String,
-        msg: String,
-        thinking_override: Option<bool>,
-        image_base64_list: Option<Vec<String>>,
-        _agent_display_mode: Option<String>,
-        reflection_mode_override: Option<String>,
-        display_msg: Option<String>,
-        _inject_user_message: bool,
+        input: PipelineRunInput,
         app: tauri::AppHandle,
         session_manager: tauri::State<'_, crate::core::runtime::SessionManager>,
         config_state: tauri::State<'_, crate::infra::config::config::ConfigState>,
     ) -> Result<Self, AgentError> {
+        let PipelineRunInput {
+            session_id,
+            msg,
+            thinking_override,
+            image_base64_list,
+            agent_display_mode: _agent_display_mode,
+            reflection_mode_override,
+            display_msg,
+            inject_user_message: _inject_user_message,
+        } = input;
         println!("\n{}", "=".repeat(60));
         println!(
             "[贾维斯] 收到用户消息: {} (图片数量: {})",

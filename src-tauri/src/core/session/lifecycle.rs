@@ -140,6 +140,15 @@ pub fn is_real_user_message(stored: &session::repository::StoredSessionMessage) 
     }
 }
 
+/// 持锁消息撤回参数（供 `recall_message_locked` 接收，消除长参数列表）。
+pub struct RecallMessageParams<'a> {
+    pub session_id: &'a str,
+    pub message_id: Option<String>,
+    pub user_message_index: Option<usize>,
+    pub prune_metadata_cutoff: Option<u64>,
+    pub keep_empty_session: bool,
+}
+
 /// 已持有执行槽时使用的撤回实现。
 ///
 /// 文件回滚与会话截断必须处于同一个执行槽内：否则删完文件后 `recall_message`
@@ -149,16 +158,18 @@ pub fn is_real_user_message(stored: &session::repository::StoredSessionMessage) 
 /// - `false`（普通撤回）：撤回首条用户消息使会话变空时，归档并切离该空会话；
 /// - `true`（原地修改首条消息并重发）：保留原会话及其项目绑定/模型预设/工作模式等全部上下文，
 ///   仅在非手动命名时重置标题为默认态，以便紧接着发送的新首条消息自然刷新标题。
-#[allow(clippy::too_many_arguments)]
 pub async fn recall_message_locked(
-    session_id: &str,
-    message_id: Option<String>,
-    user_message_index: Option<usize>,
-    prune_metadata_cutoff: Option<u64>,
-    keep_empty_session: bool,
+    params: RecallMessageParams<'_>,
     ctx: &SessionContext,
     app: &tauri::AppHandle,
 ) -> Result<String, String> {
+    let RecallMessageParams {
+        session_id,
+        message_id,
+        user_message_index,
+        prune_metadata_cutoff,
+        keep_empty_session,
+    } = params;
     let visible = session::list_visible_session_messages(session_id)?;
     let position = if let Some(message_id) = message_id.filter(|id| !id.trim().is_empty()) {
         visible

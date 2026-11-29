@@ -65,21 +65,25 @@ async fn ensure_resolved_path_permission(
     ensure_read_path_permission(&resolved.to_string_lossy())
 }
 
+/// Glob 文件收集过滤条件（收束 include/exclude/type/ignore 过滤参数）。
+struct FileGlobFilter<'a> {
+    pattern: &'a str,
+    base: &'a Path,
+    include_patterns: &'a [String],
+    exclude_patterns: &'a [String],
+    file_type: Option<&'a str>,
+    ignore_dirs: &'a [String],
+}
+
 /// 通过统一的 `.gitignore` 感知遍历器（`file_tools::walk`）流式匹配文件与目录的 glob pattern。
 /// 使用 `&mut usize limit` 引用计数实现早停：每匹配一项减一，归零立即返回。
 ///
 /// 此函数在遍历阶段完成所有过滤，避免对巨型目录树的全量收集。
 ///
 /// `limit` 为 0 时不会收集任何条目（调用方应避免此情况）。
-#[allow(clippy::too_many_arguments)]
 fn collect_files_glob(
     root: &Path,
-    pattern: &str,
-    base: &Path,
-    include_patterns: &[String],
-    exclude_patterns: &[String],
-    file_type: Option<&str>,
-    ignore_dirs: &[String],
+    filter: &FileGlobFilter<'_>,
     limit: &mut usize,
     files: &mut Vec<PathBuf>,
 ) {
@@ -87,7 +91,7 @@ fn collect_files_glob(
         return;
     }
 
-    let walk_opts = ProjectWalkOptions::for_file_glob(ignore_dirs);
+    let walk_opts = ProjectWalkOptions::for_file_glob(filter.ignore_dirs);
     for entry in build_project_walker(root, &walk_opts).flatten() {
         if *limit == 0 {
             break;
@@ -104,9 +108,15 @@ fn collect_files_glob(
         }
 
         let path = entry.into_path();
-        let relative = path.strip_prefix(base).unwrap_or(&path);
-        if glob_matches(pattern, relative)
-            && matches_search_filters(&path, base, include_patterns, exclude_patterns, file_type)
+        let relative = path.strip_prefix(filter.base).unwrap_or(&path);
+        if glob_matches(filter.pattern, relative)
+            && matches_search_filters(
+                &path,
+                filter.base,
+                filter.include_patterns,
+                filter.exclude_patterns,
+                filter.file_type,
+            )
         {
             files.push(path);
             *limit -= 1;
@@ -497,17 +507,15 @@ pub async fn glob(
     let (mut matches, remaining) = tokio::task::spawn_blocking(move || {
         let mut matches = Vec::new();
         let mut remaining = initial_remaining;
-        collect_files_glob(
-            &base_owned,
-            &pattern_owned,
-            &base_owned,
-            &include_patterns,
-            &exclude_patterns,
-            file_type_owned.as_deref(),
-            &ignore_dirs,
-            &mut remaining,
-            &mut matches,
-        );
+        let filter = FileGlobFilter {
+            pattern: &pattern_owned,
+            base: &base_owned,
+            include_patterns: &include_patterns,
+            exclude_patterns: &exclude_patterns,
+            file_type: file_type_owned.as_deref(),
+            ignore_dirs: &ignore_dirs,
+        };
+        collect_files_glob(&base_owned, &filter, &mut remaining, &mut matches);
         (matches, remaining)
     })
     .await
@@ -685,12 +693,14 @@ mod tests {
 
         collect_files_glob(
             &tmp,
-            "*.txt",
-            &tmp,
-            &[],
-            &[],
-            None,
-            &[],
+            &FileGlobFilter {
+                pattern: "*.txt",
+                base: &tmp,
+                include_patterns: &[],
+                exclude_patterns: &[],
+                file_type: None,
+                ignore_dirs: &[],
+            },
             &mut limit,
             &mut files,
         );
@@ -717,12 +727,14 @@ mod tests {
         let mut limit = usize::MAX; // 无限制模式
         collect_files_glob(
             &tmp,
-            "*.txt",
-            &tmp,
-            &[],
-            &[],
-            None,
-            &[],
+            &FileGlobFilter {
+                pattern: "*.txt",
+                base: &tmp,
+                include_patterns: &[],
+                exclude_patterns: &[],
+                file_type: None,
+                ignore_dirs: &[],
+            },
             &mut limit,
             &mut files,
         );
@@ -750,12 +762,14 @@ mod tests {
         let mut limit = 10;
         collect_files_glob(
             &tmp,
-            "Desktop",
-            &tmp,
-            &[],
-            &[],
-            None,
-            &[],
+            &FileGlobFilter {
+                pattern: "Desktop",
+                base: &tmp,
+                include_patterns: &[],
+                exclude_patterns: &[],
+                file_type: None,
+                ignore_dirs: &[],
+            },
             &mut limit,
             &mut files,
         );
@@ -783,7 +797,19 @@ mod tests {
 
         let mut files = Vec::new();
         let mut limit = 50;
-        collect_files_glob(root, "*", root, &[], &[], None, &[], &mut limit, &mut files);
+        collect_files_glob(
+            root,
+            &FileGlobFilter {
+                pattern: "*",
+                base: root,
+                include_patterns: &[],
+                exclude_patterns: &[],
+                file_type: None,
+                ignore_dirs: &[],
+            },
+            &mut limit,
+            &mut files,
+        );
 
         assert!(files.iter().any(|p| p.ends_with("main.rs")));
         assert!(!files.iter().any(|p| p.ends_with("debug.log")));

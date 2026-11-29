@@ -46,7 +46,7 @@ use crate::infra::types::models::Skill;
 use tauri::Manager;
 
 // Re-export 供外部使用的公开接口
-pub use agent_tools::run_subagent;
+pub use agent_tools::{run_subagent, SubagentRunParams};
 pub use file_tools::{generate_repo_map, search_in_dir};
 pub use framework::agent_registry::{AgentRegistry, DEFAULT_AGENT_ROLE, IMPLEMENTATION_AGENT_ROLE};
 pub use framework::permission::{
@@ -260,38 +260,38 @@ pub async fn handle_tool_call(
         // 记录工具调用审计日志
         let logger = framework::tool_call_logger::tool_call_logger();
         if result.is_blocked {
-            logger.log_core_call(
+            logger.log_core_call(framework::tool_call_logger::CoreToolCallLog {
                 session_id,
-                "main",
-                name,
-                input,
+                agent_type: "main",
+                tool_name: name,
+                args: input,
                 intent,
                 work_mode,
-                framework::tool_call_logger::ToolCallStatus::Blocked,
-                Some(result.output.chars().take(500).collect()),
-            );
+                status: framework::tool_call_logger::ToolCallStatus::Blocked,
+                error_message: Some(result.output.chars().take(500).collect()),
+            });
         } else if result.is_error {
-            logger.log_core_call(
+            logger.log_core_call(framework::tool_call_logger::CoreToolCallLog {
                 session_id,
-                "main",
-                name,
-                input,
+                agent_type: "main",
+                tool_name: name,
+                args: input,
                 intent,
                 work_mode,
-                framework::tool_call_logger::ToolCallStatus::Error,
-                Some(result.output.chars().take(500).collect()),
-            );
+                status: framework::tool_call_logger::ToolCallStatus::Error,
+                error_message: Some(result.output.chars().take(500).collect()),
+            });
         } else {
-            logger.log_core_call(
+            logger.log_core_call(framework::tool_call_logger::CoreToolCallLog {
                 session_id,
-                "main",
-                name,
-                input,
+                agent_type: "main",
+                tool_name: name,
+                args: input,
                 intent,
                 work_mode,
-                framework::tool_call_logger::ToolCallStatus::Ok,
-                None,
-            );
+                status: framework::tool_call_logger::ToolCallStatus::Ok,
+                error_message: None,
+            });
         }
         // 将 break_loop/is_error 存入 session context，供 tools_runner 读取
         {
@@ -422,17 +422,17 @@ pub async fn dispatch_tool_call(
     let prompt = input["prompt"].as_str().unwrap_or("");
     // 这里可以直接 await：本函数是"主 Agent 专用"的那一支，子代理路径到不了它，
     // 自递归的 opaque 环已经不存在——这正是拆函数的全部意义。
-    let (mut output, in_tokens, out_tokens) = run_subagent(
-        app.clone(),
-        prompt.to_string(),
+    let (mut output, in_tokens, out_tokens) = run_subagent(SubagentRunParams {
+        app: app.clone(),
+        prompt: prompt.to_string(),
         read_only,
-        session_id.to_string(),
+        session_id: session_id.to_string(),
         task_id,
         label,
-        Some(agent.agent_role.to_string()),
+        subagent_type: Some(agent.agent_role.to_string()),
         model_override,
         skills,
-    )
+    })
     .await;
     if let Some(note) = approval_note {
         output.push_str(&format!("\n\n【用户审批附言】{}", note));
@@ -647,27 +647,27 @@ pub async fn handle_tool_call_inner(
         dispatch_core_tool(app, name, input, session_id, intent, work_mode, agent_type).await;
     let logger = framework::tool_call_logger::tool_call_logger();
     if result.is_error {
-        logger.log_core_call(
+        logger.log_core_call(framework::tool_call_logger::CoreToolCallLog {
             session_id,
             agent_type,
-            name,
-            input,
+            tool_name: name,
+            args: input,
             intent,
             work_mode,
-            framework::tool_call_logger::ToolCallStatus::Error,
-            Some(result.output.chars().take(500).collect()),
-        );
+            status: framework::tool_call_logger::ToolCallStatus::Error,
+            error_message: Some(result.output.chars().take(500).collect()),
+        });
     } else {
-        logger.log_core_call(
+        logger.log_core_call(framework::tool_call_logger::CoreToolCallLog {
             session_id,
             agent_type,
-            name,
-            input,
+            tool_name: name,
+            args: input,
             intent,
             work_mode,
-            framework::tool_call_logger::ToolCallStatus::Ok,
-            None,
-        );
+            status: framework::tool_call_logger::ToolCallStatus::Ok,
+            error_message: None,
+        });
     }
     // 将 break_loop/is_error 存入 session context，供 tools_runner 读取
     {

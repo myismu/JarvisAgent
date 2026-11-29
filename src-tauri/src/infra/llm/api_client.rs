@@ -1,6 +1,7 @@
 //! # api_client.rs — LLM API 客户端
 //!
 //! 提供与大语言模型交互的 HTTP 客户端功能：
+//! - `LlmEndpoint`: LLM HTTP 端点连接参数（client / url / api_key / api_format）
 //! - `build_streaming_client()` / `build_utility_client()`: 统一构造带超时与 keepalive 的客户端
 //! - `api_call_with_retry`: 带指数退避重试的流式请求
 //! - `call_llm_simple`: 简单的非流式单轮调用
@@ -248,17 +249,28 @@ fn parse_retry_after_secs(header_value: Option<&str>) -> u64 {
         .unwrap_or(5)
 }
 
+/// LLM HTTP 端点连接参数（收束 client / url / api_key / api_format，避免在各调用层重复透传）。
+#[derive(Clone, Copy)]
+pub struct LlmEndpoint<'a> {
+    pub client: &'a reqwest::Client,
+    pub url: &'a str,
+    pub api_key: &'a str,
+    pub api_format: ApiFormat,
+}
+
 /// 带退避重试与 429 限流处理的共享核心实现（主 Agent 与子 Agent 共用同一套重试与限流策略）。
-#[allow(clippy::too_many_arguments)]
 async fn api_call_with_retry_core(
-    client: &reqwest::Client,
-    url: &str,
+    endpoint: LlmEndpoint<'_>,
     body: &serde_json::Value,
-    api_key: &str,
-    api_format: ApiFormat,
     max_retries: u32,
     target: RetryEventTarget<'_>,
 ) -> Result<reqwest::Response, ApiError> {
+    let LlmEndpoint {
+        client,
+        url,
+        api_key,
+        api_format,
+    } = endpoint;
     let (auth_header_name, auth_header_value) = api_format.auth_header(api_key);
     let (log_prefix, agent_kind) = match target {
         RetryEventTarget::MainAgent { .. } => ("[JARVIS]", "主agent"),
@@ -376,23 +388,16 @@ async fn api_call_with_retry_core(
 /// 重试策略：固定阶梯 `RETRY_BACKOFF_SECS`（1s → 3s → 5s，三次退避合计 9s；
 /// 首次尝试另有多达 `HTTP_CONNECT_TIMEOUT_SECS`(15s) 的建连宽限）。
 /// 客户端错误（4xx，除 429 外）立即返回，不重试。
-#[allow(clippy::too_many_arguments)]
 pub async fn api_call_with_retry(
-    client: &reqwest::Client,
-    url: &str,
+    endpoint: LlmEndpoint<'_>,
     body: &serde_json::Value,
-    api_key: &str,
-    api_format: ApiFormat,
     max_retries: u32,
     app: &tauri::AppHandle,
     session_id: &str,
 ) -> Result<reqwest::Response, ApiError> {
     api_call_with_retry_core(
-        client,
-        url,
+        endpoint,
         body,
-        api_key,
-        api_format,
         max_retries,
         RetryEventTarget::MainAgent { app, session_id },
     )
@@ -404,152 +409,30 @@ pub async fn api_call_with_retry(
 /// 与主 Agent 共用同一套阶梯退避和 429 `Retry-After` 逻辑，但绝不向主聊天区发送 `agent-step` 事件，
 /// 避免干扰主对话界面的状态标注。
 pub async fn api_call_with_retry_subagent(
-    client: &reqwest::Client,
-    url: &str,
+    endpoint: LlmEndpoint<'_>,
     body: &serde_json::Value,
-    api_key: &str,
-    api_format: ApiFormat,
     max_retries: u32,
 ) -> Result<reqwest::Response, ApiError> {
-    api_call_with_retry_core(
-        client,
-        url,
-        body,
-        api_key,
-        api_format,
-        max_retries,
-        RetryEventTarget::SubAgent,
-    )
-    .await
+    api_call_with_retry_core(endpoint, body, max_retries, RetryEventTarget::SubAgent).await
 }
 
-/// 简单的非流式单轮 LLM 调用
-///
-/// 用于意图分类等不需要流式输出的场景。
-/// 返回值由 `String` 改为 `LlmCompletion`（正文 + usage），原因见本模块文件头注释。
-#[allow(clippy::too_many_arguments)]
-pub async fn call_llm_simple(
-    client: &reqwest::Client,
-    api_key: &str,
-    base_url: &str,
+/// 非流式辅助调用的共享实现（`call_llm_simple` 与 `call_llm_with_messages` 共用）。
+async fn call_llm_non_stream(
+    endpoint: LlmEndpoint<'_>,
     model_id: &str,
-    api_format: ApiFormat,
-    system_prompt: &str,
-    user_message: &str,
-    max_tokens: i32,
-) -> Result<LlmCompletion, ApiError> {
-    use crate::infra::types::models::*;
-
-    let request_body = AnthropicRequest {
-        model: model_id.to_string(),
-        max_tokens,
-        system: system_prompt.to_string(),
-        messages: vec![Message::User {
-            content: Content::Single(user_message.to_string()),
-        }],
-        tools: vec![],
-        stream: false,
-        thinking: None,
-        temperature: None,
-        top_p: None,
-        top_k: None,
-        output_config: None,
-    };
-
-    let (req_json, is_openai) = match api_format {
-        ApiFormat::OpenAI => {
-            use crate::infra::llm::adapters::translate_messages_to_openai;
-            let openai_msgs = translate_messages_to_openai(system_prompt, &request_body.messages);
-            let mut openai_req = OpenAIRequest {
-                model: model_id.to_string(),
-                max_tokens: Some(max_tokens),
-                messages: openai_msgs,
-                tools: None,
-                stream: false,
-                stream_options: None,
-                reasoning_effort: None,
-                thinking: None,
-                thinking_budget: None,
-                enable_thinking: None,
-                extra_body: None,
-                parameters: None,
-                temperature: None,
-                top_p: None,
-            };
-            // 工具调用不需要深度思考，显式关闭（避免 DeepSeek 等默认开启的模型浪费 token）
-            crate::infra::llm::registry::apply_thinking_for_model(&mut openai_req, model_id, false);
-            (serde_json::to_value(openai_req).unwrap(), true)
-        }
-        ApiFormat::Anthropic => (serde_json::to_value(request_body).unwrap(), false),
-    };
-
-    let (auth_header_name, auth_header_value) = api_format.auth_header(api_key);
-    let mut req = client
-        .post(base_url)
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .header(auth_header_name, &auth_header_value);
-
-    if api_format.requires_anthropic_version() {
-        req = req.header("anthropic-version", "2023-06-01");
-    }
-
-    log_model_request(model_id, base_url, "主agent");
-
-    let label = format!("非流式调用({})", model_id);
-    let (status, response_text) = send_non_stream_and_read(req.json(&req_json), &label).await?;
-
-    if !(200..300).contains(&status) {
-        return Err(ApiError::HttpError {
-            status,
-            body: response_text,
-        });
-    }
-
-    let parsed: serde_json::Value =
-        serde_json::from_str(&response_text).map_err(|e| ApiError::Parse(e.to_string()))?;
-
-    let text = if is_openai {
-        parsed["choices"][0]["message"]["content"]
-            .as_str()
-            .unwrap_or("")
-            .to_string()
-    } else {
-        parsed["content"][0]["text"]
-            .as_str()
-            .unwrap_or("")
-            .to_string()
-    };
-
-    // 用量从**已解析的响应 JSON** 取（两个协议都在顶层 `usage`）。
-    // 字段识别与口径归一完全复用 usage.rs（含 Anthropic 家族 input = 命中 + 未命中），
-    // 不在这里另写一套字段名；`cacheUsageStyle` 走注册表，与流式链路同一个覆盖开关。
-    // 响应未带 usage 时得到 None —— 不伪造 0。
-    let usage = extract_llm_usage(
-        parsed.get("usage"),
-        api_format,
-        crate::infra::llm::registry::cache_usage_style_for(model_id),
-    );
-
-    Ok(LlmCompletion { text, usage })
-}
-
-/// 非流式多轮 LLM 调用（审查 Agent 等场景）
-///
-/// 与 `call_llm_simple` 类似，但接受完整的消息历史而非单条 user message。
-/// 不注入 tools，不开启 thinking，适用于反思审查等轻量判断场景。
-/// 返回值同样带上 usage（调用方可只取 `.text`，行为与改造前一致）。
-#[allow(clippy::too_many_arguments)]
-pub async fn call_llm_with_messages(
-    client: &reqwest::Client,
-    api_key: &str,
-    base_url: &str,
-    model_id: &str,
-    api_format: ApiFormat,
     system_prompt: &str,
     messages: Vec<crate::infra::types::models::Message>,
     max_tokens: i32,
+    agent_kind: &str,
 ) -> Result<LlmCompletion, ApiError> {
     use crate::infra::types::models::*;
+
+    let LlmEndpoint {
+        client,
+        url: base_url,
+        api_key,
+        api_format,
+    } = endpoint;
 
     let request_body = AnthropicRequest {
         model: model_id.to_string(),
@@ -585,6 +468,7 @@ pub async fn call_llm_with_messages(
                 temperature: None,
                 top_p: None,
             };
+            // 工具/辅助调用不需要深度思考，显式关闭（避免 DeepSeek 等默认开启的模型浪费 token）
             crate::infra::llm::registry::apply_thinking_for_model(&mut openai_req, model_id, false);
             (serde_json::to_value(openai_req).unwrap(), true)
         }
@@ -601,7 +485,7 @@ pub async fn call_llm_with_messages(
         req = req.header("anthropic-version", "2023-06-01");
     }
 
-    log_model_request(model_id, base_url, "审查 Agent");
+    log_model_request(model_id, base_url, agent_kind);
 
     let label = format!("非流式调用({})", model_id);
     let (status, response_text) = send_non_stream_and_read(req.json(&req_json), &label).await?;
@@ -639,6 +523,55 @@ pub async fn call_llm_with_messages(
     );
 
     Ok(LlmCompletion { text, usage })
+}
+
+/// 简单的非流式单轮 LLM 调用
+///
+/// 用于会话自动命名等不需要流式输出的场景。
+/// 返回值由 `String` 改为 `LlmCompletion`（正文 + usage），原因见本模块文件头注释。
+pub async fn call_llm_simple(
+    endpoint: LlmEndpoint<'_>,
+    model_id: &str,
+    system_prompt: &str,
+    user_message: &str,
+    max_tokens: i32,
+) -> Result<LlmCompletion, ApiError> {
+    use crate::infra::types::models::{Content, Message};
+
+    call_llm_non_stream(
+        endpoint,
+        model_id,
+        system_prompt,
+        vec![Message::User {
+            content: Content::Single(user_message.to_string()),
+        }],
+        max_tokens,
+        "主agent",
+    )
+    .await
+}
+
+/// 非流式多轮 LLM 调用（审查 Agent 等场景）
+///
+/// 与 `call_llm_simple` 类似，但接受完整的消息历史而非单条 user message。
+/// 不注入 tools，不开启 thinking，适用于反思审查等轻量判断场景。
+/// 返回值同样带上 usage（调用方可只取 `.text`，行为与改造前一致）。
+pub async fn call_llm_with_messages(
+    endpoint: LlmEndpoint<'_>,
+    model_id: &str,
+    system_prompt: &str,
+    messages: Vec<crate::infra::types::models::Message>,
+    max_tokens: i32,
+) -> Result<LlmCompletion, ApiError> {
+    call_llm_non_stream(
+        endpoint,
+        model_id,
+        system_prompt,
+        messages,
+        max_tokens,
+        "审查 Agent",
+    )
+    .await
 }
 
 #[cfg(test)]

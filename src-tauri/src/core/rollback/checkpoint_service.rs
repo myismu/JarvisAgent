@@ -18,7 +18,9 @@
 use crate::core::rollback::patch_store;
 use crate::core::rollback::{PatchSummary, SessionSnapshotManager, Snapshot};
 use crate::core::runtime::{SessionManager, SnapshotRegistry};
-use crate::core::session::lifecycle::{recall_message_locked, switch_away_and_delete_session};
+use crate::core::session::lifecycle::{
+    recall_message_locked, switch_away_and_delete_session, RecallMessageParams,
+};
 use crate::core::session::repository::StoredSessionMessage;
 use crate::infra::types::models::{Content, ContentBlock, Message, MessageSource, SessionMemory};
 use serde::{Deserialize, Serialize};
@@ -895,11 +897,13 @@ pub async fn rollback_with_recall(
     }
 
     recall_message_locked(
-        &params.session_id,
-        Some(target.clicked_message_id.clone()).filter(|id| !id.trim().is_empty()),
-        None,
-        Some(cutoff),
-        params.keep_empty_session,
+        RecallMessageParams {
+            session_id: &params.session_id,
+            message_id: Some(target.clicked_message_id.clone()).filter(|id| !id.trim().is_empty()),
+            user_message_index: None,
+            prune_metadata_cutoff: Some(cutoff),
+            keep_empty_session: params.keep_empty_session,
+        },
         &ctx,
         app,
     )

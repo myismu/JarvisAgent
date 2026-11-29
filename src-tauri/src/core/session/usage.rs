@@ -292,27 +292,23 @@ mod usage_tests {
     // 要盯住的只有一件事——投影不能丢账，也不能凭空造账。
     // ========================================================================
 
-    /// 构造一段来源账（测试用，字段顺序固定，避免各处手写漏字段）。
-    #[allow(clippy::too_many_arguments)]
+    /// 构造一段来源账（测试用，按「用量 / 缓存 / 未上报」三组元组传参，避免 8 个裸整数错位）。
     fn source_row(
         source: UsageSource,
         request_count: u64,
-        input: u64,
-        output: u64,
-        cache_hit: u64,
-        cache_miss: u64,
-        unreported_requests: u64,
-        unreported_input: u64,
+        io: (u64, u64),
+        cache: (u64, u64),
+        unreported: (u64, u64),
     ) -> UsageSourceBreakdown {
         UsageSourceBreakdown {
             source,
             request_count,
-            input_tokens: input,
-            output_tokens: output,
-            cache_hit_tokens: cache_hit,
-            cache_miss_tokens: cache_miss,
-            unreported_requests,
-            unreported_input_tokens: unreported_input,
+            input_tokens: io.0,
+            output_tokens: io.1,
+            cache_hit_tokens: cache.0,
+            cache_miss_tokens: cache.1,
+            unreported_requests: unreported.0,
+            unreported_input_tokens: unreported.1,
         }
     }
 
@@ -324,12 +320,12 @@ mod usage_tests {
     #[test]
     fn view_folds_all_six_sources_into_three_layers() {
         let sources = vec![
-            source_row(UsageSource::Main, 3, 1_000, 200, 800, 100, 0, 0),
-            source_row(UsageSource::Subagent, 2, 400, 90, 300, 50, 1, 100),
-            source_row(UsageSource::Reflection, 1, 50, 10, 0, 0, 1, 50),
-            source_row(UsageSource::Compact, 1, 70, 20, 40, 10, 0, 0),
-            source_row(UsageSource::SessionName, 1, 30, 5, 0, 0, 1, 30),
-            source_row(UsageSource::MemoryCurator, 1, 20, 8, 10, 5, 0, 0),
+            source_row(UsageSource::Main, 3, (1_000, 200), (800, 100), (0, 0)),
+            source_row(UsageSource::Subagent, 2, (400, 90), (300, 50), (1, 100)),
+            source_row(UsageSource::Reflection, 1, (50, 10), (0, 0), (1, 50)),
+            source_row(UsageSource::Compact, 1, (70, 20), (40, 10), (0, 0)),
+            source_row(UsageSource::SessionName, 1, (30, 5), (0, 0), (1, 30)),
+            source_row(UsageSource::MemoryCurator, 1, (20, 8), (10, 5), (0, 0)),
         ];
 
         // 总计按来源逐列累加（等价于 SQL 的 SUM，但这里手工写清每个数来自哪一行）
@@ -432,7 +428,13 @@ mod usage_tests {
             unreported_requests: 2,
             unreported_input_tokens: 220,
             has_detail: true,
-            sources: vec![source_row(UsageSource::Main, 5, 300, 40, 60, 20, 2, 220)],
+            sources: vec![source_row(
+                UsageSource::Main,
+                5,
+                (300, 40),
+                (60, 20),
+                (2, 220),
+            )],
         };
 
         let view: SessionUsageView = SessionUsageView::from_breakdown(&breakdown);
