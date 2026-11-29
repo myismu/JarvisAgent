@@ -145,6 +145,8 @@ pub struct RollbackRecallParams {
     pub rollback_files: bool,
     pub message_id: Option<String>,
     pub user_message_index: Option<usize>,
+    /// 撤回首条消息使会话变空时是否原地保留原会话（原地编辑重发为 `true`，普通撤回为 `false`）
+    pub keep_empty_session: bool,
 }
 
 /// 文件回退目标。
@@ -897,6 +899,7 @@ pub async fn rollback_with_recall(
         Some(target.clicked_message_id.clone()).filter(|id| !id.trim().is_empty()),
         None,
         Some(cutoff),
+        params.keep_empty_session,
         &ctx,
         app,
     )

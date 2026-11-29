@@ -14,6 +14,7 @@
 import { ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { invoke } from "@tauri-apps/api/core";
+import { getSessionMeta } from "../../api";
 import { useSessionStore } from "../../stores/session";
 import { useChatStore } from "../../stores/chat";
 import { usePermissionStore } from "../../stores/permission";
@@ -227,6 +228,8 @@ export function useChatRollback() {
     fallbackSnapshotId: string;
     messageId: string | null;
     fillInputWithRecalled: boolean;
+    /** 撤回首条消息变空时是否原地保留当前会话（编辑重发为 true，避免项目会话被删除变成独立会话） */
+    keepEmptySession?: boolean;
   }): Promise<{ ok: boolean; restoreWarnings: string[] }> => {
     rollbackLoading.value = true;
     rollbackError.value = "";
@@ -238,6 +241,19 @@ export function useChatRollback() {
         return { ok: false, restoreWarnings: [] };
       }
 
+      // 普通撤回若把首条消息撤空，后端会删除该空会话；撤回前先记住项目归属，
+      // 便于删除后把 pendingProjectId 恢复到原项目，防止退回输入框的消息重发时掉成非项目会话。
+      let originalProjectId: string | null = null;
+      if (!params.keepEmptySession) {
+        try {
+          const meta = await getSessionMeta(sessionId);
+          originalProjectId = meta.projectId ?? null;
+        } catch {
+          originalProjectId = null;
+        }
+      }
+
+      const keepEmptySession = Boolean(params.keepEmptySession);
       let recalledText: string | null = null;
       if (params.snapshotId || params.fallbackSnapshotId || params.mode === "both") {
         const result = await invoke<RollbackRecallResult>("rollback_to_checkpoint_with_recall", {
@@ -245,6 +261,7 @@ export function useChatRollback() {
           checkpointId: params.snapshotId || params.fallbackSnapshotId || "",
           rollbackFiles: params.mode === "both",
           messageId: params.messageId,
+          keepEmptySession,
         });
         recalledText = result.recalledText;
         restoreWarnings = result.restoreWarnings ?? [];
@@ -252,6 +269,7 @@ export function useChatRollback() {
         recalledText = await invoke<string | null>("recall_message", {
           sessionId,
           messageId: params.messageId,
+          keepEmptySession,
         });
       } else {
         recalledText = await invoke<string | null>("recall_last_message", { sessionId });
@@ -262,6 +280,23 @@ export function useChatRollback() {
 
       if (params.fillInputWithRecalled && recalledText) {
         chat.rollbackRecalledMessage = recalledText;
+      }
+
+      // 普通撤回若已将空会话归档删除，不再对已删除会话执行重载，并把项目归属写回 pendingProjectId
+      if (!keepEmptySession) {
+        let sessionStillExists = true;
+        try {
+          await getSessionMeta(sessionId);
+        } catch {
+          sessionStillExists = false;
+        }
+        if (!sessionStillExists) {
+          if (originalProjectId) {
+            session.pendingProjectId = originalProjectId;
+          }
+          chat.triggerRender();
+          return { ok: true, restoreWarnings };
+        }
       }
 
       try {
@@ -346,7 +381,8 @@ export function useChatRollback() {
 
     rollbackError.value = "";
 
-    // 无代码改动：按需求直接撤回会话并重发，不弹二次确认
+    // 无代码改动：按需求直接撤回会话并重发，不弹二次确认；
+    // 传入 keepEmptySession: true 原地保留当前会话（避免首条项目消息被删后新建成非项目独立对话）
     if (rollbackMode !== "both") {
       const { ok } = await performRollbackCore({
         mode: "session",
@@ -354,6 +390,7 @@ export function useChatRollback() {
         fallbackSnapshotId: "",
         messageId,
         fillInputWithRecalled: false,
+        keepEmptySession: true,
       });
       if (!ok) {
         if (rollbackError.value) alert(rollbackError.value);
@@ -424,6 +461,7 @@ export function useChatRollback() {
       fallbackSnapshotId: "",
       messageId: pending.messageId,
       fillInputWithRecalled: false,
+      keepEmptySession: true,
     });
     if (!ok) return;
 

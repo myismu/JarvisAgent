@@ -245,6 +245,7 @@ pub async fn recall_last_message(
         Some(message_id),
         None,
         None,
+        None,
         session_manager,
         app,
     )
@@ -253,11 +254,13 @@ pub async fn recall_last_message(
 
 /// 统一撤回入口。
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn recall_message(
     session_id: String,
     message_id: Option<String>,
     user_message_index: Option<usize>,
     prune_metadata_cutoff: Option<u64>,
+    keep_empty_session: Option<bool>,
     session_manager: tauri::State<'_, SessionManager>,
     app: tauri::AppHandle,
 ) -> Result<String, CommandError> {
@@ -273,6 +276,7 @@ pub async fn recall_message(
         message_id,
         user_message_index,
         prune_metadata_cutoff,
+        keep_empty_session.unwrap_or(false),
         &ctx,
         &app,
     )

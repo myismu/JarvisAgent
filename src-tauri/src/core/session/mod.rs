@@ -1234,6 +1234,10 @@ pub fn delete_session_messages_from_seq(session_id: &str, seq: usize) -> Result<
     repository::delete_session_messages_from_seq(session_id, seq)
 }
 
+pub fn reset_non_manual_title(session_id: &str) -> Result<(), String> {
+    repository::reset_non_manual_title(session_id)
+}
+
 pub fn hide_orphan_session_messages(
     session_id: &str,
     alive_message_ids: &[String],

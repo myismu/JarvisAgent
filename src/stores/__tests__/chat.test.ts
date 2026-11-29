@@ -489,6 +489,7 @@ describe("useChatStore 核心主链路（发送、并发代次、取消、撤回
       sessionId: "s1",
       messageId: "mid-2",
       pruneMetadataCutoff: null,
+      keepEmptySession: true,
     });
     expect(view.messages.map((m) => m.id)).toEqual(["u1", "a1"]);
     expect(view.showRecallEdit).toBe(false);

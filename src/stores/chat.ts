@@ -1232,6 +1232,8 @@ export const useChatStore = defineStore("chat", () => {
         sessionId,
         messageId: target.messageId,
         pruneMetadataCutoff: null,
+        // 报错后点“撤回并编辑”原地保留会话，避免首条项目消息撤回后丢失项目绑定与配置
+        keepEmptySession: true,
       });
       // 与后端按 messageId 截断保持一致，移除目标消息及其后的全部本地消息。
       const targetIndex = view.messages.findIndex((message) => message.id === target.id);

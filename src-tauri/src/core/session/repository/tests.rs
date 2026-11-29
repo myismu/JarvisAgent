@@ -259,6 +259,48 @@ mod message_columns_tests {
         assert_eq!(found.source, MessageSource::Chat);
         assert_eq!(found.interrupt_kind.as_deref(), Some("stream_timeout"));
     }
+
+    #[test]
+    fn reset_non_manual_title_resets_auto_and_keeps_manual() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::infra::db::schema::init_schema(&conn).expect("建表");
+        conn.execute(
+            "INSERT INTO sessions(id, title, created_at, updated_at, message_count, is_smart_named, title_source)
+             VALUES('s-auto', '智能生成的标题', 0, 0, 0, 1, 'auto')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions(id, title, created_at, updated_at, message_count, is_smart_named, title_source)
+             VALUES('s-manual', '用户手改标题', 0, 0, 0, 0, 'manual')",
+            [],
+        )
+        .unwrap();
+
+        super::sessions::reset_non_manual_title_in(&conn, "s-auto").unwrap();
+        super::sessions::reset_non_manual_title_in(&conn, "s-manual").unwrap();
+
+        let (auto_title, auto_source, auto_smart): (String, String, i64) = conn
+            .query_row(
+                "SELECT title, title_source, is_smart_named FROM sessions WHERE id = 's-auto'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(auto_title, "新会话");
+        assert_eq!(auto_source, "default");
+        assert_eq!(auto_smart, 0);
+
+        let (manual_title, manual_source): (String, String) = conn
+            .query_row(
+                "SELECT title, title_source FROM sessions WHERE id = 's-manual'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(manual_title, "用户手改标题");
+        assert_eq!(manual_source, "manual");
+    }
 }
 
 #[cfg(test)]

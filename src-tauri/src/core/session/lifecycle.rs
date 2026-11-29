@@ -144,11 +144,18 @@ pub fn is_real_user_message(stored: &session::repository::StoredSessionMessage) 
 ///
 /// 文件回滚与会话截断必须处于同一个执行槽内：否则删完文件后 `recall_message`
 /// 才因为"任务仍在运行"失败，会留下工作区已变、历史没变的半截状态。
+///
+/// `keep_empty_session`：
+/// - `false`（普通撤回）：撤回首条用户消息使会话变空时，归档并切离该空会话；
+/// - `true`（原地修改首条消息并重发）：保留原会话及其项目绑定/模型预设/工作模式等全部上下文，
+///   仅在非手动命名时重置标题为默认态，以便紧接着发送的新首条消息自然刷新标题。
+#[allow(clippy::too_many_arguments)]
 pub async fn recall_message_locked(
     session_id: &str,
     message_id: Option<String>,
     user_message_index: Option<usize>,
     prune_metadata_cutoff: Option<u64>,
+    keep_empty_session: bool,
     ctx: &SessionContext,
     app: &tauri::AppHandle,
 ) -> Result<String, String> {
@@ -195,6 +202,8 @@ pub async fn recall_message_locked(
             .ok_or_else(|| "会话内存与消息表不一致，请刷新会话后重试".to_string())?;
         session.messages.truncate(memory_position);
         session.message_ids.truncate(memory_position);
+        session.sources.truncate(memory_position);
+        session.interrupt_kinds.truncate(memory_position);
         for message_id in &removed_ids {
             agent_runs::cleanup_by_message_id(message_id);
         }
@@ -218,9 +227,14 @@ pub async fn recall_message_locked(
     )?;
     session::delete_session_messages_from_seq(session_id, stored_target.seq)?;
 
-    if is_empty {
+    if is_empty && !keep_empty_session {
         switch_away_and_delete_session(session_id, app).await?;
     } else {
+        if is_empty {
+            // 原地编辑首条消息保留原会话：若标题非用户手动命名则重置为默认态，
+            // 让紧接着发送的新首条消息自然刷新标题并重新触发 LLM 智能命名。
+            let _ = session::reset_non_manual_title(session_id);
+        }
         {
             let memory = ctx.memory.lock().await.clone();
             session::save_session(session_id, &memory, None);

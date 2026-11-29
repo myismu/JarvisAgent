@@ -36,7 +36,8 @@ pub use sessions::{
     archive_project, clear_last_active_session_id, count_deleted_sessions, delete_session,
     ensure_session_exists, get_last_active_session_id, get_session_meta, get_session_runtime_prefs,
     hard_delete_session, list_deleted_sessions, list_sessions, purge_sessions, rename_session,
-    restore_project, restore_session, restore_sessions, set_last_active_session_id,
+    reset_non_manual_title, restore_project, restore_session, restore_sessions,
+    set_last_active_session_id,
     update_session_agent_audience, update_session_approval_mode, update_session_profile,
     update_session_thinking_mode, update_session_work_mode, upsert_session, SessionRuntimePrefs,
 };

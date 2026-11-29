@@ -107,6 +107,7 @@ export interface CommandMap {
       messageId: string | null;
       userMessageIndex?: number | null;
       pruneMetadataCutoff: number | null;
+      keepEmptySession?: boolean | null;
     };
     result: string;
   };

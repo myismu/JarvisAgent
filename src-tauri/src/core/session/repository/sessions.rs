@@ -198,6 +198,26 @@ pub fn delete_session(id: &str) -> Result<(), String> {
     })
 }
 
+/// 当原地修改首条消息并保留空会话时，将非手动标题重置回默认态，
+/// 以便新首条消息发出后自然提取标题并重新触发 LLM 智能命名；用户手动改过的标题保持不变。
+pub fn reset_non_manual_title(id: &str) -> Result<(), String> {
+    crate::infra::db::with_connection(|conn| reset_non_manual_title_in(conn, id))
+}
+
+pub(super) fn reset_non_manual_title_in(
+    conn: &rusqlite::Connection,
+    id: &str,
+) -> Result<(), String> {
+    conn.execute(
+        "UPDATE sessions
+         SET title = '新会话', title_source = 'default', is_smart_named = 0
+         WHERE id = ?1 AND title_source != 'manual' AND deleted_at IS NULL",
+        [id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// **硬删除**会话（真删行）。
 ///
 /// 只给"用户明确要求彻底删除"的场景用（`purge_session`，入口在「归档」区）。
