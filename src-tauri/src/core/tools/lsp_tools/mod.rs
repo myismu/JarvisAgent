@@ -112,7 +112,9 @@ pub async fn lsp_inspect(
     };
 
     let Some(lsp_state) = app.try_state::<LspManagerState>() else {
-        return framework::ToolCallResult::ok("LspInspect 不可用：LSP 管理器未初始化。".to_string());
+        return framework::ToolCallResult::ok(
+            "LspInspect 不可用：LSP 管理器未初始化。".to_string(),
+        );
     };
 
     let Some(client) = lsp_state.0.get_or_start(&ws, language).await else {
@@ -156,11 +158,16 @@ pub async fn lsp_inspect(
                     ));
                 }
                 if diags.len() > 50 {
-                    out.push_str(&format!("… 已截断，另有 {} 条诊断未展示。\n", diags.len() - 50));
+                    out.push_str(&format!(
+                        "… 已截断，另有 {} 条诊断未展示。\n",
+                        diags.len() - 50
+                    ));
                 }
                 framework::ToolCallResult::ok(out)
             }
-            Err(err) => framework::ToolCallResult::error(format!("LspInspect(diagnostics) 失败: {err}")),
+            Err(err) => {
+                framework::ToolCallResult::error(format!("LspInspect(diagnostics) 失败: {err}"))
+            }
         },
         "hover" => {
             let line_1 = input["line"].as_u64().unwrap_or(0);
@@ -183,9 +190,7 @@ pub async fn lsp_inspect(
                 find_symbol_utf16_col(target_line, symbol).unwrap_or(0)
             } else {
                 // 未指定 symbol 时取该行第一个非空白字符位置
-                let first_non_ws = target_line
-                    .find(|c: char| !c.is_whitespace())
-                    .unwrap_or(0);
+                let first_non_ws = target_line.find(|c: char| !c.is_whitespace()).unwrap_or(0);
                 crate::core::lsp::uri::utf16_col_for_byte_offset(target_line, first_non_ws)
             };
 
@@ -203,7 +208,9 @@ pub async fn lsp_inspect(
                     file_path.display(),
                     line_1
                 )),
-                Err(err) => framework::ToolCallResult::error(format!("LspInspect(hover) 失败: {err}")),
+                Err(err) => {
+                    framework::ToolCallResult::error(format!("LspInspect(hover) 失败: {err}"))
+                }
             }
         }
         _ => framework::ToolCallResult::error(

@@ -286,7 +286,10 @@ impl LspManager {
 
     /// 获取指定工作区当前「全部正在运行中」的 LSP 客户端列表（按最近使用倒序），
     /// 供混合语言项目（如 Tauri = TS + Rust）的全局符号搜索依次查询。
-    pub async fn running_clients_for_workspace(&self, workspace_root: &Path) -> Vec<Arc<LspClient>> {
+    pub async fn running_clients_for_workspace(
+        &self,
+        workspace_root: &Path,
+    ) -> Vec<Arc<LspClient>> {
         let canonical_ws = canonicalize_workspace_key(workspace_root);
         let guard = self.pool.lock().await;
         let mut items: Vec<(Instant, Arc<LspClient>)> = guard
@@ -294,7 +297,7 @@ impl LspManager {
             .filter(|((ws, _), entry)| *ws == canonical_ws && entry.client.is_alive())
             .map(|(_, entry)| (entry.last_used, entry.client.clone()))
             .collect();
-        items.sort_by(|a, b| b.0.cmp(&a.0));
+        items.sort_by_key(|item| std::cmp::Reverse(item.0));
         items.into_iter().map(|(_, c)| c).collect()
     }
 
@@ -330,7 +333,9 @@ impl LspManager {
             let mut guard = self.pool.lock().await;
             let expired_keys: Vec<PoolKey> = guard
                 .iter()
-                .filter(|(_, entry)| !entry.client.is_alive() || entry.last_used.elapsed() >= timeout)
+                .filter(|(_, entry)| {
+                    !entry.client.is_alive() || entry.last_used.elapsed() >= timeout
+                })
                 .map(|(k, _)| k.clone())
                 .collect();
             let mut clients = Vec::new();
@@ -389,7 +394,10 @@ impl LspManager {
     pub async fn shutdown_all(&self) -> usize {
         let to_close = {
             let mut guard = self.pool.lock().await;
-            guard.drain().map(|(_, entry)| entry.client).collect::<Vec<_>>()
+            guard
+                .drain()
+                .map(|(_, entry)| entry.client)
+                .collect::<Vec<_>>()
         };
         let count = to_close.len();
         for client in to_close {
@@ -436,7 +444,11 @@ pub fn format_inline_error_diagnostics(server_name: &str, errors: &[LspDiagnosti
     if errors.is_empty() {
         return String::new();
     }
-    let mut out = format!("\n\n[LSP 实时诊断 · {}] 检测到 {} 处编译错误:", server_name, errors.len());
+    let mut out = format!(
+        "\n\n[LSP 实时诊断 · {}] 检测到 {} 处编译错误:",
+        server_name,
+        errors.len()
+    );
     for diag in errors.iter().take(5) {
         let code_part = diag
             .code
@@ -449,7 +461,10 @@ pub fn format_inline_error_diagnostics(server_name: &str, errors: &[LspDiagnosti
         ));
     }
     if errors.len() > 5 {
-        out.push_str(&format!("\n  … 另有 {} 处错误，可调用 LspInspect(operation=\"diagnostics\") 查看全部", errors.len() - 5));
+        out.push_str(&format!(
+            "\n  … 另有 {} 处错误，可调用 LspInspect(operation=\"diagnostics\") 查看全部",
+            errors.len() - 5
+        ));
     }
     out
 }

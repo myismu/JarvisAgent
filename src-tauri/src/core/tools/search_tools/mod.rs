@@ -106,13 +106,7 @@ fn collect_files_glob(
         let path = entry.into_path();
         let relative = path.strip_prefix(base).unwrap_or(&path);
         if glob_matches(pattern, relative)
-            && matches_search_filters(
-                &path,
-                base,
-                include_patterns,
-                exclude_patterns,
-                file_type,
-            )
+            && matches_search_filters(&path, base, include_patterns, exclude_patterns, file_type)
         {
             files.push(path);
             *limit -= 1;

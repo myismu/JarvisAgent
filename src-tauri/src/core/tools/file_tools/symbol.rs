@@ -640,8 +640,8 @@ async fn try_lsp_definition(
                                     symbol
                                 );
                                 for loc in locs.into_iter().take(limit) {
-                                    let preview =
-                                        read_single_line(&loc.path, loc.line as usize).unwrap_or_default();
+                                    let preview = read_single_line(&loc.path, loc.line as usize)
+                                        .unwrap_or_default();
                                     out.push_str(&format!(
                                         "{}:{} [lsp_definition] {}\n",
                                         display_path(&loc.path),

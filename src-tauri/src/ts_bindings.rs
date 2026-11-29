@@ -75,12 +75,12 @@ use crate::infra::types::events::{
     AgentReadOnlyChangedEvent, AgentStepEvent, AgentWorkModeChangedEvent, ApprovalModeChangedEvent,
     BackgroundFailedEvent, BgCompactingChangedEvent, ChatContentEvent, ChatStreamEvent,
     ChatThinkingEvent, ChatToolDebugEvent, ChatToolStartEvent, ChatTurnEndEvent,
-    ChatTurnStartEvent, CheckpointCreatedEvent, FileDiffView, McpServerStatusEvent, MemoryUpdatedEvent,
-    PermissionRequestEvent, PermissionResolvedEvent, PlanProposalEvent, PlanProposalStreamEvent,
-    ResolveUserQuestionResult, SessionAllowancesChangedEvent, SessionMessagesChangedEvent,
-    SessionThinkingModeChangedEvent, SnapshotCreatedEvent, SubagentTraceUpdatedEvent,
-    TodoUpdateEvent, UserQuestionAnswerItem, UserQuestionItem, UserQuestionOption,
-    UserQuestionRequestEvent, UserQuestionResolvedEvent,
+    ChatTurnStartEvent, CheckpointCreatedEvent, FileDiffView, McpServerStatusEvent,
+    MemoryUpdatedEvent, PermissionRequestEvent, PermissionResolvedEvent, PlanProposalEvent,
+    PlanProposalStreamEvent, ResolveUserQuestionResult, SessionAllowancesChangedEvent,
+    SessionMessagesChangedEvent, SessionThinkingModeChangedEvent, SnapshotCreatedEvent,
+    SubagentTraceUpdatedEvent, TodoUpdateEvent, UserQuestionAnswerItem, UserQuestionItem,
+    UserQuestionOption, UserQuestionRequestEvent, UserQuestionResolvedEvent,
 };
 use crate::infra::types::models::{
     CacheHitPoint, ContextSectionSnapshot, InterruptKind, JarvisResult, PlanDocument, PlanTask,

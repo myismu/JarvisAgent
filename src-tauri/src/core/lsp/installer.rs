@@ -8,7 +8,7 @@ use crate::core::lsp::registry::{find_in_path, missing_runtime_hint, LspLanguage
 use crate::infra::config::data_paths;
 use crate::infra::shell_command::NoWindow;
 use serde::Serialize;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use tauri::Emitter;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -26,7 +26,12 @@ pub struct LspInstallProgressEvent {
     pub message: String,
 }
 
-fn emit_progress(app: &tauri::AppHandle, language: LspLanguage, stage: &str, message: impl Into<String>) {
+fn emit_progress(
+    app: &tauri::AppHandle,
+    language: LspLanguage,
+    stage: &str,
+    message: impl Into<String>,
+) {
     let _ = app.emit(
         "lsp-install-progress",
         LspInstallProgressEvent {
@@ -51,7 +56,11 @@ pub async fn install_language(
         app,
         language,
         "started",
-        format!("开始安装 {} ({})", language.display_name(), language.server_name()),
+        format!(
+            "开始安装 {} ({})",
+            language.display_name(),
+            language.server_name()
+        ),
     );
 
     let result = match language {
@@ -203,10 +212,11 @@ async fn install_rust(app: &tauri::AppHandle) -> Result<String, String> {
             let _ = std::fs::remove_dir_all(&staging);
             format!("写入压缩包失败: {e}")
         })?;
-        extract_windows_zip(&zip_path, &staging).await.map_err(|e| {
-            let _ = std::fs::remove_dir_all(&staging);
-            e
-        })?;
+        extract_windows_zip(&zip_path, &staging)
+            .await
+            .inspect_err(|_| {
+                let _ = std::fs::remove_dir_all(&staging);
+            })?;
         let _ = std::fs::remove_file(&zip_path);
     } else {
         use std::io::Read;
@@ -405,7 +415,7 @@ async fn commit_staging_dir(staging: &Path, target: &Path) -> Result<(), String>
 async fn run_logged_command(
     app: &tauri::AppHandle,
     language: LspLanguage,
-    program: &PathBuf,
+    program: &Path,
     args: &[&str],
     cwd: &Path,
 ) -> Result<(), String> {

@@ -502,11 +502,8 @@ pub async fn edit_file(
                     record_patch_to_snapshot(app, session_id, patch, msg).await;
                     // 写入成功 → 刷新认知为编辑后的新版本，连续编辑不会被误判为"外部修改"
                     record_file_read(app, session_id, &path, &updated_content).await;
-                    let ui_diff = super::diff::build_file_diff_view(
-                        &path,
-                        Some(&content),
-                        &updated_content,
-                    );
+                    let ui_diff =
+                        super::diff::build_file_diff_view(&path, Some(&content), &updated_content);
 
                     let mut ok_msg = if is_batch {
                         format!(
@@ -516,10 +513,7 @@ pub async fn edit_file(
                             edits.len()
                         )
                     } else if total_replacements > 1 {
-                        format!(
-                            "成功: 在 {} 中替换了 {} 处匹配",
-                            path, total_replacements
-                        )
+                        format!("成功: 在 {} 中替换了 {} 处匹配", path, total_replacements)
                     } else {
                         format!("成功编辑 {}", path)
                     };

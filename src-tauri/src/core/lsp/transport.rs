@@ -46,11 +46,14 @@ pub struct LspNotification {
     pub params: Value,
 }
 
+/// 在途 JSON-RPC 请求响应路由表（按请求 ID 映射到一次性回包通道）
+type PendingRequests = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, LspTransportError>>>>>;
+
 /// 活跃的 JSON-RPC 2.0 LSP 传输连接
 pub struct LspTransport {
     next_id: AtomicU64,
     outbound_tx: mpsc::UnboundedSender<String>,
-    pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, LspTransportError>>>>>,
+    pending: PendingRequests,
     alive: Arc<AtomicBool>,
     stderr_lines: Arc<StdMutex<VecDeque<String>>>,
     child: Mutex<Option<Child>>,
@@ -128,8 +131,7 @@ impl LspTransport {
     {
         let (outbound_tx, mut outbound_rx) = mpsc::unbounded_channel::<String>();
         let (notif_tx, notif_rx) = mpsc::unbounded_channel::<LspNotification>();
-        let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, LspTransportError>>>>> =
-            Arc::new(Mutex::new(HashMap::new()));
+        let pending: PendingRequests = Arc::new(Mutex::new(HashMap::new()));
         let alive = Arc::new(AtomicBool::new(true));
 
         // 写任务：串行按 LSP Content-Length 分帧写入
@@ -153,57 +155,47 @@ impl LspTransport {
         let outbound_for_server_req = outbound_tx.clone();
         let read_task = tokio::spawn(async move {
             let mut buf_reader = BufReader::new(reader);
-            loop {
-                match read_lsp_frame(&mut buf_reader).await {
-                    Ok(Some(msg)) => {
-                        let has_id = msg.get("id").is_some() && !msg["id"].is_null();
-                        let has_method = msg.get("method").and_then(|m| m.as_str()).is_some();
+            while let Ok(Some(msg)) = read_lsp_frame(&mut buf_reader).await {
+                let has_id = msg.get("id").is_some() && !msg["id"].is_null();
+                let has_method = msg.get("method").and_then(|m| m.as_str()).is_some();
 
-                        if has_id && !has_method {
-                            // Server 对我方 Request 的 Response
-                            if let Some(id) = msg["id"].as_u64() {
-                                let sender = pending_read.lock().await.remove(&id);
-                                if let Some(tx) = sender {
-                                    if let Some(err) = msg.get("error") {
-                                        let code =
-                                            err.get("code").and_then(|c| c.as_i64()).unwrap_or(-1);
-                                        let message = err
-                                            .get("message")
-                                            .and_then(|m| m.as_str())
-                                            .unwrap_or("unknown error")
-                                            .to_string();
-                                        let _ = tx.send(Err(LspTransportError::RpcError {
-                                            code,
-                                            message,
-                                        }));
-                                    } else {
-                                        let result =
-                                            msg.get("result").cloned().unwrap_or(Value::Null);
-                                        let _ = tx.send(Ok(result));
-                                    }
-                                }
+                if has_id && !has_method {
+                    // Server 对我方 Request 的 Response
+                    if let Some(id) = msg["id"].as_u64() {
+                        let sender = pending_read.lock().await.remove(&id);
+                        if let Some(tx) = sender {
+                            if let Some(err) = msg.get("error") {
+                                let code = err.get("code").and_then(|c| c.as_i64()).unwrap_or(-1);
+                                let message = err
+                                    .get("message")
+                                    .and_then(|m| m.as_str())
+                                    .unwrap_or("unknown error")
+                                    .to_string();
+                                let _ = tx.send(Err(LspTransportError::RpcError { code, message }));
+                            } else {
+                                let result = msg.get("result").cloned().unwrap_or(Value::Null);
+                                let _ = tx.send(Ok(result));
                             }
-                        } else if has_id && has_method {
-                            // Server 反向请求（如 window/workDoneProgress/create、client/registerCapability）
-                            // 直接回复 null 成功，防止 Server 阻塞等待
-                            let reply = json!({
-                                "jsonrpc": "2.0",
-                                "id": msg["id"],
-                                "result": Value::Null
-                            });
-                            if let Ok(s) = serde_json::to_string(&reply) {
-                                let _ = outbound_for_server_req.send(s);
-                            }
-                        } else if let Some(method) = msg.get("method").and_then(|m| m.as_str()) {
-                            // Server 单向 Notification
-                            let params = msg.get("params").cloned().unwrap_or(Value::Null);
-                            let _ = notif_tx.send(LspNotification {
-                                method: method.to_string(),
-                                params,
-                            });
                         }
                     }
-                    Ok(None) | Err(_) => break,
+                } else if has_id && has_method {
+                    // Server 反向请求（如 window/workDoneProgress/create、client/registerCapability）
+                    // 直接回复 null 成功，防止 Server 阻塞等待
+                    let reply = json!({
+                        "jsonrpc": "2.0",
+                        "id": msg["id"],
+                        "result": Value::Null
+                    });
+                    if let Ok(s) = serde_json::to_string(&reply) {
+                        let _ = outbound_for_server_req.send(s);
+                    }
+                } else if let Some(method) = msg.get("method").and_then(|m| m.as_str()) {
+                    // Server 单向 Notification
+                    let params = msg.get("params").cloned().unwrap_or(Value::Null);
+                    let _ = notif_tx.send(LspNotification {
+                        method: method.to_string(),
+                        params,
+                    });
                 }
             }
             alive_read.store(false, Ordering::SeqCst);
@@ -313,11 +305,7 @@ impl LspTransport {
 
 /// 编码标准 LSP 帧。
 pub fn encode_lsp_frame(json_body: &str) -> String {
-    format!(
-        "Content-Length: {}\r\n\r\n{}",
-        json_body.len(),
-        json_body
-    )
+    format!("Content-Length: {}\r\n\r\n{}", json_body.len(), json_body)
 }
 
 /// 从缓冲流中解码一帧完整的 LSP JSON-RPC 消息（正确处理粘包、半包及可选头部）。
@@ -359,9 +347,8 @@ pub async fn read_lsp_frame<R: AsyncRead + Unpin>(
         }
     }
 
-    let len = content_length.ok_or_else(|| {
-        LspTransportError::ProtocolError("缺少 Content-Length 头".to_string())
-    })?;
+    let len = content_length
+        .ok_or_else(|| LspTransportError::ProtocolError("缺少 Content-Length 头".to_string()))?;
     let mut body = vec![0u8; len];
     reader
         .read_exact(&mut body)
@@ -413,10 +400,16 @@ mod tests {
         // 模拟半包 + 粘包分片写入
         tokio::spawn(async move {
             let split = 12;
-            client_w.write_all(&combined.as_bytes()[..split]).await.unwrap();
+            client_w
+                .write_all(&combined.as_bytes()[..split])
+                .await
+                .unwrap();
             client_w.flush().await.unwrap();
             tokio::time::sleep(Duration::from_millis(10)).await;
-            client_w.write_all(&combined.as_bytes()[split..]).await.unwrap();
+            client_w
+                .write_all(&combined.as_bytes()[split..])
+                .await
+                .unwrap();
             client_w.flush().await.unwrap();
         });
 

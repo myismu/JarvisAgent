@@ -339,7 +339,11 @@ mod tests {
         fs::create_dir_all(root.join("custom_skip")).unwrap();
 
         fs::write(root.join("src/app.ts"), "export const x = 1;").unwrap();
-        fs::write(root.join("node_modules/pkg/index.js"), "module.exports = {};").unwrap();
+        fs::write(
+            root.join("node_modules/pkg/index.js"),
+            "module.exports = {};",
+        )
+        .unwrap();
         fs::write(root.join("venv/lib/site.py"), "x = 1").unwrap();
         fs::write(root.join("custom_skip/ignored.ts"), "x = 1").unwrap();
 
@@ -358,7 +362,11 @@ mod tests {
         fs::write(root.join(".gitignore"), "data/\n").unwrap();
         fs::create_dir_all(root.join("src/core/lsp")).unwrap();
         fs::create_dir_all(root.join("data/lsp/python/venv/Lib")).unwrap();
-        fs::write(root.join("src/core/lsp/manager.rs"), "pub struct LspManager;").unwrap();
+        fs::write(
+            root.join("src/core/lsp/manager.rs"),
+            "pub struct LspManager;",
+        )
+        .unwrap();
         fs::write(root.join("data/lsp/python/venv/Lib/site.py"), "x = 1").unwrap();
 
         let opts = ProjectWalkOptions::for_content_search(&[]);

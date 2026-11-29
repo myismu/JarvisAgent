@@ -336,7 +336,11 @@ mod tests {
 
         fs::write(root.join("src/manager.rs"), "pub struct LspManager;\n").unwrap();
         fs::write(root.join("app.log"), "LspManager in log\n").unwrap();
-        fs::write(root.join("data/logs/run.jsonl"), "{\"msg\":\"LspManager\"}\n").unwrap();
+        fs::write(
+            root.join("data/logs/run.jsonl"),
+            "{\"msg\":\"LspManager\"}\n",
+        )
+        .unwrap();
         fs::write(root.join("doc/plan.md"), "LspManager architecture\n").unwrap();
 
         let opts = SearchOptions {

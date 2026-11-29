@@ -203,10 +203,7 @@ pub(super) async fn notify_lsp_file_saved(
     let Some(language) = crate::core::lsp::LspLanguage::from_path(path) else {
         return String::new();
     };
-    let errors = lsp_state
-        .0
-        .notify_file_saved(ws, path, new_content)
-        .await;
+    let errors = lsp_state.0.notify_file_saved(ws, path, new_content).await;
     crate::core::lsp::format_inline_error_diagnostics(language.server_name(), &errors)
 }
 
