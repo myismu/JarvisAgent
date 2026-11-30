@@ -532,6 +532,17 @@ export interface CommandMap {
     };
     result: GitOpResult;
   };
+  git_create_tag: {
+    args: {
+      workingDir: string;
+      name: string;
+      target?: string | null;
+      message?: string | null;
+    };
+    result: GitOpResult;
+  };
+  git_push_tag: { args: { workingDir: string; name: string }; result: GitOpResult };
+  git_delete_tag: { args: { workingDir: string; name: string }; result: GitOpResult };
   git_push: { args: { workingDir: string }; result: GitOpResult };
   git_pull: { args: { workingDir: string }; result: GitOpResult };
   git_fetch: { args: { workingDir: string }; result: GitOpResult };

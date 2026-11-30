@@ -6,7 +6,7 @@
 //! - `types::*`: 所有跨端 Git DTO
 //! - `status::*`: `get_repo_summary()`, `get_status()`, `get_working_diff()`
 //! - `log::*`: `get_refs()`, `get_log()`, `get_commit_detail()`, `get_commit_file_diff()`
-//! - `ops::*`: `stage_files()`, `unstage_files()`, `stage_all()`, `unstage_all()`, `discard_file()`, `commit()`, `checkout_branch()`, `create_branch()`, `push()`, `pull()`, `fetch()`
+//! - `ops::*`: `init_repo()`, `stage_files()`, `unstage_files()`, `stage_all()`, `unstage_all()`, `discard_file()`, `commit()`, `checkout_branch()`, `create_branch()`, `create_tag()`, `push_tag()`, `delete_tag()`, `push()`, `pull()`, `fetch()`
 
 pub mod log;
 pub mod ops;
@@ -16,8 +16,8 @@ pub mod types;
 
 pub use log::{get_commit_detail, get_commit_file_diff, get_log, get_refs};
 pub use ops::{
-    checkout_branch, commit, create_branch, discard_file, fetch, init_repo, pull, push, stage_all,
-    stage_files, unstage_all, unstage_files,
+    checkout_branch, commit, create_branch, create_tag, delete_tag, discard_file, fetch, init_repo,
+    pull, push, push_tag, stage_all, stage_files, unstage_all, unstage_files,
 };
 pub use status::{get_repo_summary, get_status, get_working_diff};
 pub use types::{
@@ -83,5 +83,78 @@ mod tests {
         assert_eq!(c.subject, "Merge branch 'feat'");
         assert!(c.body.contains("第二行"));
         assert_eq!(c.refs, vec!["HEAD -> master", "origin/master"]);
+    }
+
+    #[test]
+    fn tag_lifecycle_create_list_push_and_delete() {
+        use super::log::get_refs;
+        use super::ops::{create_tag, delete_tag, init_repo, push_tag};
+        use super::runner::run_git;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let base = std::env::temp_dir().join(format!(
+            "jarvis_git_tag_test_{}_{}",
+            std::process::id(),
+            stamp
+        ));
+        let work = base.join("work");
+        let bare = base.join("remote.git");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&bare).unwrap();
+
+        // 初始化本地仓库与裸远程仓库（纯本地路径，无需联网）
+        init_repo(&work).unwrap();
+        run_git(&work, &["config", "user.name", "JarvisTest"]).unwrap();
+        run_git(&work, &["config", "user.email", "test@jarvis.local"]).unwrap();
+        run_git(&bare, &["init", "--bare"]).unwrap();
+        // 使用 file:/// 协议明确走本地传输，避免 Windows 盘符冒号（C:/...）被 Git 误判成 SCP 风格 SSH 主机名
+        let bare_url = format!("file:///{}", bare.to_string_lossy().replace('\\', "/"));
+        run_git(&work, &["remote", "add", "origin", &bare_url]).unwrap();
+
+        std::fs::write(work.join("README.md"), b"hello\n").unwrap();
+        run_git(&work, &["add", "README.md"]).unwrap();
+        super::ops::commit(&work, "feat: 初始化提交").unwrap();
+        let head_short = run_git(&work, &["rev-parse", "--short", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string();
+
+        // 1. 非法标签名应被拦截（防参数注入与非法引用）
+        assert!(create_tag(&work, "-bad", None, None).is_err());
+        assert!(create_tag(&work, "bad tag", None, None).is_err());
+
+        // 2. 创建轻量标签与带中文说明的附注标签
+        create_tag(&work, "v0.1.0", None, None).unwrap();
+        create_tag(&work, "v0.2.0", None, Some("正式发版说明 v0.2.0")).unwrap();
+        // 同名标签不允许覆盖重复创建
+        assert!(create_tag(&work, "v0.2.0", None, None).is_err());
+
+        // 3. get_refs 应列出标签，且附注标签解引用后的哈希等于真实提交短哈希
+        let refs = get_refs(&work).unwrap();
+        let v2 = refs
+            .tags
+            .iter()
+            .find(|t| t.name == "v0.2.0")
+            .expect("应包含 v0.2.0 标签");
+        assert_eq!(v2.commit_hash, head_short);
+        assert_eq!(v2.subject, "正式发版说明 v0.2.0");
+
+        // 4. 精准推送单个标签到 origin：远端应只收到 v0.2.0，不顺带推送 v0.1.0
+        let push_res = push_tag(&work, "v0.2.0").unwrap();
+        assert!(push_res.message.contains("v0.2.0"));
+        assert!(run_git(&bare, &["show-ref", "--verify", "--quiet", "refs/tags/v0.2.0"]).is_ok());
+        assert!(run_git(&bare, &["show-ref", "--verify", "--quiet", "refs/tags/v0.1.0"]).is_err());
+
+        // 5. 删除本地标签：本地移除，但远程已推送的 v0.2.0 不受影响
+        delete_tag(&work, "v0.2.0").unwrap();
+        let refs_after = get_refs(&work).unwrap();
+        assert!(!refs_after.tags.iter().any(|t| t.name == "v0.2.0"));
+        assert!(run_git(&bare, &["show-ref", "--verify", "--quiet", "refs/tags/v0.2.0"]).is_ok());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

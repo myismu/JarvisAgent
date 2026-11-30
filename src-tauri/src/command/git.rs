@@ -8,6 +8,7 @@
 //! - `git_refs()` / `git_log()` / `git_commit_detail()` / `git_commit_file_diff()`
 //! - `git_stage_files()` / `git_unstage_files()` / `git_stage_all()` / `git_unstage_all()`
 //! - `git_discard_file()` / `git_commit()` / `git_checkout_branch()` / `git_create_branch()`
+//! - `git_create_tag()` / `git_push_tag()` / `git_delete_tag()`
 //! - `git_push()` / `git_pull()` / `git_fetch()`
 
 use std::path::PathBuf;
@@ -175,6 +176,32 @@ pub async fn git_create_branch(
 ) -> Result<GitOpResult, CommandError> {
     let dir = PathBuf::from(working_dir);
     run_blocking(move || git::create_branch(&dir, &name, start_point.as_deref(), checkout)).await
+}
+
+#[tauri::command]
+pub async fn git_create_tag(
+    working_dir: String,
+    name: String,
+    target: Option<String>,
+    message: Option<String>,
+) -> Result<GitOpResult, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::create_tag(&dir, &name, target.as_deref(), message.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn git_push_tag(working_dir: String, name: String) -> Result<GitOpResult, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::push_tag(&dir, &name)).await
+}
+
+#[tauri::command]
+pub async fn git_delete_tag(
+    working_dir: String,
+    name: String,
+) -> Result<GitOpResult, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::delete_tag(&dir, &name)).await
 }
 
 #[tauri::command]

@@ -26,15 +26,14 @@ const FIELD_SEP: char = '\x1f';
 /// 查询仓库内全部本地分支、远程分支与标签
 pub fn get_refs(dir: &Path) -> Result<GitRefsResponse, String> {
     let root = resolve_repo_root(dir).ok_or_else(|| "当前目录不是有效的 Git 仓库".to_string())?;
-    let format_arg = format!(
-        "--format=%(refname)%1f%(refname:short)%1f%(HEAD)%1f%(upstream:short)%1f%(upstream:track)%1f%(objectname:short)%1f%(subject)%1e"
-    );
+    // 附注标签用 *objectname:short 解引用拿到指向的真实提交短哈希；普通分支/轻量标签退回 objectname:short
+    const FORMAT_ARG: &str = "--format=%(refname)%1f%(refname:short)%1f%(HEAD)%1f%(upstream:short)%1f%(upstream:track)%1f%(if)%(*objectname:short)%(then)%(*objectname:short)%(else)%(objectname:short)%(end)%1f%(subject)%1e";
     let raw = run_git(
         &root,
         &[
             "for-each-ref",
-            "--sort=-committerdate",
-            &format_arg,
+            "--sort=-creatordate",
+            FORMAT_ARG,
             "refs/heads",
             "refs/remotes",
             "refs/tags",

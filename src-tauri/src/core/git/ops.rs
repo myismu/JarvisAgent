@@ -7,6 +7,7 @@
 //! - `discard_file()`: 丢弃单文件工作区修改或删除未跟踪文件
 //! - `commit()`: 通过临时文件执行 UTF-8 提交
 //! - `checkout_branch()` / `create_branch()`: 分支切换与新建
+//! - `create_tag()` / `push_tag()` / `delete_tag()`: 标签创建、单标签精准推送与本地删除
 //! - `push()` / `pull()` / `fetch()`: 远程同步操作
 
 use std::path::Path;
@@ -282,6 +283,118 @@ pub fn fetch(dir: &Path) -> Result<GitOpResult, String> {
     run_git_network(&root, &["fetch", "--prune"])?;
     Ok(GitOpResult {
         message: "已同步远程分支信息".to_string(),
+        summary: get_repo_summary(&root)?,
+    })
+}
+
+/// 校验标签名称合法性（防空串、防 `-` 开头参数注入、走 Git 原生 `check-ref-format`）
+fn validate_tag_name(root: &Path, name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("标签名称不能为空".to_string());
+    }
+    if trimmed.starts_with('-') {
+        return Err(format!("非法的标签名称「{}」：不能以 - 开头", trimmed));
+    }
+    let full_ref = format!("refs/tags/{}", trimmed);
+    run_git(root, &["check-ref-format", &full_ref])
+        .map_err(|_| format!("非法的标签名称「{}」", trimmed))?;
+    Ok(trimmed.to_string())
+}
+
+/// 创建本地标签（`message` 非空时通过 UTF-8 无 BOM 临时文件创建附注标签，否则创建轻量标签）
+pub fn create_tag(
+    dir: &Path,
+    name: &str,
+    target: Option<&str>,
+    message: Option<&str>,
+) -> Result<GitOpResult, String> {
+    let root = resolve_repo_root(dir).ok_or_else(|| "当前目录不是有效的 Git 仓库".to_string())?;
+    let tag_name = validate_tag_name(&root, name)?;
+
+    // 先检查本地是否已存在同名标签，给出清晰的中文提示
+    let tag_ref = format!("refs/tags/{}", tag_name);
+    if run_git(&root, &["show-ref", "--verify", "--quiet", &tag_ref]).is_ok() {
+        return Err(format!("本地标签「{}」已存在", tag_name));
+    }
+
+    let target_ref = target
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("HEAD");
+    if target_ref.starts_with('-') {
+        return Err("非法的目标提交引用".to_string());
+    }
+    run_git(&root, &["rev-parse", "--verify", &format!("{}^{{commit}}", target_ref)])
+        .map_err(|_| "当前仓库尚无可用提交，无法创建标签".to_string())?;
+
+    let msg_trimmed = message.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(msg) = msg_trimmed {
+        // 附注标签：与 commit 一致走 UTF-8 无 BOM 临时文件，避免命令行多行中文编码问题
+        let tmp_name = format!(
+            "jarvis_git_tag_{}_{}.txt",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        let tmp_path = std::env::temp_dir().join(tmp_name);
+        let normalized = msg.replace("\r\n", "\n");
+        std::fs::write(&tmp_path, normalized.as_bytes())
+            .map_err(|e| format!("写入临时标签说明文件失败：{}", e))?;
+
+        let tmp_str = tmp_path.to_string_lossy().into_owned();
+        let res = run_git(&root, &["tag", "-a", &tag_name, "-F", &tmp_str, target_ref]);
+        let _ = std::fs::remove_file(&tmp_path);
+        res?;
+    } else {
+        run_git(&root, &["tag", &tag_name, target_ref])?;
+    }
+
+    Ok(GitOpResult {
+        message: format!("已创建标签 {}", tag_name),
+        summary: get_repo_summary(&root)?,
+    })
+}
+
+/// 精准推送单个本地标签到远程仓库（优先 `origin`，使用显式 `refs/tags/<name>` 防止与同名分支混淆）
+pub fn push_tag(dir: &Path, name: &str) -> Result<GitOpResult, String> {
+    let root = resolve_repo_root(dir).ok_or_else(|| "当前目录不是有效的 Git 仓库".to_string())?;
+    let tag_name = validate_tag_name(&root, name)?;
+
+    let tag_ref = format!("refs/tags/{}", tag_name);
+    run_git(&root, &["show-ref", "--verify", "--quiet", &tag_ref])
+        .map_err(|_| format!("本地标签「{}」不存在", tag_name))?;
+
+    let remotes_raw = run_git(&root, &["remote"])?;
+    let remotes: Vec<&str> = remotes_raw
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let remote = if remotes.contains(&"origin") {
+        "origin".to_string()
+    } else if let Some(first) = remotes.first() {
+        (*first).to_string()
+    } else {
+        return Err("当前仓库尚未配置远程仓库，无法推送标签".to_string());
+    };
+
+    run_git_network(&root, &["push", &remote, &tag_ref])?;
+    Ok(GitOpResult {
+        message: format!("已推送标签 {} 到 {}", tag_name, remote),
+        summary: get_repo_summary(&root)?,
+    })
+}
+
+/// 删除单个本地标签（仅删本地，不影响已推送到远程的同名标签）
+pub fn delete_tag(dir: &Path, name: &str) -> Result<GitOpResult, String> {
+    let root = resolve_repo_root(dir).ok_or_else(|| "当前目录不是有效的 Git 仓库".to_string())?;
+    let tag_name = validate_tag_name(&root, name)?;
+    run_git(&root, &["tag", "-d", &tag_name])?;
+    Ok(GitOpResult {
+        message: format!("已删除本地标签 {}", tag_name),
         summary: get_repo_summary(&root)?,
     })
 }

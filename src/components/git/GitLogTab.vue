@@ -16,6 +16,7 @@ import { useGitStore } from '../../stores/git';
 import { showToast } from '../../composables/useToast';
 import { extractCommandErrorMessage } from '../../utils/commandError';
 import { computeGitGraphLayout } from './gitGraphLayout';
+import ConfirmModal from '../common/ConfirmModal.vue';
 import GitDiffViewer from './GitDiffViewer.vue';
 import type { GitBranchItem, GitCommitFile, GitDiffResponse } from '../../types';
 
@@ -33,6 +34,12 @@ const diffLoading = ref(false);
 const showCreateBranch = ref(false);
 const newBranchName = ref('');
 const newBranchCheckout = ref(true);
+const showCreateTag = ref(false);
+const newTagName = ref('');
+const newTagMessage = ref('');
+const newTagTarget = ref<{ hash: string; shortHash: string } | null>(null);
+const pendingPushTag = ref<GitBranchItem | null>(null);
+const pendingDeleteTag = ref<GitBranchItem | null>(null);
 const tagsExpanded = ref(false);
 const remotesExpanded = ref(true);
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -135,6 +142,73 @@ async function handleCreateBranch() {
   }
 }
 
+function openCreateTagForHead() {
+  showCreateBranch.value = false;
+  newTagTarget.value = null;
+  showCreateTag.value = true;
+  tagsExpanded.value = true;
+}
+
+function openCreateTagForCommit(hash: string, shortHash: string) {
+  showCreateBranch.value = false;
+  newTagTarget.value = { hash, shortHash };
+  showCreateTag.value = true;
+  tagsExpanded.value = true;
+}
+
+function closeCreateTag() {
+  showCreateTag.value = false;
+  newTagTarget.value = null;
+}
+
+async function handleCreateTag() {
+  const name = newTagName.value.trim();
+  if (!name) return;
+  try {
+    const res = await git.createTag(
+      name,
+      newTagTarget.value?.hash ?? null,
+      newTagMessage.value.trim() || null,
+    );
+    showToast(res.message, 'info');
+    newTagName.value = '';
+    newTagMessage.value = '';
+    newTagTarget.value = null;
+    showCreateTag.value = false;
+    tagsExpanded.value = true;
+  } catch (err) {
+    showToast(extractCommandErrorMessage(err), 'error');
+  }
+}
+
+async function confirmPushTag() {
+  const target = pendingPushTag.value;
+  if (!target) return;
+  try {
+    const res = await git.pushTag(target.name);
+    showToast(res.message, 'info');
+    pendingPushTag.value = null;
+  } catch (err) {
+    showToast(extractCommandErrorMessage(err), 'error');
+  }
+}
+
+async function confirmDeleteTag() {
+  const target = pendingDeleteTag.value;
+  if (!target) return;
+  try {
+    // 若当前正按该标签筛选提交历史，先复位筛选避免删除后刷新报错
+    if (git.filterBranch === target.name) {
+      git.filterBranch = null;
+    }
+    const res = await git.deleteTag(target.name);
+    showToast(res.message, 'info');
+    pendingDeleteTag.value = null;
+  } catch (err) {
+    showToast(extractCommandErrorMessage(err), 'error');
+  }
+}
+
 async function copyHash(hash: string) {
   try {
     await navigator.clipboard.writeText(hash);
@@ -176,14 +250,16 @@ function refBadgeText(raw: string): string {
     <aside class="refs-sidebar">
       <div class="refs-header">
         <span class="refs-title">{{ t('git.branchesTitle') }}</span>
-        <button
-          type="button"
-          class="new-branch-trigger"
-          :title="t('git.newBranch')"
-          @click="showCreateBranch = !showCreateBranch"
-        >
-          + {{ t('git.newBranchShort') }}
-        </button>
+        <div class="refs-header-actions">
+          <button
+            type="button"
+            class="new-branch-trigger"
+            :title="t('git.newBranch')"
+            @click="showCreateTag = false; showCreateBranch = !showCreateBranch"
+          >
+            + {{ t('git.newBranchShort') }}
+          </button>
+        </div>
       </div>
 
       <!-- 内联新建分支表单 -->
@@ -208,6 +284,54 @@ function refBadgeText(raw: string): string {
             class="mini-btn primary"
             :disabled="!newBranchName.trim() || !!git.busyAction"
             @click="handleCreateBranch"
+          >
+            {{ t('git.create') }}
+          </button>
+        </div>
+      </div>
+
+      <!-- 内联新建标签表单（支持默认 HEAD 或指定某条历史提交） -->
+      <div v-if="showCreateTag" class="new-branch-box">
+        <div class="tag-target-bar">
+          <span class="tag-target-label">
+            {{
+              newTagTarget
+                ? t('git.tagTargetCommit', { hash: newTagTarget.shortHash })
+                : t('git.tagTargetHead')
+            }}
+          </span>
+          <button
+            v-if="newTagTarget"
+            type="button"
+            class="mini-link-btn"
+            @click="newTagTarget = null"
+          >
+            {{ t('git.resetTagTargetHead') }}
+          </button>
+        </div>
+        <input
+          v-model="newTagName"
+          type="text"
+          class="new-branch-input"
+          :placeholder="t('git.newTagPlaceholder')"
+          @keydown.enter.prevent="handleCreateTag"
+        />
+        <input
+          v-model="newTagMessage"
+          type="text"
+          class="new-branch-input"
+          :placeholder="t('git.newTagMessagePlaceholder')"
+          @keydown.enter.prevent="handleCreateTag"
+        />
+        <div class="new-branch-actions">
+          <button type="button" class="mini-btn" @click="closeCreateTag">
+            {{ t('settings.actions.cancel') }}
+          </button>
+          <button
+            type="button"
+            class="mini-btn primary"
+            :disabled="!newTagName.trim() || !!git.busyAction"
+            @click="handleCreateTag"
           >
             {{ t('git.create') }}
           </button>
@@ -278,24 +402,60 @@ function refBadgeText(raw: string): string {
           </div>
         </template>
 
-        <!-- Tags -->
+        <!-- Tags（支持新建、按标签筛选、精准单标签推送与本地删除） -->
         <div
-          v-if="git.refs.tags.length > 0"
           class="ref-section-label clickable"
           @click="tagsExpanded = !tagsExpanded"
         >
           <span>Tags ({{ git.refs.tags.length }})</span>
-          <span>{{ tagsExpanded ? '-' : '+' }}</span>
+          <span class="section-right-actions">
+            <button
+              type="button"
+              class="section-add-btn"
+              :title="t('git.newTagTooltip')"
+              @click.stop="openCreateTagForHead"
+            >
+              + {{ t('git.newTagShort') }}
+            </button>
+            <span class="section-fold-sign">{{ tagsExpanded ? '-' : '+' }}</span>
+          </span>
         </div>
         <template v-if="tagsExpanded">
+          <div v-if="git.refs.tags.length === 0" class="ref-empty-hint">
+            {{ t('git.noTags') }}
+          </div>
           <div
             v-for="tag in git.refs.tags"
             :key="`tag:${tag.name}`"
-            class="ref-row"
+            class="ref-row tag-row"
             :class="{ active: git.filterBranch === tag.name }"
             @click="selectBranchFilter(tag.name)"
           >
-            <span class="ref-name muted" :title="tag.name">{{ tag.name }}</span>
+            <span class="tag-dot" aria-hidden="true"></span>
+            <span
+              class="ref-name muted"
+              :title="tag.subject ? `${tag.name} (${tag.commitHash}) - ${tag.subject}` : `${tag.name} (${tag.commitHash})`"
+            >
+              {{ tag.name }}
+            </span>
+            <button
+              type="button"
+              class="checkout-mini-btn tag-push-btn"
+              :disabled="!!git.busyAction"
+              :title="t('git.pushTagTooltip', { tag: tag.name })"
+              @click.stop="pendingPushTag = tag"
+            >
+              {{ t('git.pushTagShort') }}
+            </button>
+            <button
+              type="button"
+              class="checkout-mini-btn tag-del-btn"
+              :disabled="!!git.busyAction"
+              :title="t('git.deleteTagTooltip', { tag: tag.name })"
+              @click.stop="pendingDeleteTag = tag"
+            >
+              {{ t('git.deleteTagShort') }}
+            </button>
           </div>
         </template>
       </div>
@@ -470,6 +630,15 @@ function refBadgeText(raw: string): string {
               >
                 {{ git.selectedCommitDetail.commit.shortHash }}
               </button>
+              <button
+                type="button"
+                class="tag-commit-btn"
+                :disabled="!!git.busyAction"
+                :title="t('git.tagThisCommitTooltip')"
+                @click="openCreateTagForCommit(git.selectedCommitDetail.commit.hash, git.selectedCommitDetail.commit.shortHash)"
+              >
+                + {{ t('git.tagThisCommit') }}
+              </button>
               <span>{{ git.selectedCommitDetail.commit.authorName }}</span>
               <span>{{ formatCommitTime(git.selectedCommitDetail.commit.authorTime) }}</span>
             </div>
@@ -481,6 +650,41 @@ function refBadgeText(raw: string): string {
         </div>
       </template>
     </aside>
+
+    <!-- 单标签精准推送二次确认（防误触发发版 CI/CD） -->
+    <ConfirmModal
+      :open="!!pendingPushTag"
+      :title="t('git.pushTagConfirmTitle')"
+      :message="
+        pendingPushTag
+          ? t('git.pushTagConfirmMsg', {
+              tag: pendingPushTag.name,
+              hash: pendingPushTag.commitHash,
+            }) + (pendingPushTag.subject ? `\n\n${pendingPushTag.subject}` : '')
+          : ''
+      "
+      :warning="t('git.pushTagConfirmWarning')"
+      :confirm-text="t('git.pushTagConfirmBtn')"
+      confirm-kind="primary"
+      :loading="git.busyAction === 'pushTag'"
+      @confirm="confirmPushTag"
+      @cancel="pendingPushTag = null"
+    />
+
+    <!-- 本地标签删除二次确认 -->
+    <ConfirmModal
+      :open="!!pendingDeleteTag"
+      :title="t('git.deleteTagConfirmTitle')"
+      :message="
+        pendingDeleteTag ? t('git.deleteTagConfirmMsg', { tag: pendingDeleteTag.name }) : ''
+      "
+      :warning="t('git.deleteTagConfirmWarning')"
+      :confirm-text="t('git.deleteTagConfirmBtn')"
+      confirm-kind="danger"
+      :loading="git.busyAction === 'deleteTag'"
+      @confirm="confirmDeleteTag"
+      @cancel="pendingDeleteTag = null"
+    />
   </div>
 </template>
 
@@ -1037,6 +1241,101 @@ function refBadgeText(raw: string): string {
   font-size: 0.73rem;
   color: var(--text-muted);
   opacity: 0.8;
+}
+
+.refs-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tag-target-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.tag-target-label {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+
+.section-right-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.section-add-btn {
+  border: 1px solid var(--glass-border);
+  background: var(--surface-1);
+  color: var(--text-muted);
+  border-radius: 4px;
+  padding: 0 5px;
+  height: 18px;
+  font-size: 0.66rem;
+  font-weight: 500;
+  text-transform: none;
+  cursor: pointer;
+}
+
+.section-add-btn:hover {
+  border-color: var(--accent-blue);
+  color: var(--accent-blue);
+}
+
+.section-fold-sign {
+  width: 10px;
+  text-align: center;
+}
+
+.ref-empty-hint {
+  padding: 4px 8px;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  opacity: 0.75;
+}
+
+.tag-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #d97706;
+  opacity: 0.85;
+  flex-shrink: 0;
+}
+
+.tag-push-btn:hover:not(:disabled) {
+  color: var(--accent-blue);
+  border-color: var(--accent-blue);
+}
+
+.tag-del-btn:hover:not(:disabled) {
+  color: #dc2626;
+  border-color: #dc2626;
+}
+
+.tag-commit-btn {
+  border: 1px solid rgba(217, 119, 6, 0.35);
+  background: rgba(217, 119, 6, 0.08);
+  color: #b45309;
+  border-radius: 4px;
+  padding: 1px 7px;
+  font-size: 0.71rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.tag-commit-btn:hover:not(:disabled) {
+  background: rgba(217, 119, 6, 0.16);
+  border-color: rgba(217, 119, 6, 0.55);
+}
+
+.tag-commit-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .pane-empty {

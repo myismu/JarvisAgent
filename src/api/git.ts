@@ -82,6 +82,19 @@ export const gitCreateBranch = (
   checkout: boolean,
 ) => invokeTyped("git_create_branch", { workingDir, name, startPoint, checkout });
 
+export const gitCreateTag = (
+  workingDir: string,
+  name: string,
+  target: string | null,
+  message: string | null,
+) => invokeTyped("git_create_tag", { workingDir, name, target, message });
+
+export const gitPushTag = (workingDir: string, name: string) =>
+  invokeTyped("git_push_tag", { workingDir, name });
+
+export const gitDeleteTag = (workingDir: string, name: string) =>
+  invokeTyped("git_delete_tag", { workingDir, name });
+
 export const gitPush = (workingDir: string) =>
   invokeTyped("git_push", { workingDir });
 

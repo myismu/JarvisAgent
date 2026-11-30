@@ -19,12 +19,15 @@ import {
   gitCommitDetail,
   gitCommitFileDiff,
   gitCreateBranch,
+  gitCreateTag,
+  gitDeleteTag,
   gitDiscardFile,
   gitFetch,
   gitInitRepo,
   gitLog,
   gitPull,
   gitPush,
+  gitPushTag,
   gitRefs,
   gitRepoSummary,
   gitStageAll,
@@ -255,6 +258,11 @@ export const useGitStore = defineStore("git", () => {
     runWriteOp("checkout", (dir) => gitCheckoutBranch(dir, branch, isRemote), true);
   const createBranch = (name: string, startPoint: string | null, checkout: boolean) =>
     runWriteOp("createBranch", (dir) => gitCreateBranch(dir, name, startPoint, checkout), true);
+  const createTag = (name: string, target: string | null, message: string | null) =>
+    runWriteOp("createTag", (dir) => gitCreateTag(dir, name, target, message), true);
+  const pushTag = (name: string) => runWriteOp("pushTag", (dir) => gitPushTag(dir, name), true);
+  const deleteTag = (name: string) =>
+    runWriteOp("deleteTag", (dir) => gitDeleteTag(dir, name), true);
   const push = () => runWriteOp("push", (dir) => gitPush(dir), true);
   const pull = () => runWriteOp("pull", (dir) => gitPull(dir), true);
   const fetch = () => runWriteOp("fetch", (dir) => gitFetch(dir), true);
@@ -292,6 +300,9 @@ export const useGitStore = defineStore("git", () => {
     commit,
     checkoutBranch,
     createBranch,
+    createTag,
+    pushTag,
+    deleteTag,
     push,
     pull,
     fetch,
