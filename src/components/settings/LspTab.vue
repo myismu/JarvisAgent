@@ -3,11 +3,12 @@
 
 展示并管理本地外部 LSP Server：
 - 全局总开关、最大活跃进程数（LRU 上限）、空闲自动回收时长与当前运行实例释放；
-- 支持 TypeScript / Rust / Python 三级探测状态、单语言开关、私有目录一键安装/卸载、实时安装日志与自定义路径覆盖。
+- 支持 TypeScript / Rust / Python / Java / Go / C++ 六语言三级探测状态、单语言开关、受管一键安装/卸载、实时安装日志，以及带原生快捷选择与异步防抖校验的自定义路径配置。
 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { UnlistenFn } from "@tauri-apps/api/event";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   getLspStatus,
   installLspServer,
@@ -17,6 +18,7 @@ import {
   startLspServer,
   stopLspServer,
   uninstallLspServer,
+  validateLspPath,
 } from "../../api";
 import { useSessionStore } from "../../stores/session";
 import { extractCommandErrorMessage } from "../../utils/commandError";
@@ -24,6 +26,7 @@ import type {
   ActiveLspInstanceView,
   LspLanguageOverride,
   LspLanguageStatusView,
+  LspPathValidation,
   LspSettings,
   LspStatusResponse,
 } from "../../types";
@@ -49,8 +52,180 @@ const togglingLang = ref<string | null>(null);
 const installLogs = ref<Record<string, string[]>>({});
 const editingPathLang = ref<string | null>(null);
 const customPathDraft = ref("");
+const javaHomeDraft = ref("");
+const javaMemDraft = ref<number>(1024);
+
+interface PathFieldCheckState {
+  checking: boolean;
+  result: LspPathValidation | null;
+}
+
+const customPathCheck = ref<PathFieldCheckState>({ checking: false, result: null });
+const javaHomeCheck = ref<PathFieldCheckState>({ checking: false, result: null });
+
+/** 防抖定时器与请求递增序号：确保不禁用输入的同时，晚到的旧校验响应不会覆盖最新输入 */
+let customPathTimer: ReturnType<typeof setTimeout> | null = null;
+let javaHomeTimer: ReturnType<typeof setTimeout> | null = null;
+let customPathSeq = 0;
+let javaHomeSeq = 0;
 
 let unlistenProgress: UnlistenFn | null = null;
+
+function resetPathChecks() {
+  if (customPathTimer) {
+    clearTimeout(customPathTimer);
+    customPathTimer = null;
+  }
+  if (javaHomeTimer) {
+    clearTimeout(javaHomeTimer);
+    javaHomeTimer = null;
+  }
+  customPathSeq += 1;
+  javaHomeSeq += 1;
+  customPathCheck.value = { checking: false, result: null };
+  javaHomeCheck.value = { checking: false, result: null };
+}
+
+function schedulePathValidation(
+  langId: string,
+  field: "customPath" | "javaHome",
+  rawPath: string,
+  immediate = false,
+) {
+  if (field === "javaHome") {
+    if (javaHomeTimer) {
+      clearTimeout(javaHomeTimer);
+      javaHomeTimer = null;
+    }
+    javaHomeSeq += 1;
+    const seq = javaHomeSeq;
+    if (!rawPath.trim()) {
+      javaHomeCheck.value = { checking: false, result: null };
+      return;
+    }
+    const run = async () => {
+      javaHomeCheck.value = { checking: true, result: null };
+      try {
+        const res = await validateLspPath(langId, "javaHome", rawPath);
+        if (seq !== javaHomeSeq || editingPathLang.value !== langId) return;
+        javaHomeCheck.value = { checking: false, result: res };
+      } catch (err) {
+        if (seq !== javaHomeSeq || editingPathLang.value !== langId) return;
+        javaHomeCheck.value = {
+          checking: false,
+          result: {
+            valid: false,
+            level: "error",
+            message: extractCommandErrorMessage(err),
+          },
+        };
+      }
+    };
+    if (immediate) {
+      void run();
+    } else {
+      javaHomeCheck.value = { checking: false, result: null };
+      javaHomeTimer = setTimeout(() => {
+        javaHomeTimer = null;
+        void run();
+      }, 400);
+    }
+    return;
+  }
+
+  if (customPathTimer) {
+    clearTimeout(customPathTimer);
+    customPathTimer = null;
+  }
+  customPathSeq += 1;
+  const seq = customPathSeq;
+  if (!rawPath.trim()) {
+    customPathCheck.value = { checking: false, result: null };
+    return;
+  }
+  const run = async () => {
+    customPathCheck.value = { checking: true, result: null };
+    try {
+      const res = await validateLspPath(langId, "customPath", rawPath);
+      if (seq !== customPathSeq || editingPathLang.value !== langId) return;
+      customPathCheck.value = { checking: false, result: res };
+    } catch (err) {
+      if (seq !== customPathSeq || editingPathLang.value !== langId) return;
+      customPathCheck.value = {
+        checking: false,
+        result: {
+          valid: false,
+          level: "error",
+          message: extractCommandErrorMessage(err),
+        },
+      };
+    }
+  };
+  if (immediate) {
+    void run();
+  } else {
+    customPathCheck.value = { checking: false, result: null };
+    customPathTimer = setTimeout(() => {
+      customPathTimer = null;
+      void run();
+    }, 400);
+  }
+}
+
+function onCustomPathInput(langId: string) {
+  schedulePathValidation(langId, "customPath", customPathDraft.value, false);
+}
+
+function onJavaHomeInput(langId: string) {
+  schedulePathValidation(langId, "javaHome", javaHomeDraft.value, false);
+}
+
+async function pickPath(
+  langId: string,
+  field: "customPath" | "javaHome",
+  directory: boolean,
+) {
+  const currentVal = (field === "javaHome" ? javaHomeDraft.value : customPathDraft.value).trim();
+  const title =
+    field === "javaHome"
+      ? "选择 JDK 17+ 根目录"
+      : langId === "java"
+        ? directory
+          ? "选择本地 jdtls 解压根目录"
+          : "选择本地 jdtls 启动脚本"
+        : "选择本地语言服务可执行文件";
+  try {
+    const selected = await openDialog({
+      directory,
+      multiple: false,
+      title,
+      defaultPath: currentVal || undefined,
+    });
+    if (typeof selected !== "string" || !selected.trim()) {
+      return;
+    }
+    if (field === "javaHome") {
+      javaHomeDraft.value = selected;
+    } else {
+      customPathDraft.value = selected;
+    }
+    schedulePathValidation(langId, field, selected, true);
+  } catch (err) {
+    errorText.value = extractCommandErrorMessage(err);
+  }
+}
+
+const isPathValidating = computed(
+  () =>
+    customPathCheck.value.checking ||
+    (editingPathLang.value === "java" && javaHomeCheck.value.checking),
+);
+
+const hasPathValidationError = computed(
+  () =>
+    customPathCheck.value.result?.valid === false ||
+    (editingPathLang.value === "java" && javaHomeCheck.value.result?.valid === false),
+);
 
 async function refreshStatus() {
   loading.value = true;
@@ -64,13 +239,15 @@ async function refreshStatus() {
   }
 }
 
-async function saveSettings(next: LspSettings) {
+async function saveSettings(next: LspSettings): Promise<boolean> {
   saving.value = true;
   errorText.value = "";
   try {
     statusData.value = await saveLspSettings(next);
+    return true;
   } catch (err) {
     errorText.value = extractCommandErrorMessage(err);
+    return false;
   } finally {
     saving.value = false;
   }
@@ -85,7 +262,12 @@ function cloneSettings(): LspSettings {
     languages: Object.fromEntries(
       Object.entries(cur?.languages ?? {}).map(([k, v]) => [
         k,
-        { enabled: v?.enabled ?? true, customPath: v?.customPath },
+        {
+          enabled: v?.enabled ?? true,
+          customPath: v?.customPath,
+          javaHome: v?.javaHome,
+          jvmMaxMemoryMb: v?.jvmMaxMemoryMb,
+        },
       ]),
     ),
   };
@@ -123,22 +305,46 @@ function toggleLanguageEnabled(lang: LspLanguageStatusView, ev: Event) {
 function openCustomPathEditor(lang: LspLanguageStatusView) {
   if (editingPathLang.value === lang.language) {
     editingPathLang.value = null;
+    resetPathChecks();
     return;
   }
+  resetPathChecks();
   editingPathLang.value = lang.language;
   customPathDraft.value = lang.customPath ?? "";
+  if (lang.language === "java") {
+    javaHomeDraft.value = lang.javaHome ?? "";
+    javaMemDraft.value = lang.jvmMaxMemoryMb ?? 1024;
+    if (javaHomeDraft.value.trim()) {
+      schedulePathValidation(lang.language, "javaHome", javaHomeDraft.value, true);
+    }
+  }
+  if (customPathDraft.value.trim()) {
+    schedulePathValidation(lang.language, "customPath", customPathDraft.value, true);
+  }
 }
 
 async function saveCustomPath(langId: string) {
+  if (hasPathValidationError.value || isPathValidating.value) {
+    return;
+  }
   const next = cloneSettings();
   const prev: LspLanguageOverride = next.languages[langId] ?? { enabled: true };
   const trimmed = customPathDraft.value.trim();
-  next.languages[langId] = {
+  const updated: LspLanguageOverride = {
     ...prev,
     customPath: trimmed ? trimmed : undefined,
   };
-  editingPathLang.value = null;
-  await saveSettings(next);
+  if (langId === "java") {
+    const trimmedJava = javaHomeDraft.value.trim();
+    updated.javaHome = trimmedJava ? trimmedJava : undefined;
+    updated.jvmMaxMemoryMb = javaMemDraft.value;
+  }
+  next.languages[langId] = updated;
+  const ok = await saveSettings(next);
+  if (ok) {
+    editingPathLang.value = null;
+    resetPathChecks();
+  }
 }
 
 async function handleInstall(langId: string) {
@@ -313,6 +519,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  resetPathChecks();
   unlistenProgress?.();
   unlistenProgress = null;
 });
@@ -507,8 +714,12 @@ onBeforeUnmount(() => {
               <div v-if="lang.binaryPath" class="lsp-lang-path" :title="lang.binaryPath">
                 {{ lang.binaryPath }}
               </div>
-              <div v-else-if="lang.runtimeHint" class="lsp-lang-hint">
+              <div v-if="lang.runtimeHint" class="lsp-lang-hint">
                 {{ lang.runtimeHint }}
+              </div>
+              <div v-if="lang.language === 'java' && (lang.javaHome || lang.jvmMaxMemoryMb)" class="lsp-lang-meta">
+                <span>JVM 内存上限：{{ (lang.jvmMaxMemoryMb ?? 1024) / 1024 }} GB</span>
+                <span v-if="lang.javaHome" :title="lang.javaHome"> · JDK：{{ lang.javaHome }}</span>
               </div>
             </div>
 
@@ -566,7 +777,7 @@ onBeforeUnmount(() => {
                 :disabled="saving"
                 @click="openCustomPathEditor(lang)"
               >
-                自定义路径
+                {{ lang.language === "java" ? "Java 配置" : "自定义路径" }}
               </button>
               <label class="lsp-switch" title="启用/禁用该语言服务">
                 <input
@@ -580,22 +791,121 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <!-- 自定义路径内嵌编辑区 -->
-          <div v-if="editingPathLang === lang.language" class="lsp-custom-path-row">
-            <input
-              v-model="customPathDraft"
-              type="text"
-              class="lsp-path-input"
-              placeholder="输入本地 LSP 可执行文件绝对路径（留空则恢复自动探测）"
-            />
-            <button
-              type="button"
-              class="lsp-primary-btn"
-              :disabled="saving"
-              @click="saveCustomPath(lang.language)"
-            >
-              保存
-            </button>
+          <!-- 自定义路径 / Java 专属内嵌配置区 -->
+          <div v-if="editingPathLang === lang.language" class="lsp-config-drawer">
+            <template v-if="lang.language === 'java'">
+              <div class="lsp-drawer-field">
+                <label class="lsp-drawer-label">jdtls 专用 JDK 17+ 路径（可选，不影响系统默认 JDK 8）</label>
+                <div class="lsp-custom-path-row">
+                  <input
+                    v-model="javaHomeDraft"
+                    type="text"
+                    class="lsp-path-input"
+                    placeholder="填 JDK 17+ 根目录或 java.exe 路径（留空自动探测 JAVA_HOME / PATH）"
+                    @input="onJavaHomeInput(lang.language)"
+                  />
+                  <button
+                    type="button"
+                    class="lsp-secondary-btn lsp-pick-btn"
+                    @click="pickPath(lang.language, 'javaHome', true)"
+                  >
+                    选择目录
+                  </button>
+                </div>
+                <div
+                  v-if="javaHomeCheck.checking || javaHomeCheck.result"
+                  class="lsp-path-feedback"
+                  :class="
+                    javaHomeCheck.checking
+                      ? 'feedback-checking'
+                      : `feedback-${javaHomeCheck.result?.level}`
+                  "
+                >
+                  <template v-if="javaHomeCheck.checking">
+                    <span class="lsp-inline-spinner" aria-hidden="true" />
+                    <span>正在校验路径...</span>
+                  </template>
+                  <template v-else-if="javaHomeCheck.result">
+                    <span>{{ javaHomeCheck.result.message }}</span>
+                  </template>
+                </div>
+              </div>
+              <div class="lsp-drawer-inline">
+                <label class="lsp-drawer-label">JVM 最大堆内存（-Xmx）</label>
+                <select v-model.number="javaMemDraft" class="lsp-select" :disabled="saving">
+                  <option :value="1024">1 GB（默认 / 轻量）</option>
+                  <option :value="2048">2 GB（中大型工程推荐）</option>
+                  <option :value="4096">4 GB（超大型多模块工程）</option>
+                </select>
+              </div>
+            </template>
+            <div class="lsp-drawer-field">
+              <label v-if="lang.language === 'java'" class="lsp-drawer-label">
+                自定义本地 jdtls 路径（可选，留空走自动探测）
+              </label>
+              <div class="lsp-custom-path-row">
+                <input
+                  v-model="customPathDraft"
+                  type="text"
+                  class="lsp-path-input"
+                  :placeholder="
+                    lang.language === 'java'
+                      ? '填本地 jdtls 解压根目录或启动脚本路径（留空走自动探测）'
+                      : '输入本地 LSP 可执行文件绝对路径（留空则恢复自动探测）'
+                  "
+                  @input="onCustomPathInput(lang.language)"
+                />
+                <template v-if="lang.language === 'java'">
+                  <button
+                    type="button"
+                    class="lsp-secondary-btn lsp-pick-btn"
+                    @click="pickPath(lang.language, 'customPath', true)"
+                  >
+                    选目录
+                  </button>
+                  <button
+                    type="button"
+                    class="lsp-secondary-btn lsp-pick-btn"
+                    @click="pickPath(lang.language, 'customPath', false)"
+                  >
+                    选文件
+                  </button>
+                </template>
+                <button
+                  v-else
+                  type="button"
+                  class="lsp-secondary-btn lsp-pick-btn"
+                  @click="pickPath(lang.language, 'customPath', false)"
+                >
+                  选择文件
+                </button>
+                <button
+                  type="button"
+                  class="lsp-primary-btn"
+                  :disabled="saving || hasPathValidationError || isPathValidating"
+                  @click="saveCustomPath(lang.language)"
+                >
+                  {{ isPathValidating ? "校验中..." : "保存" }}
+                </button>
+              </div>
+              <div
+                v-if="customPathCheck.checking || customPathCheck.result"
+                class="lsp-path-feedback"
+                :class="
+                  customPathCheck.checking
+                    ? 'feedback-checking'
+                    : `feedback-${customPathCheck.result?.level}`
+                "
+              >
+                <template v-if="customPathCheck.checking">
+                  <span class="lsp-inline-spinner" aria-hidden="true" />
+                  <span>正在校验路径...</span>
+                </template>
+                <template v-else-if="customPathCheck.result">
+                  <span>{{ customPathCheck.result.message }}</span>
+                </template>
+              </div>
+            </div>
           </div>
 
           <!-- 安装实时日志 -->
@@ -651,6 +961,42 @@ onBeforeUnmount(() => {
   margin: 0 0 12px;
   font-size: 0.78rem;
   line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.lsp-lang-meta {
+  margin-top: 2px;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lsp-config-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--glass-border-subtle);
+}
+
+.lsp-drawer-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.lsp-drawer-inline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.lsp-drawer-label {
+  font-size: 0.74rem;
   color: var(--text-muted);
 }
 
@@ -990,6 +1336,53 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.lsp-pick-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.lsp-path-feedback {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.72rem;
+  line-height: 1.4;
+  padding: 2px 2px 0;
+  word-break: break-all;
+}
+
+.lsp-path-feedback.feedback-checking {
+  color: var(--text-muted);
+}
+
+.lsp-path-feedback.feedback-ok {
+  color: var(--accent-green, #2ea043);
+}
+
+.lsp-path-feedback.feedback-warning {
+  color: var(--text-warning);
+}
+
+.lsp-path-feedback.feedback-error {
+  color: var(--accent-red);
+}
+
+.lsp-inline-spinner {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1.6px solid color-mix(in srgb, var(--text-muted) 28%, transparent);
+  border-top-color: var(--accent-blue);
+  flex-shrink: 0;
+  animation: lsp-spin 0.75s linear infinite;
+}
+
+@keyframes lsp-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .lsp-path-input {

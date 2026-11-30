@@ -77,8 +77,8 @@ impl LspManager {
         language: LspLanguage,
     ) -> Option<Arc<LspClient>> {
         let settings = app_config::get_lsp_settings();
-        let resolved = resolve_server(language, &settings)?;
         let canonical_ws = canonicalize_workspace_key(workspace_root);
+        let resolved = resolve_server(language, &settings, Some(&canonical_ws))?;
         let key = (canonical_ws.clone(), language);
 
         // 1) 快速路径：已在池中且存活
@@ -195,14 +195,15 @@ impl LspManager {
         if !settings.enabled {
             return Err("LSP 全局总开关已关闭，请先开启「启用 LSP 语义增强」".to_string());
         }
-        let resolved = resolve_server(language, &settings).ok_or_else(|| {
-            format!(
-                "未找到 {} ({}) 可执行文件，或该语言已被禁用",
-                language.display_name(),
-                language.server_name()
-            )
-        })?;
         let canonical_ws = canonicalize_workspace_key(workspace_root);
+        let resolved =
+            resolve_server(language, &settings, Some(&canonical_ws)).ok_or_else(|| {
+                format!(
+                    "未找到 {} ({}) 可执行文件，或前置环境未就绪/该语言已被禁用",
+                    language.display_name(),
+                    language.server_name()
+                )
+            })?;
         let key = (canonical_ws.clone(), language);
 
         // 手动启动清除之前的失败冷却

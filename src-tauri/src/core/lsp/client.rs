@@ -21,8 +21,10 @@ use tokio::task::JoinHandle;
 
 /// 单次普通语义查询超时（8 秒，避免第三方 Server 异常卡死拖住 Agent 主循环）
 const QUERY_TIMEOUT: Duration = Duration::from_secs(8);
-/// 初始化握手超时（15 秒，给重型语言服务器留出启动时间）
+/// 初始化握手超时（15 秒，给常规语言服务器留出启动时间）
 const INIT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Java (`jdtls`) JVM 冷启动握手超时（30 秒）
+const INIT_TIMEOUT_JAVA: Duration = Duration::from_secs(30);
 
 /// 规范化后的 LSP 位置（0-based 行列号）
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +65,23 @@ pub struct LspDiagnostic {
     pub code: Option<String>,
     pub source: Option<String>,
     pub message: String,
+}
+
+/// 规范化后的调用链上下游条目（用于 `LspInspect` 的 `incoming_calls` / `outgoing_calls`）
+#[derive(Debug, Clone)]
+pub struct LspCallHierarchyEntry {
+    /// 调用方（incoming）或被调用方（outgoing）符号名
+    pub name: String,
+    /// 符号类别（function / method / constructor 等）
+    pub kind: &'static str,
+    /// 所属类、模块或签名补充说明
+    pub detail: Option<String>,
+    /// 所在文件路径
+    pub path: PathBuf,
+    /// 符号定义所在行号（1-based）
+    pub line: u32,
+    /// 实际调用点行号列表（1-based，来自 `fromRanges`）
+    pub call_lines: Vec<u32>,
 }
 
 impl LspDiagnostic {
@@ -194,6 +213,7 @@ impl LspClient {
                     "references": {},
                     "hover": { "contentFormat": ["markdown", "plaintext"] },
                     "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
+                    "callHierarchy": { "dynamicRegistration": false },
                     "publishDiagnostics": { "relatedInformation": false }
                 },
                 "workspace": {
@@ -230,8 +250,13 @@ impl LspClient {
             }
         }
 
+        let init_timeout = if language == LspLanguage::Java {
+            INIT_TIMEOUT_JAVA
+        } else {
+            INIT_TIMEOUT
+        };
         if let Err(err) = transport
-            .request("initialize", init_params, INIT_TIMEOUT)
+            .request("initialize", init_params, init_timeout)
             .await
         {
             notif_task.abort();
@@ -475,6 +500,95 @@ impl LspClient {
             .get(&key)
             .cloned()
             .unwrap_or_default())
+    }
+
+    /// 两阶段调用链准备：`textDocument/prepareCallHierarchy`，返回首个匹配的原始 `CallHierarchyItem`。
+    async fn prepare_call_hierarchy(
+        &self,
+        path: &Path,
+        line_0: u32,
+        character_0: u32,
+    ) -> Result<Option<Value>, LspTransportError> {
+        let uri = self.ensure_document_open(path).await?;
+        let res = self
+            .transport
+            .request(
+                "textDocument/prepareCallHierarchy",
+                json!({
+                    "textDocument": { "uri": uri },
+                    "position": { "line": line_0, "character": character_0 }
+                }),
+                QUERY_TIMEOUT,
+            )
+            .await?;
+        Ok(res
+            .as_array()
+            .and_then(|arr| arr.first())
+            .cloned()
+            .filter(|v| v.is_object()))
+    }
+
+    /// 查询调用链上游（谁调用了目标函数/方法：`callHierarchy/incomingCalls`）。
+    /// 返回 `Ok(None)` 表示该坐标无可用的调用层级符号。
+    pub async fn incoming_calls(
+        &self,
+        path: &Path,
+        line_0: u32,
+        character_0: u32,
+    ) -> Result<Option<(String, Vec<LspCallHierarchyEntry>)>, LspTransportError> {
+        let Some(item) = self
+            .prepare_call_hierarchy(path, line_0, character_0)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let target_name = item
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("symbol")
+            .to_string();
+        let res = self
+            .transport
+            .request(
+                "callHierarchy/incomingCalls",
+                json!({ "item": item }),
+                QUERY_TIMEOUT,
+            )
+            .await?;
+        Ok(Some((
+            target_name,
+            parse_call_hierarchy_calls(&res, "from"),
+        )))
+    }
+
+    /// 查询调用链下游（目标函数/方法内部调用了哪些函数：`callHierarchy/outgoingCalls`）。
+    /// 返回 `Ok(None)` 表示该坐标无可用的调用层级符号。
+    pub async fn outgoing_calls(
+        &self,
+        path: &Path,
+        line_0: u32,
+        character_0: u32,
+    ) -> Result<Option<(String, Vec<LspCallHierarchyEntry>)>, LspTransportError> {
+        let Some(item) = self
+            .prepare_call_hierarchy(path, line_0, character_0)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let target_name = item
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("symbol")
+            .to_string();
+        let res = self
+            .transport
+            .request(
+                "callHierarchy/outgoingCalls",
+                json!({ "item": item }),
+                QUERY_TIMEOUT,
+            )
+            .await?;
+        Ok(Some((target_name, parse_call_hierarchy_calls(&res, "to"))))
     }
 
     /// 优雅关闭 LSP Server（`shutdown` -> `exit`，超时强杀）。
@@ -746,4 +860,263 @@ fn parse_diagnostics_array(arr: Option<&Vec<Value>>) -> Vec<LspDiagnostic> {
         }
     }
     out
+}
+
+/// 解析 `callHierarchy/incomingCalls`（`item_field = "from"`）与
+/// `callHierarchy/outgoingCalls`（`item_field = "to"`）的返回数组。
+fn parse_call_hierarchy_calls(value: &Value, item_field: &str) -> Vec<LspCallHierarchyEntry> {
+    let Some(items) = value.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in items {
+        let Some(target) = entry.get(item_field) else {
+            continue;
+        };
+        let Some(name) = target.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(uri) = target.get("uri").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(path) = file_uri_to_path(uri) else {
+            continue;
+        };
+        let kind = symbol_kind_name(target.get("kind").and_then(|v| v.as_u64()).unwrap_or(0));
+        let detail = target
+            .get("detail")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let range = target.get("selectionRange").or_else(|| target.get("range"));
+        let line = range
+            .and_then(|r| r.get("start"))
+            .and_then(|s| s.get("line"))
+            .and_then(|l| l.as_u64())
+            .unwrap_or(0) as u32
+            + 1;
+        let mut call_lines: Vec<u32> = entry
+            .get("fromRanges")
+            .and_then(|v| v.as_array())
+            .map(|ranges| {
+                ranges
+                    .iter()
+                    .filter_map(|r| {
+                        r.get("start")
+                            .and_then(|s| s.get("line"))
+                            .and_then(|l| l.as_u64())
+                            .map(|l| l as u32 + 1)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        call_lines.sort_unstable();
+        call_lines.dedup();
+
+        out.push(LspCallHierarchyEntry {
+            name: name.to_string(),
+            kind,
+            detail,
+            path,
+            line,
+            call_lines,
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    async fn read_lsp_frame<R: tokio::io::AsyncRead + Unpin>(
+        reader: &mut BufReader<R>,
+    ) -> Option<Value> {
+        let mut content_len: Option<usize> = None;
+        let mut header_line = String::new();
+        loop {
+            header_line.clear();
+            let n = reader.read_line(&mut header_line).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            let trimmed = header_line.trim();
+            if trimmed.is_empty() {
+                break;
+            }
+            if let Some(rest) = trimmed.strip_prefix("Content-Length:") {
+                content_len = rest.trim().parse::<usize>().ok();
+            }
+        }
+        let len = content_len?;
+        let mut buf = vec![0u8; len];
+        reader.read_exact(&mut buf).await.ok()?;
+        serde_json::from_slice(&buf).ok()
+    }
+
+    async fn write_lsp_frame<W: tokio::io::AsyncWrite + Unpin>(writer: &mut W, payload: &Value) {
+        let body = serde_json::to_string(payload).unwrap();
+        let frame = format!("Content-Length: {}\r\n\r\n{}", body.len(), body);
+        let _ = writer.write_all(frame.as_bytes()).await;
+        let _ = writer.flush().await;
+    }
+
+    #[tokio::test]
+    async fn call_hierarchy_incoming_and_outgoing_round_trip() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let service_file = tmp.path().join("OrderService.java");
+        let controller_file = tmp.path().join("OrderController.java");
+        let mapper_file = tmp.path().join("OrderMapper.java");
+        std::fs::write(&service_file, "class OrderService { void cancel() {} }\n").unwrap();
+        std::fs::write(&controller_file, "class OrderController {}\n").unwrap();
+        std::fs::write(&mapper_file, "interface OrderMapper {}\n").unwrap();
+
+        let service_uri = path_to_file_uri(&service_file);
+        let controller_uri = path_to_file_uri(&controller_file);
+        let mapper_uri = path_to_file_uri(&mapper_file);
+
+        let (client_in, server_out) = tokio::io::duplex(64 * 1024);
+        let (server_in, client_out) = tokio::io::duplex(64 * 1024);
+
+        let server_task = tokio::spawn(async move {
+            let mut reader = BufReader::new(server_in);
+            let mut writer = server_out;
+            while let Some(msg) = read_lsp_frame(&mut reader).await {
+                let Some(id) = msg.get("id").cloned() else {
+                    continue;
+                };
+                let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
+                let result = match method {
+                    "initialize" => json!({ "capabilities": { "callHierarchyProvider": true } }),
+                    "textDocument/prepareCallHierarchy" => json!([{
+                        "name": "cancel",
+                        "kind": 6,
+                        "detail": "OrderService",
+                        "uri": service_uri,
+                        "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 38 } },
+                        "selectionRange": { "start": { "line": 0, "character": 26 }, "end": { "line": 0, "character": 32 } }
+                    }]),
+                    "callHierarchy/incomingCalls" => json!([{
+                        "from": {
+                            "name": "cancelOrder",
+                            "kind": 6,
+                            "detail": "OrderController",
+                            "uri": controller_uri,
+                            "range": { "start": { "line": 10, "character": 0 }, "end": { "line": 15, "character": 1 } },
+                            "selectionRange": { "start": { "line": 10, "character": 8 }, "end": { "line": 10, "character": 19 } }
+                        },
+                        "fromRanges": [
+                            { "start": { "line": 12, "character": 8 }, "end": { "line": 12, "character": 14 } }
+                        ]
+                    }]),
+                    "callHierarchy/outgoingCalls" => json!([{
+                        "to": {
+                            "name": "updateStatus",
+                            "kind": 6,
+                            "detail": "OrderMapper",
+                            "uri": mapper_uri,
+                            "range": { "start": { "line": 4, "character": 0 }, "end": { "line": 4, "character": 20 } },
+                            "selectionRange": { "start": { "line": 4, "character": 5 }, "end": { "line": 4, "character": 17 } }
+                        },
+                        "fromRanges": [
+                            { "start": { "line": 2, "character": 4 }, "end": { "line": 2, "character": 16 } }
+                        ]
+                    }]),
+                    "shutdown" => Value::Null,
+                    _ => Value::Null,
+                };
+                write_lsp_frame(
+                    &mut writer,
+                    &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                )
+                .await;
+            }
+        });
+
+        let (transport, notif_rx) = LspTransport::from_io(client_in, client_out, None);
+        let client = LspClient::from_transport(
+            LspLanguage::Java,
+            tmp.path().to_path_buf(),
+            "jdtls".to_string(),
+            transport,
+            notif_rx,
+        )
+        .await
+        .expect("Mock jdtls 握手应成功");
+
+        let (in_target, incoming) = client
+            .incoming_calls(&service_file, 0, 26)
+            .await
+            .unwrap()
+            .expect("应返回上游调用链");
+        assert_eq!(in_target, "cancel");
+        assert_eq!(incoming.len(), 1);
+        assert_eq!(incoming[0].name, "cancelOrder");
+        assert_eq!(incoming[0].detail.as_deref(), Some("OrderController"));
+        assert_eq!(incoming[0].line, 11);
+        assert_eq!(incoming[0].call_lines, vec![13]);
+
+        let (out_target, outgoing) = client
+            .outgoing_calls(&service_file, 0, 26)
+            .await
+            .unwrap()
+            .expect("应返回下游调用链");
+        assert_eq!(out_target, "cancel");
+        assert_eq!(outgoing.len(), 1);
+        assert_eq!(outgoing[0].name, "updateStatus");
+        assert_eq!(outgoing[0].detail.as_deref(), Some("OrderMapper"));
+        assert_eq!(outgoing[0].line, 5);
+        assert_eq!(outgoing[0].call_lines, vec![3]);
+
+        client.shutdown().await;
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn call_hierarchy_returns_none_when_prepare_empty() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let file = tmp.path().join("main.go");
+        std::fs::write(&file, "package main\n").unwrap();
+
+        let (client_in, server_out) = tokio::io::duplex(16 * 1024);
+        let (server_in, client_out) = tokio::io::duplex(16 * 1024);
+
+        let server_task = tokio::spawn(async move {
+            let mut reader = BufReader::new(server_in);
+            let mut writer = server_out;
+            while let Some(msg) = read_lsp_frame(&mut reader).await {
+                let Some(id) = msg.get("id").cloned() else {
+                    continue;
+                };
+                let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
+                let result = match method {
+                    "initialize" => json!({ "capabilities": {} }),
+                    "textDocument/prepareCallHierarchy" => Value::Null,
+                    _ => Value::Null,
+                };
+                write_lsp_frame(
+                    &mut writer,
+                    &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                )
+                .await;
+            }
+        });
+
+        let (transport, notif_rx) = LspTransport::from_io(client_in, client_out, None);
+        let client = LspClient::from_transport(
+            LspLanguage::Go,
+            tmp.path().to_path_buf(),
+            "gopls".to_string(),
+            transport,
+            notif_rx,
+        )
+        .await
+        .unwrap();
+
+        assert!(client.incoming_calls(&file, 0, 0).await.unwrap().is_none());
+        client.shutdown().await;
+        server_task.abort();
+    }
 }

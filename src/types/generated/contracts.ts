@@ -1234,7 +1234,15 @@ combinedText: string, };
 
 export type McpServerStatusEvent = { serverName: string, status: McpServerStatus, toolCount: number, resourceCount: number, promptCount: number, lastError?: string, };
 
-export type LspLanguageOverride = { enabled: boolean, customPath?: string, };
+export type LspLanguageOverride = { enabled: boolean, customPath?: string,
+/**
+ * 仅 Java（jdtls）使用：可选 JDK 17+ 根目录或 `java(.exe)` 路径，不影响系统默认 `JAVA_HOME`
+ */
+javaHome?: string,
+/**
+ * 仅 Java（jdtls）使用：JVM 最大堆内存（MB，对应 `-Xmx`，如 1024 / 2048 / 4096）
+ */
+jvmMaxMemoryMb?: number, };
 
 export type LspSettings = {
 /**
@@ -1250,7 +1258,7 @@ maxActiveServers: number,
  */
 idleTimeoutSecs: number,
 /**
- * 各语言覆盖项（键为 "typescript" / "rust" / "python"）
+ * 各语言覆盖项（键为 "typescript" / "rust" / "python" / "java" / "go" / "cpp"）
  */
 languages: { [key in string]?: LspLanguageOverride }, };
 
@@ -1266,9 +1274,35 @@ export type LspLanguageStatusView = { language: string, displayName: string, ser
 /**
  * `"ready_custom"` | `"ready_system"` | `"ready_managed"` | `"missing"` | `"missing_runtime"`
  */
-status: string, binaryPath?: string, customPath?: string, managedSizeBytes: number, runtimeHint?: string, };
+status: string, binaryPath?: string, customPath?: string,
+/**
+ * 仅 Java：可选 `jdtls` 专用 JDK 17+ 路径
+ */
+javaHome?: string,
+/**
+ * 仅 Java：JVM 最大堆内存（MB）
+ */
+jvmMaxMemoryMb?: number, managedSizeBytes: number, runtimeHint?: string, };
 
 export type LspStatusResponse = { settings: LspSettings, languages: Array<LspLanguageStatusView>, activeInstances: Array<ActiveLspInstanceView>, };
+
+export type LspPathValidation = {
+/**
+ * 是否允许保存（`"ok"` 与 `"warning"` 为 `true`，`"error"` 为 `false`）
+ */
+valid: boolean,
+/**
+ * `"ok"` | `"warning"` | `"error"`
+ */
+level: string,
+/**
+ * 面向用户的中文校验说明
+ */
+message: string,
+/**
+ * 可选：从命令行探针或文件结构中识别出的版本/指纹摘要
+ */
+detectedVersion?: string, };
 
 export type GitRepoSummary = {
 /**

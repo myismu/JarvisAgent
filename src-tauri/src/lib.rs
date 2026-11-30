@@ -393,6 +393,7 @@ pub fn run() {
             command::lsp::restart_lsp_servers,
             command::lsp::start_lsp_server,
             command::lsp::stop_lsp_server,
+            command::lsp::validate_lsp_path,
         ])
         .build(tauri::generate_context!())
         .expect("构建失败")

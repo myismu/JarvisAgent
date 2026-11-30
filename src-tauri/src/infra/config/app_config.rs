@@ -420,7 +420,7 @@ impl UiPreferences {
 }
 
 /// 顶层配置文件结构（对应 `data/app-config.json`）
-/// 单个语言服务的覆盖配置（启用开关 + 可选自定义二进制路径）
+/// 单个语言服务的覆盖配置（启用开关 + 可选自定义二进制路径 + Java 专属运行参数）
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(rename_all = "camelCase")]
@@ -430,6 +430,14 @@ pub struct LspLanguageOverride {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub custom_path: Option<String>,
+    /// 仅 Java（jdtls）使用：可选 JDK 17+ 根目录或 `java(.exe)` 路径，不影响系统默认 `JAVA_HOME`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub java_home: Option<String>,
+    /// 仅 Java（jdtls）使用：JVM 最大堆内存（MB，对应 `-Xmx`，如 1024 / 2048 / 4096）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub jvm_max_memory_mb: Option<u32>,
 }
 
 impl Default for LspLanguageOverride {
@@ -437,6 +445,8 @@ impl Default for LspLanguageOverride {
         Self {
             enabled: true,
             custom_path: None,
+            java_home: None,
+            jvm_max_memory_mb: None,
         }
     }
 }
@@ -456,7 +466,7 @@ pub struct LspSettings {
     #[serde(default = "default_lsp_idle_timeout_secs")]
     #[ts(type = "number")]
     pub idle_timeout_secs: u64,
-    /// 各语言覆盖项（键为 "typescript" / "rust" / "python"）
+    /// 各语言覆盖项（键为 "typescript" / "rust" / "python" / "java" / "go" / "cpp"）
     #[serde(default)]
     pub languages: HashMap<String, LspLanguageOverride>,
 }
@@ -731,6 +741,11 @@ pub fn get_lsp_settings() -> LspSettings {
 pub fn save_lsp_settings(mut settings: LspSettings) -> Result<(), String> {
     settings.max_active_servers = settings.max_active_servers.clamp(1, 6);
     settings.idle_timeout_secs = settings.idle_timeout_secs.clamp(60, 3600);
+    for ov in settings.languages.values_mut() {
+        if let Some(mb) = ov.jvm_max_memory_mb {
+            ov.jvm_max_memory_mb = Some(mb.clamp(512, 16384));
+        }
+    }
     update_file(|file| {
         file.lsp = settings;
     })
@@ -1015,5 +1030,45 @@ mod tests {
         assert!(path.exists());
         assert!(!old_path.exists());
         assert_eq!(cfg.windows.get("main").map(|w| w.width), Some(1200));
+    }
+
+    /// 旧版 LSP 配置不含 javaHome / jvmMaxMemoryMb 时必须无缝反序列化，且新字段能正确持久化
+    #[test]
+    fn deserializes_legacy_lsp_override_and_preserves_java_fields() {
+        let legacy_json = r#"{
+            "enabled": true,
+            "maxActiveServers": 2,
+            "idleTimeoutSecs": 600,
+            "languages": {
+                "typescript": { "enabled": true },
+                "rust": { "enabled": false, "customPath": "C:/tools/rust-analyzer.exe" }
+            }
+        }"#;
+        let parsed: LspSettings =
+            serde_json::from_str(legacy_json).expect("旧版配置应能正常反序列化");
+        let ts = parsed.languages.get("typescript").expect("缺少 typescript");
+        assert!(ts.enabled);
+        assert_eq!(ts.custom_path, None);
+        assert_eq!(ts.java_home, None);
+        assert_eq!(ts.jvm_max_memory_mb, None);
+
+        let java_json = r#"{
+            "enabled": true,
+            "languages": {
+                "java": {
+                    "enabled": true,
+                    "javaHome": "C:/Program Files/Eclipse Adoptium/jdk-21",
+                    "jvmMaxMemoryMb": 2048
+                }
+            }
+        }"#;
+        let java_parsed: LspSettings =
+            serde_json::from_str(java_json).expect("含 Java 扩展字段的配置应能正常反序列化");
+        let java = java_parsed.languages.get("java").expect("缺少 java");
+        assert_eq!(
+            java.java_home.as_deref(),
+            Some("C:/Program Files/Eclipse Adoptium/jdk-21")
+        );
+        assert_eq!(java.jvm_max_memory_mb, Some(2048));
     }
 }

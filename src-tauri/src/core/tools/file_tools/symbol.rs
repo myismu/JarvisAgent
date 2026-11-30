@@ -752,6 +752,18 @@ fn infer_workspace_languages(ws: &Path) -> Vec<LspLanguage> {
     if ws.join("pyproject.toml").exists() || ws.join("requirements.txt").exists() {
         langs.push(LspLanguage::Python);
     }
+    if ws.join("pom.xml").exists()
+        || ws.join("build.gradle").exists()
+        || ws.join("build.gradle.kts").exists()
+    {
+        langs.push(LspLanguage::Java);
+    }
+    if ws.join("go.mod").exists() {
+        langs.push(LspLanguage::Go);
+    }
+    if ws.join("CMakeLists.txt").exists() || ws.join("compile_commands.json").exists() {
+        langs.push(LspLanguage::Cpp);
+    }
     langs
 }
 
@@ -1089,5 +1101,49 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 二期工作区语言推导：Maven/Gradle -> Java、go.mod -> Go、CMake/compile_commands -> C++
+    #[test]
+    fn infers_java_go_and_cpp_workspace_languages() {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+
+        // 1) Maven 项目
+        let maven_dir = dir.path().join("maven_app");
+        std::fs::create_dir_all(&maven_dir).unwrap();
+        std::fs::write(maven_dir.join("pom.xml"), "<project/>").unwrap();
+        assert_eq!(
+            infer_workspace_languages(&maven_dir),
+            vec![LspLanguage::Java]
+        );
+
+        // 2) Gradle Kotlin DSL 项目
+        let gradle_dir = dir.path().join("gradle_app");
+        std::fs::create_dir_all(&gradle_dir).unwrap();
+        std::fs::write(gradle_dir.join("build.gradle.kts"), "plugins {}").unwrap();
+        assert_eq!(
+            infer_workspace_languages(&gradle_dir),
+            vec![LspLanguage::Java]
+        );
+
+        // 3) Go + C++ 混合工作区
+        let hybrid_dir = dir.path().join("hybrid_app");
+        std::fs::create_dir_all(&hybrid_dir).unwrap();
+        std::fs::write(hybrid_dir.join("go.mod"), "module example.com/app\n").unwrap();
+        std::fs::write(
+            hybrid_dir.join("CMakeLists.txt"),
+            "cmake_minimum_required(VERSION 3.20)\n",
+        )
+        .unwrap();
+        assert_eq!(
+            infer_workspace_languages(&hybrid_dir),
+            vec![LspLanguage::Go, LspLanguage::Cpp]
+        );
+
+        // 4) 仅含 compile_commands.json 的 C/C++ 项目
+        let cc_dir = dir.path().join("cc_app");
+        std::fs::create_dir_all(&cc_dir).unwrap();
+        std::fs::write(cc_dir.join("compile_commands.json"), "[]").unwrap();
+        assert_eq!(infer_workspace_languages(&cc_dir), vec![LspLanguage::Cpp]);
     }
 }

@@ -10,9 +10,15 @@ pub mod registry;
 pub mod transport;
 pub mod uri;
 
-pub use client::{LspClient, LspDiagnostic, LspDocumentSymbol, LspLocation, LspWorkspaceSymbol};
+pub use client::{
+    LspCallHierarchyEntry, LspClient, LspDiagnostic, LspDocumentSymbol, LspLocation,
+    LspWorkspaceSymbol,
+};
 pub use installer::{install_language, uninstall_language, LspInstallProgressEvent};
 pub use manager::{
     format_inline_error_diagnostics, ActiveLspInstanceView, LspManager, LspManagerState,
 };
-pub use registry::{probe_language, resolve_server, LanguageProbe, LspLanguage, ResolvedLspServer};
+pub use registry::{
+    probe_language, resolve_server, validate_lsp_path, LanguageProbe, LspLanguage,
+    LspPathValidation, ResolvedLspServer,
+};

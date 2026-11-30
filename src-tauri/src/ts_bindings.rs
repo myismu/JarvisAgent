@@ -40,7 +40,7 @@ use crate::core::git::{
     GitBranchItem, GitCommitDetail, GitCommitFile, GitDiffResponse, GitFileChange, GitLogCommit,
     GitLogResponse, GitOpResult, GitRefsResponse, GitRepoSummary, GitStatusResponse,
 };
-use crate::core::lsp::{ActiveLspInstanceView, LspInstallProgressEvent};
+use crate::core::lsp::{ActiveLspInstanceView, LspInstallProgressEvent, LspPathValidation};
 use crate::core::mcp::{
     CachedPromptArgument, McpImportItemResult, McpIsolation, McpPromptMessageView,
     McpPromptRenderResult, McpResourceReadResult, McpServerConfig, McpServerStatus,
@@ -259,6 +259,7 @@ fn render_contracts_ts() -> String {
         LspInstallProgressEvent::decl(),
         LspLanguageStatusView::decl(),
         LspStatusResponse::decl(),
+        LspPathValidation::decl(),
         // Git 可视化契约（core/git/types.rs）
         GitRepoSummary::decl(),
         GitFileChange::decl(),

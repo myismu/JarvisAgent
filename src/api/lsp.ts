@@ -32,3 +32,9 @@ export const startLspServer = (language: string, workspaceRoot: string) =>
 
 export const stopLspServer = (language: string, workspaceRoot?: string | null) =>
   invokeTyped("stop_lsp_server", { language, workspaceRoot });
+
+export const validateLspPath = (
+  language: string,
+  field: "customPath" | "javaHome",
+  path: string,
+) => invokeTyped("validate_lsp_path", { language, field, path });

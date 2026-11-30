@@ -41,6 +41,7 @@ import type {
   GitStatusResponse,
   ImageCompressConfig,
   JarvisResult,
+  LspPathValidation,
   LspSettings,
   LspStatusResponse,
   McpImportItemResult,
@@ -484,6 +485,10 @@ export interface CommandMap {
   stop_lsp_server: {
     args: { language: string; workspaceRoot?: string | null };
     result: LspStatusResponse;
+  };
+  validate_lsp_path: {
+    args: { language: string; field: "customPath" | "javaHome"; path: string };
+    result: LspPathValidation;
   };
 
   // === Git 可视化管理 ===
