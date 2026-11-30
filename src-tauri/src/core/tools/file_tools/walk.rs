@@ -247,6 +247,42 @@ pub fn build_project_walker(root: &Path, options: &ProjectWalkOptions<'_>) -> Wa
     builder.build()
 }
 
+/// 构造供 `generate_repo_map()`（项目结构树）使用的 `.gitignore` 感知遍历器。
+///
+/// 与 [`build_project_walker`] 共享同一套 `.gitignore` / `.ignore` / `.git/info/exclude`
+/// 与 [`FALLBACK_SKIP_DIRS`] 剪枝口径，并按 `max_depth + 1` 限制最大遍历深度
+/// （`Walk` 的 depth 0 为根目录本身，depth 1 对应目录树第 0 层）。
+pub fn build_repo_map_walker(root: &Path, max_depth: usize) -> Walk {
+    let penetrate_parent_ignore = is_explicit_root_ignored_by_parents(root);
+
+    let mut builder = WalkBuilder::new(root);
+    builder
+        .hidden(true)
+        .parents(!penetrate_parent_ignore)
+        .ignore(true)
+        .git_ignore(true)
+        .git_exclude(true)
+        .git_global(false)
+        .require_git(false)
+        .max_depth(Some(max_depth.saturating_add(1)));
+
+    builder.filter_entry(|entry| {
+        if entry.depth() == 0 {
+            return true;
+        }
+        let is_dir = entry.file_type().is_some_and(|ft| ft.is_dir());
+        if !is_dir {
+            return true;
+        }
+        let Some(name) = entry.file_name().to_str() else {
+            return true;
+        };
+        !is_fallback_skipped_dir(name)
+    });
+
+    builder.build()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

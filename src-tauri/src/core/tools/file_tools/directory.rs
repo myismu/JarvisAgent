@@ -9,12 +9,14 @@
 //! ## Dependencies
 //! - Internal: `crate::core::tools::framework::permission`, `super::workspace`, `super::common`
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use crate::core::tools::framework;
 use crate::core::tools::framework::permission::ensure_read_path_permission;
 
 use super::common::{is_ignored_entry_name, is_static_asset_extension};
+use super::walk::build_repo_map_walker;
 use super::workspace::{get_workspace, resolve_exec_path, sandbox_missing_hint};
 
 /// 单层列目录最多输出的条目数：超出时截断并明确告知，防止 node_modules 这类目录刷屏。
@@ -94,59 +96,96 @@ pub async fn list_directory(
     }
 }
 
-/// 生成仓库目录树
+/// 生成仓库目录树（统一接入 `walk::build_repo_map_walker`，遵守 `.gitignore` 与兜底黑名单）
 pub fn generate_repo_map(dir: &Path, prefix: &str, depth: usize, max_depth: usize) -> String {
     if depth > max_depth {
         return format!("{}...\n", prefix);
     }
 
+    let remaining_depth = max_depth - depth;
+    let mut children_by_parent: HashMap<PathBuf, Vec<(PathBuf, String, bool)>> = HashMap::new();
+
+    for entry in build_repo_map_walker(dir, remaining_depth).flatten() {
+        if entry.depth() == 0 {
+            continue;
+        }
+        let path = entry.path();
+        let Some(parent) = path.parent() else {
+            continue;
+        };
+        let file_name = entry.file_name().to_string_lossy().into_owned();
+        if is_ignored_entry_name(&file_name) {
+            continue;
+        }
+        let is_dir = entry.file_type().is_some_and(|ft| ft.is_dir());
+        if !is_dir {
+            if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
+                if is_static_asset_extension(ext) {
+                    continue;
+                }
+            }
+        }
+        children_by_parent
+            .entry(parent.to_path_buf())
+            .or_default()
+            .push((path.to_path_buf(), file_name, is_dir));
+    }
+
+    for children in children_by_parent.values_mut() {
+        children.sort_by(|a, b| a.0.cmp(&b.0));
+    }
+
     let mut result = String::new();
-    let mut entries: Vec<_> = match std::fs::read_dir(dir) {
-        Ok(iter) => iter
-            .filter_map(Result::ok)
-            .filter(|entry| {
-                let path = entry.path();
-                let file_name = path.file_name().unwrap_or_default().to_string_lossy();
-                if is_ignored_entry_name(&file_name) {
-                    return false;
-                }
-                if path.is_file() {
-                    if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
-                        if is_static_asset_extension(ext) {
-                            return false;
-                        }
-                    }
-                }
-                true
-            })
-            .collect(),
-        Err(_) => return result,
+    render_repo_map_tree(
+        dir,
+        prefix,
+        depth,
+        max_depth,
+        &children_by_parent,
+        &mut result,
+    );
+    result
+}
+
+/// 按树形缩进递归渲染已过滤的目录节点
+fn render_repo_map_tree(
+    dir: &Path,
+    prefix: &str,
+    depth: usize,
+    max_depth: usize,
+    children_by_parent: &HashMap<PathBuf, Vec<(PathBuf, String, bool)>>,
+    out: &mut String,
+) {
+    if depth > max_depth {
+        out.push_str(&format!("{}...\n", prefix));
+        return;
+    }
+
+    let Some(entries) = children_by_parent.get(dir) else {
+        return;
     };
 
-    entries.sort_by_key(|e| e.path());
-
-    for (i, entry) in entries.iter().enumerate() {
-        let path = entry.path();
-        let file_name = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-
+    for (i, (path, file_name, is_dir)) in entries.iter().enumerate() {
         let is_last = i == entries.len() - 1;
         let connector = if is_last { "└── " } else { "├── " };
-        result.push_str(&format!("{}{}{}\n", prefix, connector, file_name));
+        out.push_str(&format!("{}{}{}\n", prefix, connector, file_name));
 
-        if path.is_dir() {
+        if *is_dir {
             let new_prefix = if is_last {
                 format!("{}    ", prefix)
             } else {
                 format!("{}│   ", prefix)
             };
-            result.push_str(&generate_repo_map(&path, &new_prefix, depth + 1, max_depth));
+            render_repo_map_tree(
+                path,
+                &new_prefix,
+                depth + 1,
+                max_depth,
+                children_by_parent,
+                out,
+            );
         }
     }
-    result
 }
 
 #[cfg(test)]
@@ -206,5 +245,36 @@ mod tests {
     #[test]
     fn truly_empty_directory_says_so() {
         assert_eq!(format_directory_listing(vec![], 0), "目录为空");
+    }
+
+    #[test]
+    fn repo_map_respects_gitignore_and_filters_static_assets() {
+        use super::generate_repo_map;
+        use std::fs;
+        use tempfile::TempDir;
+
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+
+        fs::write(root.join(".gitignore"), "/doc/\n*.log\n").unwrap();
+        fs::create_dir_all(root.join("doc")).unwrap();
+        fs::write(root.join("doc/arch.md"), "private doc").unwrap();
+        fs::create_dir_all(root.join("src/nested")).unwrap();
+        fs::write(root.join("src/main.rs"), "fn main() {}").unwrap();
+        fs::write(root.join("src/logo.png"), "binary").unwrap();
+        fs::write(root.join("src/nested/deep.rs"), "pub fn x() {}").unwrap();
+        fs::write(root.join("debug.log"), "ignored log").unwrap();
+
+        let map = generate_repo_map(root, "", 0, 2);
+        assert!(map.contains("src"), "正常源码目录应保留");
+        assert!(map.contains("main.rs"), "源码文件应保留");
+        assert!(map.contains("deep.rs"), "深度 2 以内的嵌套源码应保留");
+        assert!(!map.contains("doc"), ".gitignore 中的 /doc/ 目录必须被过滤");
+        assert!(!map.contains("arch.md"), "被忽略目录中的文件不得出现");
+        assert!(
+            !map.contains("debug.log"),
+            ".gitignore 中的 *.log 必须被过滤"
+        );
+        assert!(!map.contains("logo.png"), "静态资源图片应继续被过滤");
     }
 }
