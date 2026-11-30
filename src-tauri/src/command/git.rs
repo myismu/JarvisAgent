@@ -31,6 +31,12 @@ where
 }
 
 #[tauri::command]
+pub async fn git_init_repo(working_dir: String) -> Result<GitOpResult, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::init_repo(&dir)).await
+}
+
+#[tauri::command]
 pub async fn git_repo_summary(working_dir: String) -> Result<GitRepoSummary, CommandError> {
     let dir = PathBuf::from(working_dir);
     run_blocking(move || git::get_repo_summary(&dir)).await

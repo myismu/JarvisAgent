@@ -15,6 +15,24 @@ use super::runner::{resolve_repo_root, run_git, run_git_network};
 use super::status::get_repo_summary;
 use super::types::GitOpResult;
 
+/// 在指定目录初始化一个新的 Git 仓库（`git init`）
+pub fn init_repo(dir: &Path) -> Result<GitOpResult, String> {
+    if !dir.exists() || !dir.is_dir() {
+        return Err(format!("目录不存在或不可访问：{}", dir.display()));
+    }
+    if let Some(existing_root) = resolve_repo_root(dir) {
+        return Ok(GitOpResult {
+            message: "当前目录已是 Git 仓库".to_string(),
+            summary: get_repo_summary(&existing_root)?,
+        });
+    }
+    run_git(dir, &["init"])?;
+    Ok(GitOpResult {
+        message: "已初始化 Git 仓库".to_string(),
+        summary: get_repo_summary(dir)?,
+    })
+}
+
 /// 暂存指定文件列表
 pub fn stage_files(dir: &Path, paths: &[String]) -> Result<GitOpResult, String> {
     let root = resolve_repo_root(dir).ok_or_else(|| "当前目录不是有效的 Git 仓库".to_string())?;

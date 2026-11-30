@@ -293,6 +293,7 @@ pub fn run() {
             command::session::set_session_context_window,
             command::session::get_session_thinking_effort,
             command::session::set_session_thinking_effort,
+            command::git::git_init_repo,
             command::git::git_repo_summary,
             command::git::git_status,
             command::git::git_working_diff,

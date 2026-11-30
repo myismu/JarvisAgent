@@ -16,7 +16,7 @@ pub mod types;
 
 pub use log::{get_commit_detail, get_commit_file_diff, get_log, get_refs};
 pub use ops::{
-    checkout_branch, commit, create_branch, discard_file, fetch, pull, push, stage_all,
+    checkout_branch, commit, create_branch, discard_file, fetch, init_repo, pull, push, stage_all,
     stage_files, unstage_all, unstage_files,
 };
 pub use status::{get_repo_summary, get_status, get_working_diff};

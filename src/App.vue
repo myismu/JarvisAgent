@@ -33,9 +33,12 @@ import PermissionCard from "./components/chat/PermissionCard.vue";
 import UserQuestionCard from "./components/chat/UserQuestionCard.vue";
 import PlanPreviewPanel from "./components/common/PlanPreviewPanel.vue";
 import ToastHost from "./components/common/ToastHost.vue";
+import ConfirmModal from "./components/common/ConfirmModal.vue";
 import UpdatePrompt from "./components/common/UpdatePrompt.vue";
 import SettingsPanel from "./components/settings/SettingsPanel.vue";
 import { useUpdater } from "./composables/useUpdater";
+import { showToast } from "./composables/useToast";
+import { extractCommandErrorMessage } from "./utils/commandError";
 // 视图级页面组件：整页接管主内容区（与聊天工作区互斥）
 import ExtensionHub from "./components/extension/ExtensionHub.vue";
 import ArchiveManager from "./components/archive/ArchiveManager.vue";
@@ -44,6 +47,7 @@ import SubAgentChatPane from "./components/chat/SubAgentChatPane.vue";
 import type { SubAgentConversationItem } from "./types";
 
 const showSettings = ref(false);
+const showInitGitConfirm = ref(false);
 const updater = useUpdater();
 let updateCheckTimer: ReturnType<typeof setTimeout> | null = null;
 const { t } = useI18n();
@@ -88,6 +92,17 @@ watch(
     }
   },
 );
+
+async function confirmInitGitRepo() {
+  try {
+    const res = await git.initRepo();
+    showToast(res.message, 'info');
+    showInitGitConfirm.value = false;
+    appView.showGit();
+  } catch (err) {
+    showToast(extractCommandErrorMessage(err), 'error');
+  }
+}
 const { initListeners, loadSubAgentRunsFromBackend, loadSubAgentTraceFromBackend } = useAgentEvents();
 const {
   openMonitorWindow,
@@ -280,8 +295,10 @@ onBeforeUnmount(() => {
         :sidebar-collapsed="sidebarCollapsed"
         :git-summary="git.summary"
         :git-active="appView.isGitView"
+        :can-init-git="!!session.workingDirectory && !git.summary?.isRepo && !git.loadingSummary"
         @toggle-sidebar="sidebarCollapsed = !sidebarCollapsed"
         @toggle-git="appView.toggleGit()"
+        @init-git="showInitGitConfirm = true"
       />
 
       <div class="editor-body">
@@ -385,6 +402,17 @@ onBeforeUnmount(() => {
     </div>
 
     <SettingsPanel v-model="showSettings" />
+
+    <ConfirmModal
+      :open="showInitGitConfirm"
+      :title="t('git.initConfirmTitle')"
+      :message="t('git.initConfirmMsg', { dir: session.workingDirectory ?? '' })"
+      :confirm-text="t('git.initConfirmBtn')"
+      :cancel-text="t('settings.actions.cancel')"
+      :loading="git.busyAction === 'init'"
+      @cancel="showInitGitConfirm = false"
+      @confirm="confirmInitGitRepo"
+    />
 
     <!-- 启动时发现新版本的更新提示（状态来自 useUpdater 单例） -->
     <UpdatePrompt />

@@ -12,6 +12,9 @@
  */
 import { invokeTyped } from "./commands";
 
+export const gitInitRepo = (workingDir: string) =>
+  invokeTyped("git_init_repo", { workingDir });
+
 export const gitRepoSummary = (workingDir: string) =>
   invokeTyped("git_repo_summary", { workingDir });
 

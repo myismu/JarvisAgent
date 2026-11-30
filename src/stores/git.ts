@@ -21,6 +21,7 @@ import {
   gitCreateBranch,
   gitDiscardFile,
   gitFetch,
+  gitInitRepo,
   gitLog,
   gitPull,
   gitPush,
@@ -240,6 +241,7 @@ export const useGitStore = defineStore("git", () => {
     }
   }
 
+  const initRepo = () => runWriteOp("init", (dir) => gitInitRepo(dir), true);
   const stageFiles = (paths: string[]) => runWriteOp("stage", (dir) => gitStageFiles(dir, paths));
   const unstageFiles = (paths: string[]) =>
     runWriteOp("unstage", (dir) => gitUnstageFiles(dir, paths));
@@ -281,6 +283,7 @@ export const useGitStore = defineStore("git", () => {
     loadCommitDetail,
     fetchWorkingDiff,
     fetchCommitFileDiff,
+    initRepo,
     stageFiles,
     unstageFiles,
     stageAll,

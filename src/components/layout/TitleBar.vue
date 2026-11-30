@@ -19,11 +19,13 @@ defineProps<{
   sidebarCollapsed: boolean;
   gitSummary?: GitRepoSummary | null;
   gitActive?: boolean;
+  canInitGit?: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: 'toggle-sidebar'): void;
   (e: 'toggle-git'): void;
+  (e: 'init-git'): void;
 }>();
 
 const isMaximized = ref(false);
@@ -91,6 +93,23 @@ onBeforeUnmount(() => {
         <span v-if="gitSummary.totalChanges > 0" class="git-pill-changes">{{ gitSummary.totalChanges }}</span>
         <span v-if="gitSummary.ahead > 0" class="git-pill-sync up">↑{{ gitSummary.ahead }}</span>
         <span v-if="gitSummary.behind > 0" class="git-pill-sync down">↓{{ gitSummary.behind }}</span>
+      </button>
+
+      <!-- 绑定了项目目录但尚非 Git 仓库时，在同一位置显示极轻虚线初始化入口 -->
+      <button
+        v-else-if="canInitGit"
+        type="button"
+        class="titlebar-git-init-pill"
+        :title="t('git.initGitTooltip')"
+        @click="emit('init-git')"
+      >
+        <svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="6" y1="3" x2="6" y2="15"></line>
+          <circle cx="18" cy="6" r="3"></circle>
+          <circle cx="6" cy="18" r="3"></circle>
+          <path d="M18 9a9 9 0 0 1-9 9"></path>
+        </svg>
+        <span>{{ t('git.initGitShort') }}</span>
       </button>
     </div>
 
@@ -247,6 +266,31 @@ onBeforeUnmount(() => {
 
 .git-pill-sync.down {
   color: #d97706;
+}
+
+.titlebar-git-init-pill {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px dashed var(--glass-border);
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.72rem;
+  font-weight: 500;
+  cursor: pointer;
+  opacity: 0.78;
+  transition: all var(--transition-fast);
+  -webkit-app-region: no-drag;
+}
+
+.titlebar-git-init-pill:hover {
+  opacity: 1;
+  color: var(--text-main);
+  border-color: color-mix(in srgb, var(--accent-blue) 45%, transparent);
+  background: var(--surface-1);
 }
 
 .reactor-label {

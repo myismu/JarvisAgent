@@ -8,12 +8,13 @@
 - `GitView`: Git 整页视图主组件
 -->
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useAppViewStore } from '../../stores/appView';
 import { useGitStore } from '../../stores/git';
 import { showToast } from '../../composables/useToast';
 import { extractCommandErrorMessage } from '../../utils/commandError';
+import ConfirmModal from '../common/ConfirmModal.vue';
 import GitChangesTab from './GitChangesTab.vue';
 import GitLogTab from './GitLogTab.vue';
 
@@ -24,6 +25,45 @@ const git = useGitStore();
 type GitTab = 'changes' | 'log';
 // 有未提交改动时默认落在「变更」页，工作区干净时默认落在「历史」页
 const activeTab = ref<GitTab>((git.summary?.totalChanges ?? 0) > 0 ? 'changes' : 'log');
+const showPushConfirm = ref(false);
+
+/** 已绑定上游且本地领先 0 条时禁推防误触；尚未绑定上游的新分支且有提交时允许首次推送 */
+const canPush = computed(() => {
+  const s = git.summary;
+  if (!s?.isRepo || s.detached || git.busyAction) return false;
+  if (s.upstream) {
+    return s.ahead > 0;
+  }
+  return git.commits.length > 0;
+});
+
+/** 推送确认弹窗主描述：展示分支流向与待推送提交数 */
+const pushConfirmMessage = computed(() => {
+  const s = git.summary;
+  if (!s) return '';
+  if (s.upstream) {
+    return t('git.pushConfirmWithUpstream', {
+      branch: s.branch,
+      upstream: s.upstream,
+      count: s.ahead,
+    });
+  }
+  return t('git.pushConfirmFirstTime', { branch: s.branch });
+});
+
+/** 推送确认弹窗预览清单：列出前 5 条即将上传至远程的本地提交摘要 */
+const pushPreviewText = computed(() => {
+  const ahead = git.summary?.ahead ?? 0;
+  if (ahead <= 0 || git.commits.length === 0) return '';
+  const previewCount = Math.min(ahead, 5);
+  const lines = git.commits
+    .slice(0, previewCount)
+    .map((c) => `${c.shortHash}  ${c.subject}`);
+  if (ahead > previewCount) {
+    lines.push(t('git.pushPreviewMore', { count: ahead - previewCount }));
+  }
+  return lines.join('\n');
+});
 
 onMounted(() => {
   void git.refreshAll();
@@ -56,10 +96,11 @@ async function handlePull() {
   }
 }
 
-async function handlePush() {
+async function confirmPush() {
   try {
     const res = await git.push();
     showToast(res.message, 'info');
+    showPushConfirm.value = false;
   } catch (err) {
     showToast(extractCommandErrorMessage(err), 'error');
   }
@@ -139,9 +180,9 @@ async function handlePush() {
         <button
           type="button"
           class="sync-btn primary"
-          :disabled="!!git.busyAction || !git.summary?.isRepo"
-          :title="t('git.pushTooltip')"
-          @click="handlePush"
+          :disabled="!canPush"
+          :title="canPush ? t('git.pushTooltip') : t('git.nothingToPush')"
+          @click="showPushConfirm = true"
         >
           <span>{{ git.busyAction === 'push' ? t('git.pushing') : t('git.push') }}</span>
           <span v-if="(git.summary?.ahead ?? 0) > 0" class="sync-count up">↑{{ git.summary?.ahead }}</span>
@@ -177,6 +218,18 @@ async function handlePush() {
       <GitChangesTab v-if="activeTab === 'changes'" />
       <GitLogTab v-else />
     </div>
+
+    <ConfirmModal
+      :open="showPushConfirm"
+      :title="t('git.pushConfirmTitle')"
+      :message="pushConfirmMessage"
+      :warning="pushPreviewText"
+      :confirm-text="t('git.pushConfirmBtn')"
+      :cancel-text="t('settings.actions.cancel')"
+      :loading="git.busyAction === 'push'"
+      @cancel="showPushConfirm = false"
+      @confirm="confirmPush"
+    />
   </div>
 </template>
 

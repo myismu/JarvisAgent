@@ -487,6 +487,7 @@ export interface CommandMap {
   };
 
   // === Git 可视化管理 ===
+  git_init_repo: { args: { workingDir: string }; result: GitOpResult };
   git_repo_summary: { args: { workingDir: string }; result: GitRepoSummary };
   git_status: { args: { workingDir: string }; result: GitStatusResponse };
   git_working_diff: {
