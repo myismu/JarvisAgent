@@ -142,6 +142,11 @@ async function handleCreateBranch() {
   }
 }
 
+function openCreateBranch() {
+  showCreateTag.value = false;
+  showCreateBranch.value = !showCreateBranch.value;
+}
+
 function openCreateTagForHead() {
   showCreateBranch.value = false;
   newTagTarget.value = null;
@@ -250,20 +255,11 @@ function refBadgeText(raw: string): string {
     <aside class="refs-sidebar">
       <div class="refs-header">
         <span class="refs-title">{{ t('git.branchesTitle') }}</span>
-        <div class="refs-header-actions">
-          <button
-            type="button"
-            class="new-branch-trigger"
-            :title="t('git.newBranch')"
-            @click="showCreateTag = false; showCreateBranch = !showCreateBranch"
-          >
-            + {{ t('git.newBranchShort') }}
-          </button>
-        </div>
       </div>
 
       <!-- 内联新建分支表单 -->
-      <div v-if="showCreateBranch" class="new-branch-box">
+      <div v-if="showCreateBranch" class="new-branch-box kind-branch">
+        <div class="inline-form-title branch">{{ t('git.createBranchTitle') }}</div>
         <input
           v-model="newBranchName"
           type="text"
@@ -291,7 +287,8 @@ function refBadgeText(raw: string): string {
       </div>
 
       <!-- 内联新建标签表单（支持默认 HEAD 或指定某条历史提交） -->
-      <div v-if="showCreateTag" class="new-branch-box">
+      <div v-if="showCreateTag" class="new-branch-box kind-tag">
+        <div class="inline-form-title tag">{{ t('git.createTagTitle') }}</div>
         <div class="tag-target-bar">
           <span class="tag-target-label">
             {{
@@ -347,8 +344,18 @@ function refBadgeText(raw: string): string {
           <span class="ref-name">{{ t('git.allBranches') }}</span>
         </div>
 
-        <!-- 本地分支 -->
-        <div class="ref-section-label">{{ t('git.localBranches') }}</div>
+        <!-- 本地分支（新建分支入口与下方 Tags 的「+ 标签」保持对称，杜绝误点） -->
+        <div class="ref-section-label">
+          <span>{{ t('git.localBranches') }}</span>
+          <button
+            type="button"
+            class="section-add-btn"
+            :title="t('git.newBranch')"
+            @click="openCreateBranch"
+          >
+            + {{ t('git.newBranchShort') }}
+          </button>
+        </div>
         <div
           v-for="br in git.refs.localBranches"
           :key="`local:${br.name}`"
@@ -1243,10 +1250,25 @@ function refBadgeText(raw: string): string {
   opacity: 0.8;
 }
 
-.refs-header-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+.new-branch-box.kind-branch {
+  border-left: 3px solid var(--accent-blue);
+}
+
+.new-branch-box.kind-tag {
+  border-left: 3px solid #d97706;
+}
+
+.inline-form-title {
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.inline-form-title.branch {
+  color: var(--accent-blue);
+}
+
+.inline-form-title.tag {
+  color: #b45309;
 }
 
 .tag-target-bar {
