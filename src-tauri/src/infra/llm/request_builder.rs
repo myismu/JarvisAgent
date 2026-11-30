@@ -19,13 +19,29 @@
 //! - 内部统一按 Anthropic 结构建模（`AnthropicRequest`）；OpenAI 出口再翻译
 //! - 模型相关的决策（是否支持采样参数、思考参数怎么写、思考是否真的开着）
 //!   一律查注册表，不在本模块里硬编码厂商判断
-//! - 输出始终是始终流式（`stream: true`）的请求体
+//! - 主对话 / 子代理使用 `build_request_body()`（流式）；
+//!   工具代理辅助任务（命名 / 反思审查 / 摘要压缩 / 记忆整理）统一使用
+//!   `build_utility_request_body()`（非流式、无工具、能关思考则关、强制思考则降最低档）
 
 use serde_json::Value;
 
 use crate::infra::llm::api_format::ApiFormat;
 use crate::infra::llm::{adapters, registry};
 use crate::infra::types::models::{AnthropicRequest, Message, OpenAIRequest, StreamOptions};
+
+/// 思考开启时输出预算下限判据：低于等于该阈值会被抬高到 [`THINKING_OUTPUT_FLOOR_TOKENS`]，
+/// 防止思考过程占满预算导致正文被截断或返回空串（同时也满足 Anthropic `max_tokens > budget_tokens` 约束）。
+const THINKING_OUTPUT_FLOOR_THRESHOLD: i32 = 1024;
+const THINKING_OUTPUT_FLOOR_TOKENS: i32 = 4096;
+
+/// 计算带思考兜底的有效输出上限（主对话与工具代理辅助调用共用，保证两条链路同源）。
+fn apply_thinking_output_floor(max_tokens: i32, thinking_active: bool) -> i32 {
+    if thinking_active && max_tokens <= THINKING_OUTPUT_FLOOR_THRESHOLD {
+        THINKING_OUTPUT_FLOOR_TOKENS
+    } else {
+        max_tokens
+    }
+}
 
 /// 构建请求体所需的全部输入。
 ///
@@ -92,11 +108,7 @@ pub fn build_request_body(input: LlmRequestInput) -> (Value, ApiFormat) {
     // （`request_body.max_tokens = 4096`），而 OpenAI 出口读的是那个从未被改过的
     // 原值 —— 于是同一个模型、同一份配置，只因出口协议不同就发出不同的 max_tokens
     // （Anthropic 拿 4096，OpenAI 拿原值）。兜底的理由与协议无关，两条分支应当同源。
-    let effective_max_tokens = if thinking_active && input.max_tokens <= 1024 {
-        4096
-    } else {
-        input.max_tokens
-    };
+    let effective_max_tokens = apply_thinking_output_floor(input.max_tokens, thinking_active);
 
     let mut request_body = AnthropicRequest {
         model: input.model_id.clone(),
@@ -178,6 +190,108 @@ pub fn build_request_body(input: LlmRequestInput) -> (Value, ApiFormat) {
                 input.model_id
             );
         }
+        (
+            serde_json::to_value(request_body).unwrap(),
+            ApiFormat::Anthropic,
+        )
+    }
+}
+
+/// 工具代理非流式辅助调用的请求构建输入。
+///
+/// 统一服务于自动会话命名、反思审查、上下文压缩摘要、全局记忆整理 4 类任务：
+/// - 始终非流式（`stream: false`）、不注入工具（`tools: []`）、不透传主预设采样参数；
+/// - 思考策略固定为「能关闭就显式关闭；无法关闭则降到模型支持的最低思考档位」；
+/// - 若模型被迫开启思考且 `max_tokens <= 1024`，自动抬高至 `4096` 防止思考链挤空正文。
+#[derive(Debug, Clone)]
+pub struct UtilityRequestInput {
+    /// 工具代理模型 ID（`AgentConfig.utility_model`）
+    pub model_id: String,
+    /// 端点地址（用于判断 DeepSeek 等是否需回填思考链）
+    pub base_url: String,
+    /// 出口协议风格（Anthropic / OpenAI）
+    pub api_format: ApiFormat,
+    /// 系统提示词
+    pub system_prompt: String,
+    /// 消息序列（单轮提示或历史上下文）
+    pub messages: Vec<Message>,
+    /// 调用方期望的输出预算（开启思考且过小时会自动兜底抬升）
+    pub max_tokens: i32,
+}
+
+/// 构建工具代理非流式请求体（纯函数，无 IO 副作用）。
+///
+/// 返回 `(序列化后的请求 JSON, 出口协议)`，让上层无需再各自拼装 OpenAI / Anthropic
+/// 结构体，消除多处辅助调用思考参数与消息清洗策略分裂的问题。
+pub fn build_utility_request_body(input: UtilityRequestInput) -> (Value, ApiFormat) {
+    let mut messages = input.messages;
+    // 出网前把内部 Context 块降级为普通 Text（协议不认 "context" 类型，反思审查等会携带会话历史）
+    adapters::materialize_context_blocks_for_wire(&mut messages);
+
+    if input.api_format.is_openai() {
+        let mut openai_req = OpenAIRequest {
+            model: input.model_id.clone(),
+            max_tokens: Some(input.max_tokens),
+            messages: Vec::new(),
+            tools: None,
+            stream: false,
+            stream_options: None,
+            reasoning_effort: None,
+            thinking: None,
+            thinking_budget: None,
+            enable_thinking: None,
+            extra_body: None,
+            parameters: None,
+            temperature: None,
+            top_p: None,
+        };
+
+        // 工具代理思考策略：能关则关，不可关闭的模型压到最低思考档位
+        let thinking_active =
+            registry::apply_utility_thinking_for_openai(&mut openai_req, &input.model_id);
+        let effective_max_tokens = apply_thinking_output_floor(input.max_tokens, thinking_active);
+        openai_req.max_tokens = Some(effective_max_tokens);
+
+        let backfill_reasoning = adapters::should_backfill_deepseek_reasoning_content(
+            &input.model_id,
+            &input.base_url,
+            thinking_active,
+        );
+        openai_req.messages = adapters::translate_messages_to_openai_with_reasoning_backfill(
+            &input.system_prompt,
+            &messages,
+            backfill_reasoning,
+        );
+
+        (serde_json::to_value(openai_req).unwrap(), ApiFormat::OpenAI)
+    } else {
+        // Anthropic 出口：走统一决策函数，确保 adaptive_default 显式 disabled、adaptive_only 降到最低档
+        let thinking_plan = registry::plan_utility_anthropic_thinking(&input.model_id);
+        let thinking_active = thinking_plan.thinking_active();
+        let effective_max_tokens = apply_thinking_output_floor(input.max_tokens, thinking_active);
+
+        if adapters::should_strip_unsigned_thinking(
+            &input.model_id,
+            &input.base_url,
+            thinking_active,
+        ) {
+            messages = adapters::strip_unsigned_thinking_for_anthropic(&messages);
+        }
+
+        let request_body = AnthropicRequest {
+            model: input.model_id,
+            max_tokens: effective_max_tokens,
+            system: input.system_prompt,
+            messages,
+            tools: Vec::new(),
+            stream: false,
+            thinking: thinking_plan.thinking,
+            output_config: thinking_plan.output_config,
+            temperature: None,
+            top_p: None,
+            top_k: None,
+        };
+
         (
             serde_json::to_value(request_body).unwrap(),
             ApiFormat::Anthropic,
@@ -305,5 +419,128 @@ mod tests {
         let (body, _) = build_request_body(input);
 
         assert_eq!(body["max_tokens"], serde_json::json!(8192));
+    }
+
+    fn utility_input(
+        model_id: &str,
+        api_format: ApiFormat,
+        max_tokens: i32,
+    ) -> UtilityRequestInput {
+        UtilityRequestInput {
+            model_id: model_id.to_string(),
+            base_url: "https://example.invalid".to_string(),
+            api_format,
+            system_prompt: "辅助系统提示词".to_string(),
+            messages: vec![Message::User {
+                content: Content::Single("帮我起个标题".to_string()),
+            }],
+            max_tokens,
+        }
+    }
+
+    /// 工具代理调用：能关思考的模型显式关闭，不透传采样参数，且保持原始小 max_tokens。
+    #[test]
+    fn utility_builder_disables_thinking_and_keeps_small_max_tokens() {
+        let (claude_body, fmt) =
+            build_utility_request_body(utility_input("claude-haiku-5-5", ApiFormat::Anthropic, 30));
+        assert_eq!(fmt, ApiFormat::Anthropic);
+        assert_eq!(claude_body["stream"], serde_json::json!(false));
+        assert_eq!(
+            claude_body["thinking"],
+            serde_json::json!({ "type": "disabled" }),
+            "adaptive_default 模型做工具调用必须显式传 disabled，否则 Anthropic 默认开启思考"
+        );
+        assert!(claude_body.get("output_config").is_none());
+        assert_eq!(claude_body["max_tokens"], serde_json::json!(30));
+        assert!(claude_body.get("temperature").is_none());
+
+        let (gpt_body, fmt2) =
+            build_utility_request_body(utility_input("gpt-6-luna", ApiFormat::OpenAI, 30));
+        assert_eq!(fmt2, ApiFormat::OpenAI);
+        assert_eq!(gpt_body["stream"], serde_json::json!(false));
+        assert_eq!(gpt_body["reasoning_effort"], serde_json::json!("none"));
+        assert_eq!(gpt_body["max_tokens"], serde_json::json!(30));
+        assert!(gpt_body.get("temperature").is_none());
+    }
+
+    /// 工具代理调用：强制思考模型自动降到最低档，且过小的 max_tokens 抬高至 4096 防止正文被思考链挤空。
+    #[test]
+    fn utility_builder_lowers_forced_models_to_lowest_effort_and_raises_output_floor() {
+        // DeepSeek Flash（命名场景 max_tokens=30）→ 开启思考 + low 档 + 预算抬到 4096
+        let (ds_body, _) =
+            build_utility_request_body(utility_input("deepseek-flash", ApiFormat::OpenAI, 30));
+        assert_eq!(ds_body["thinking"]["type"], serde_json::json!("enabled"));
+        assert_eq!(ds_body["reasoning_effort"], serde_json::json!("low"));
+        assert_eq!(ds_body["max_tokens"], serde_json::json!(4096));
+
+        // Claude Fable 5.2（反思审查 max_tokens=512）→ adaptive + low 档 + 预算抬到 4096
+        let (fable_body, _) = build_utility_request_body(utility_input(
+            "claude-fable-5-2",
+            ApiFormat::Anthropic,
+            512,
+        ));
+        assert_eq!(
+            fable_body["thinking"]["type"],
+            serde_json::json!("adaptive")
+        );
+        assert_eq!(
+            fable_body["output_config"]["effort"],
+            serde_json::json!("low")
+        );
+        assert_eq!(fable_body["max_tokens"], serde_json::json!(4096));
+
+        // GPT-6.2 Astra（无 none 档位，max_tokens=30）→ 显式降到 low + 预算抬到 4096
+        let (astra_body, _) =
+            build_utility_request_body(utility_input("gpt-6.2-astra", ApiFormat::OpenAI, 30));
+        assert_eq!(astra_body["reasoning_effort"], serde_json::json!("low"));
+        assert_eq!(astra_body["max_tokens"], serde_json::json!(4096));
+
+        // 摘要压缩等大预算场景（16000 > 1024）：保持原预算不变
+        let (ds_large, _) =
+            build_utility_request_body(utility_input("deepseek-flash", ApiFormat::OpenAI, 16000));
+        assert_eq!(ds_large["max_tokens"], serde_json::json!(16000));
+    }
+
+    /// 反思审查等携带历史消息的工具代理调用：必须将内部 Context 块降级为 Text 并剥离无签名 Thinking 块。
+    #[test]
+    fn utility_builder_sanitizes_context_and_unsigned_thinking_blocks() {
+        use crate::infra::types::models::ContentBlock;
+
+        let mut input = utility_input("claude-haiku-5-5", ApiFormat::Anthropic, 512);
+        input.messages = vec![
+            Message::User {
+                content: Content::Multiple(vec![
+                    ContentBlock::Context {
+                        text: "动态上下文".to_string(),
+                    },
+                    ContentBlock::Text {
+                        text: "用户问题".to_string(),
+                    },
+                ]),
+            },
+            Message::Assistant {
+                content: Content::Multiple(vec![
+                    ContentBlock::Thinking {
+                        thinking: "未签名的思考过程".to_string(),
+                        signature: String::new(),
+                    },
+                    ContentBlock::Text {
+                        text: "助手回答".to_string(),
+                    },
+                ]),
+            },
+        ];
+
+        let (body, _) = build_utility_request_body(input);
+        let user_blocks = body["messages"][0]["content"].as_array().unwrap();
+        assert!(
+            user_blocks.iter().all(|b| b["type"] == "text"),
+            "内部 Context 块必须已降级为标准 text 块"
+        );
+        // 剥离无签名 Thinking 块后仅剩单段 Text，适配器会自动规约成字符串 content
+        assert_eq!(
+            body["messages"][1]["content"],
+            serde_json::json!("助手回答")
+        );
     }
 }

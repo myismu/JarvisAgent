@@ -426,7 +426,7 @@ pub async fn compact_session_memory(
         &cfg.api_key,
         &cfg.base_url,
         &cfg.utility_model,
-        crate::infra::llm::api_format::ApiFormat::OpenAI,
+        cfg.api_format_enum(),
     )
     .await
     .map_err(|e| format!("压缩失败: {}", e))?;

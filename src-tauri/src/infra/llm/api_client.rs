@@ -18,7 +18,8 @@
 //! - External: `reqwest`, `serde_json`, `tauri`, `tokio`
 //!
 //! ## 约束
-//! - `call_llm_simple` 和 `call_llm_with_messages` 不注入 tools、不开启 thinking
+//! - `call_llm_simple` 和 `call_llm_with_messages` 统一走 `request_builder::build_utility_request_body`：
+//!   不注入 tools，思考策略为「能关则关，强制思考模型自动降到最低档位」
 //! - `api_call_with_retry` 支持 429 限流自动等待，4xx 立即返回
 //! - **所有请求必须有超时**：客户端不可设置 `reqwest` 的整体 `timeout()`
 //!   （会误杀长时间流式生成），改为「连接超时 + TCP keepalive」在客户端层兜底，
@@ -416,6 +417,37 @@ pub async fn api_call_with_retry_subagent(
     api_call_with_retry_core(endpoint, body, max_retries, RetryEventTarget::SubAgent).await
 }
 
+/// 从非流式响应 JSON 中提取模型正文文本（OpenAI / Anthropic 双协议共用）。
+///
+/// Anthropic 在开启思考时（如 `claude-fable-5-2` 等恒开思考模型），响应 `content` 数组
+/// 第 0 块往往是 `{"type": "thinking", ...}`，正文在后续 `{"type": "text", ...}` 块中；
+/// 因此必须遍历筛选 `type == "text"` 并拼接，不能写死读 `content[0]["text"]`。
+pub(crate) fn extract_non_stream_text(parsed: &serde_json::Value, is_openai: bool) -> String {
+    if is_openai {
+        parsed["choices"]
+            .as_array()
+            .and_then(|choices| choices.first())
+            .and_then(|first| first["message"]["content"].as_str())
+            .unwrap_or("")
+            .to_string()
+    } else {
+        parsed["content"]
+            .as_array()
+            .map(|blocks| {
+                let mut text = String::new();
+                for block in blocks {
+                    if block["type"] == "text" {
+                        if let Some(t) = block["text"].as_str() {
+                            text.push_str(t);
+                        }
+                    }
+                }
+                text
+            })
+            .unwrap_or_default()
+    }
+}
+
 /// 非流式辅助调用的共享实现（`call_llm_simple` 与 `call_llm_with_messages` 共用）。
 async fn call_llm_non_stream(
     endpoint: LlmEndpoint<'_>,
@@ -425,8 +457,6 @@ async fn call_llm_non_stream(
     max_tokens: i32,
     agent_kind: &str,
 ) -> Result<LlmCompletion, ApiError> {
-    use crate::infra::types::models::*;
-
     let LlmEndpoint {
         client,
         url: base_url,
@@ -434,51 +464,17 @@ async fn call_llm_non_stream(
         api_format,
     } = endpoint;
 
-    let request_body = AnthropicRequest {
-        model: model_id.to_string(),
-        max_tokens,
-        system: system_prompt.to_string(),
-        messages,
-        tools: vec![],
-        stream: false,
-        thinking: None,
-        temperature: None,
-        top_p: None,
-        top_k: None,
-        output_config: None,
-    };
-
-    let (req_json, is_openai) = match api_format {
-        ApiFormat::OpenAI => {
-            use crate::infra::llm::adapters::translate_messages_to_openai;
-            let openai_msgs = translate_messages_to_openai(system_prompt, &request_body.messages);
-            let mut openai_req = OpenAIRequest {
-                model: model_id.to_string(),
-                max_tokens: Some(max_tokens),
-                messages: openai_msgs,
-                tools: None,
-                stream: false,
-                stream_options: None,
-                reasoning_effort: None,
-                thinking: None,
-                thinking_budget: None,
-                enable_thinking: None,
-                extra_body: None,
-                parameters: None,
-                temperature: None,
-                top_p: None,
-            };
-            // 工具/辅助调用不需要深度思考，显式关闭（避免 DeepSeek 等默认开启的模型浪费 token）
-            crate::infra::llm::registry::apply_thinking_for_model(
-                &mut openai_req,
-                model_id,
-                false,
-                None,
-            );
-            (serde_json::to_value(openai_req).unwrap(), true)
-        }
-        ApiFormat::Anthropic => (serde_json::to_value(request_body).unwrap(), false),
-    };
+    let (req_json, req_format) = crate::infra::llm::request_builder::build_utility_request_body(
+        crate::infra::llm::request_builder::UtilityRequestInput {
+            model_id: model_id.to_string(),
+            base_url: base_url.to_string(),
+            api_format,
+            system_prompt: system_prompt.to_string(),
+            messages,
+            max_tokens,
+        },
+    );
+    let is_openai = req_format.is_openai();
 
     let (auth_header_name, auth_header_value) = api_format.auth_header(api_key);
     let mut req = client
@@ -505,17 +501,7 @@ async fn call_llm_non_stream(
     let parsed: serde_json::Value =
         serde_json::from_str(&response_text).map_err(|e| ApiError::Parse(e.to_string()))?;
 
-    let text = if is_openai {
-        parsed["choices"][0]["message"]["content"]
-            .as_str()
-            .unwrap_or("")
-            .to_string()
-    } else {
-        parsed["content"][0]["text"]
-            .as_str()
-            .unwrap_or("")
-            .to_string()
-    };
+    let text = extract_non_stream_text(&parsed, is_openai);
 
     // 用量从**已解析的响应 JSON** 取（两个协议都在顶层 `usage`）。
     // 字段识别与口径归一完全复用 usage.rs（含 Anthropic 家族 input = 命中 + 未命中），
@@ -768,5 +754,34 @@ mod non_stream_timeout_tests {
             }
             other => panic!("期望超时转为 Network 错误，实际为: {other:?}"),
         }
+    }
+
+    /// 回归防护：Anthropic 开启思考时 `content[0]` 是 `thinking` 块、正文在后续 `text` 块，
+    /// 必须遍历提取全部 text 块，避免返回空字符串。
+    #[test]
+    fn extract_non_stream_text_handles_anthropic_thinking_before_text() {
+        let anthropic_body = serde_json::json!({
+            "content": [
+                { "type": "thinking", "thinking": "先快速分析一下标题..." },
+                { "type": "text", "text": "统一工具代理" },
+                { "type": "text", "text": "思考策略" }
+            ]
+        });
+        assert_eq!(
+            super::extract_non_stream_text(&anthropic_body, false),
+            "统一工具代理思考策略"
+        );
+
+        let openai_body = serde_json::json!({
+            "choices": [
+                {
+                    "message": {
+                        "reasoning_content": "思考内容",
+                        "content": "OK"
+                    }
+                }
+            ]
+        });
+        assert_eq!(super::extract_non_stream_text(&openai_body, true), "OK");
     }
 }

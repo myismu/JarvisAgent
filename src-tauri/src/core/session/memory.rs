@@ -274,48 +274,19 @@ async fn call_summarize_llm(
         summarized_text
     );
 
-    let request_body = AnthropicRequest {
-        model: model_id.to_string(),
-        max_tokens: COMPACT_SUMMARY_MAX_TOKENS,
-        system: "You are a technical handoff summarizer for an AI coding agent. You compress chat history into a structured handoff note. Accuracy beats brevity: never drop an unfinished task, a pending decision, or the verified/unverified distinction in order to save space. Preserve file paths, symbols, commands and error strings verbatim. Never end the output mid-item: a truncated handoff is worse than a shorter one.".to_string(),
-        messages: vec![Message::User {
-            content: Content::Single(summary_prompt),
-        }],
-        tools: vec![],
-        stream: false,
-        thinking: None,
-        temperature: None,
-        top_p: None,
-        top_k: None,
-        output_config: None,
-    };
-
-    let (req_json, is_openai) = match api_format {
-        ApiFormat::OpenAI => {
-            use crate::infra::llm::adapters::translate_messages_to_openai;
-            use crate::infra::types::models::OpenAIRequest;
-            let openai_msgs =
-                translate_messages_to_openai(&request_body.system, &request_body.messages);
-            let openai_req = OpenAIRequest {
-                model: model_id.to_string(),
-                max_tokens: Some(COMPACT_SUMMARY_MAX_TOKENS),
-                messages: openai_msgs,
-                tools: None,
-                stream: false,
-                stream_options: None,
-                reasoning_effort: None,
-                thinking: None,
-                thinking_budget: None,
-                enable_thinking: None,
-                extra_body: None,
-                parameters: None,
-                temperature: request_body.temperature,
-                top_p: request_body.top_p,
-            };
-            (serde_json::to_value(openai_req).unwrap(), true)
-        }
-        ApiFormat::Anthropic => (serde_json::to_value(request_body).unwrap(), false),
-    };
+    let (req_json, req_format) = crate::infra::llm::request_builder::build_utility_request_body(
+        crate::infra::llm::request_builder::UtilityRequestInput {
+            model_id: model_id.to_string(),
+            base_url: base_url.to_string(),
+            api_format,
+            system_prompt: "You are a technical handoff summarizer for an AI coding agent. You compress chat history into a structured handoff note. Accuracy beats brevity: never drop an unfinished task, a pending decision, or the verified/unverified distinction in order to save space. Preserve file paths, symbols, commands and error strings verbatim. Never end the output mid-item: a truncated handoff is worse than a shorter one.".to_string(),
+            messages: vec![Message::User {
+                content: Content::Single(summary_prompt),
+            }],
+            max_tokens: COMPACT_SUMMARY_MAX_TOKENS,
+        },
+    );
+    let is_openai = req_format.is_openai();
 
     let (auth_header, auth_value) = api_format.auth_header(api_key);
     let mut req = client
@@ -349,26 +320,7 @@ async fn call_summarize_llm(
         crate::infra::llm::registry::cache_usage_style_for(model_id),
     );
 
-    let mut text = String::new();
-    if is_openai {
-        if let Some(choices) = body["choices"].as_array() {
-            if let Some(first) = choices.first() {
-                if let Some(content) = first["message"]["content"].as_str() {
-                    text = content.to_string();
-                }
-            }
-        }
-    } else {
-        if let Some(content_array) = body["content"].as_array() {
-            for block in content_array {
-                if block["type"] == "text" {
-                    if let Some(t) = block["text"].as_str() {
-                        text.push_str(t);
-                    }
-                }
-            }
-        }
-    }
+    let text = crate::infra::llm::api_client::extract_non_stream_text(&body, is_openai);
 
     if text.is_empty() {
         return Err(MemoryError::CompactionFailed(
@@ -490,47 +442,19 @@ pub async fn auto_compact_summary(
     api_format: ApiFormat,
     prompt: &str,
 ) -> Result<String, MemoryError> {
-    let request_body = AnthropicRequest {
-        model: model_id.to_string(),
-        max_tokens: 1000,
-        system: "You are a summarizing agent. Respond in the same language as the user's prompt. Be concise and structured.".to_string(),
-        messages: vec![Message::User { content: Content::Single(prompt.to_string()) }],
-        tools: vec![],
-        stream: false,
-        thinking: None,
-        temperature: None,
-        top_p: None,
-        top_k: None,
-        output_config: None,
-    };
-
-    let is_openai = api_format.is_openai();
-    let (req_json, _) = match api_format {
-        ApiFormat::OpenAI => {
-            use crate::infra::llm::adapters::translate_messages_to_openai;
-            use crate::infra::types::models::OpenAIRequest;
-            let openai_msgs =
-                translate_messages_to_openai(&request_body.system, &request_body.messages);
-            let openai_req = OpenAIRequest {
-                model: model_id.to_string(),
-                max_tokens: Some(1000),
-                messages: openai_msgs,
-                tools: None,
-                stream: false,
-                stream_options: None,
-                reasoning_effort: None,
-                thinking: None,
-                thinking_budget: None,
-                enable_thinking: None,
-                extra_body: None,
-                parameters: None,
-                temperature: request_body.temperature,
-                top_p: request_body.top_p,
-            };
-            (serde_json::to_value(openai_req).unwrap(), true)
-        }
-        ApiFormat::Anthropic => (serde_json::to_value(request_body).unwrap(), false),
-    };
+    let (req_json, req_format) = crate::infra::llm::request_builder::build_utility_request_body(
+        crate::infra::llm::request_builder::UtilityRequestInput {
+            model_id: model_id.to_string(),
+            base_url: base_url.to_string(),
+            api_format,
+            system_prompt: "You are a summarizing agent. Respond in the same language as the user's prompt. Be concise and structured.".to_string(),
+            messages: vec![Message::User {
+                content: Content::Single(prompt.to_string()),
+            }],
+            max_tokens: 1000,
+        },
+    );
+    let is_openai = req_format.is_openai();
 
     let (auth_header, auth_value) = api_format.auth_header(api_key);
     let mut req = client
@@ -554,26 +478,7 @@ pub async fn auto_compact_summary(
         MemoryError::CompactionFailed(format!("summary response parse failed: {}", e))
     })?;
 
-    let mut text = String::new();
-    if is_openai {
-        if let Some(choices) = body["choices"].as_array() {
-            if let Some(first) = choices.first() {
-                if let Some(content) = first["message"]["content"].as_str() {
-                    text = content.to_string();
-                }
-            }
-        }
-    } else {
-        if let Some(content_array) = body["content"].as_array() {
-            for block in content_array {
-                if block["type"] == "text" {
-                    if let Some(t) = block["text"].as_str() {
-                        text.push_str(t);
-                    }
-                }
-            }
-        }
-    }
+    let text = crate::infra::llm::api_client::extract_non_stream_text(&body, is_openai);
 
     if text.is_empty() {
         return Err(MemoryError::CompactionFailed(
@@ -646,58 +551,21 @@ pub async fn rewrite_global_memory(
 ) -> Option<String> {
     // 辅助调用统一走带超时的客户端（整体时限由 send_non_stream_and_read 施加）
     let client = crate::infra::llm::api_client::build_utility_client();
-    let request_body = AnthropicRequest {
-        model: config.utility_model.clone(),
-        max_tokens: crate::infra::types::constants::MAX_TOKENS_CONTEXT,
-        system: system_prompt.to_string(),
-        messages: vec![Message::User {
-            content: Content::Single(user_content),
-        }],
-        // 整理只要求纯文本输出：不带工具，省 token 也省一次 tool_use 解析
-        tools: Vec::new(),
-        stream: false,
-        thinking: None,
-        temperature: config.temperature,
-        top_p: config.top_p,
-        top_k: config.top_k,
-        output_config: None,
-    };
-
     let api_format = ApiFormat::from_str(&config.api_format);
-    let is_openai = api_format.is_openai();
-    let req_json = match api_format {
-        ApiFormat::OpenAI => {
-            use crate::infra::llm::adapters::{
-                translate_messages_to_openai, translate_tools_to_openai,
-            };
-            use crate::infra::types::models::OpenAIRequest;
-            let openai_msgs =
-                translate_messages_to_openai(&request_body.system, &request_body.messages);
-            let openai_tools = translate_tools_to_openai(&request_body.tools);
-            let openai_req = OpenAIRequest {
-                model: request_body.model.clone(),
-                max_tokens: Some(crate::infra::types::constants::MAX_TOKENS_CONTEXT),
-                messages: openai_msgs,
-                tools: if openai_tools.is_empty() {
-                    None
-                } else {
-                    Some(openai_tools)
-                },
-                stream: false,
-                stream_options: None,
-                reasoning_effort: None,
-                thinking: None,
-                thinking_budget: None,
-                enable_thinking: None,
-                extra_body: None,
-                parameters: None,
-                temperature: request_body.temperature,
-                top_p: request_body.top_p,
-            };
-            serde_json::to_value(openai_req).ok()?
-        }
-        ApiFormat::Anthropic => serde_json::to_value(request_body).ok()?,
-    };
+    // 整理只要求纯文本输出：不带工具、不透传主预设采样参数，思考策略统一走工具代理构建器
+    let (req_json, req_format) = crate::infra::llm::request_builder::build_utility_request_body(
+        crate::infra::llm::request_builder::UtilityRequestInput {
+            model_id: config.utility_model.clone(),
+            base_url: config.base_url.clone(),
+            api_format,
+            system_prompt: system_prompt.to_string(),
+            messages: vec![Message::User {
+                content: Content::Single(user_content),
+            }],
+            max_tokens: crate::infra::types::constants::MAX_TOKENS_CONTEXT,
+        },
+    );
+    let is_openai = req_format.is_openai();
 
     // 记忆整理提示词每次都是新内容（不参与增量），pretty 串只用于 log_memory 阅读；
     // 请求日志走增量通道，直接传结构化 Value
@@ -744,21 +612,10 @@ pub async fn rewrite_global_memory(
         eprintln!("[MEMORY] 写入记忆整理用量明细失败: {}", err);
     }
 
-    let raw_text = if is_openai {
-        body["choices"]
-            .as_array()
-            .and_then(|choices| choices.first())
-            .and_then(|first| first["message"]["content"].as_str())
-            .map(|text| text.to_string())
-    } else {
-        body["content"].as_array().and_then(|blocks| {
-            blocks
-                .iter()
-                .find(|block| block["type"] == "text")
-                .and_then(|block| block["text"].as_str())
-                .map(|text| text.to_string())
-        })
-    }?;
+    let raw_text = crate::infra::llm::api_client::extract_non_stream_text(&body, is_openai);
+    if raw_text.is_empty() {
+        return None;
+    }
 
     let cleaned = strip_code_fence(&raw_text);
     if cleaned.is_empty() {

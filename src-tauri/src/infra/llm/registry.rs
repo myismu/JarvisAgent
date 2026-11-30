@@ -247,6 +247,37 @@ fn resolve_effort(want: Option<&str>, levels: &[String]) -> Option<String> {
         .map(|(_, level)| level.to_string())
 }
 
+/// 在模型声明的档位集合里挑选「最低的非 `none` 思考档位」（供强制思考模型的辅助调用降档使用）。
+///
+/// 排序依据 [`effort_rank`]（`minimal` < `low` < `medium` < `high` < `xhigh` < `max`）：
+/// - 跳过 `"none"`（`"none"` 代表关闭思考，不是开启后的强度档位）；
+/// - 集合为空或只含 `"none"` 时返回 `None`，调用方不强行下发档位参数。
+fn resolve_lowest_effort(levels: &[String]) -> Option<String> {
+    let mut best: Option<(u8, &str)> = None;
+    for level in levels {
+        if level == "none" {
+            continue;
+        }
+        if let Some(rank) = effort_rank(level) {
+            if rank > 0 && best.is_none_or(|(current, _)| rank < current) {
+                best = Some((rank, level.as_str()));
+            }
+        }
+    }
+    best.or_else(|| {
+        levels
+            .iter()
+            .find(|level| level.as_str() != "none")
+            .map(|level| (0, level.as_str()))
+    })
+    .map(|(_, level)| level.to_string())
+}
+
+/// 查询指定模型支持的最低思考强度档位（排除 `"none"`）；未声明档位时返回 `None`。
+pub fn lowest_thinking_effort(model_id: &str) -> Option<String> {
+    query_capabilities(model_id).and_then(|caps| resolve_lowest_effort(&caps.thinking_effort_values))
+}
+
 /// Anthropic 出口的思考参数计划。
 #[derive(Debug, Clone, Default)]
 pub struct AnthropicThinkingPlan {
@@ -351,6 +382,16 @@ pub fn plan_anthropic_thinking(
         thinking,
         output_config: if is_disabled { None } else { output_config },
     }
+}
+
+/// **Anthropic 出口工具代理（辅助调用）的思考参数决策口**。
+///
+/// 策略：能关闭思考的模型（含 `adaptive_default` 默认思考模型）显式发送 `disabled`；
+/// 无法关闭思考的模型（如 `adaptive_only` 或 `thinkingForced`）保持开启，并将档位压至最低（如 `low`），
+/// 避免辅助调用按官方默认 `high` 档消耗过多时间与 Token。
+pub fn plan_utility_anthropic_thinking(model_id: &str) -> AnthropicThinkingPlan {
+    let lowest = lowest_thinking_effort(model_id);
+    plan_anthropic_thinking(model_id, false, lowest.as_deref())
 }
 
 /// 统一入口：根据模型注册表的 thinkingParam，向 OpenAIRequest 写入思考参数
@@ -470,6 +511,42 @@ pub fn apply_thinking_for_model(
             }
         }
     }
+}
+
+/// **OpenAI 出口工具代理（辅助调用）的思考参数写入口**，返回本次请求是否实际处于思考开启状态。
+///
+/// 策略与 [`plan_utility_anthropic_thinking`] 保持完全对称：
+/// - 能关闭思考的模型：显式下发关闭参数（`disabled` / `enable_thinking: false` / `reasoning_effort: "none"` / `thinkingBudget: 0` 等），返回 `false`；
+/// - 无法关闭思考的模型：包含两类——
+///   1. 注册表声明 `thinkingForced = true`（如 DeepSeek、Kimi K3、GLM-5.3/5.4、MiniMax M3.1-Flash、Ernie 5.5）；
+///   2. 走 `reasoning_effort` 通道且档位列表不含 `"none"`（如 GPT-6.2 Astra、GPT-5.4 Pro、Gemini 4 系列，省略参数会走厂商默认高档）。
+///
+///   这类模型保持思考开启，并自动下发注册表声明的最低思考档位（如 `low` / `medium`），返回 `true`（供调用方触发输出预算兜底）。
+pub fn apply_utility_thinking_for_openai(
+    req: &mut crate::infra::types::models::OpenAIRequest,
+    model_id: &str,
+) -> bool {
+    let Some(caps) = query_capabilities(model_id) else {
+        return false;
+    };
+    if !caps.thinking {
+        return false;
+    }
+
+    // 仅支持 reasoning_effort 且未声明 "none" 的模型无法通过参数关思考，显式压到最低档位而非省略走默认高档
+    let reasoning_effort_without_none = caps.thinking_param.as_deref() == Some("reasoning_effort")
+        && !caps.thinking_effort_values.is_empty()
+        && !caps.thinking_effort_values.iter().any(|l| l == "none");
+    let thinking_active = caps.thinking_forced || reasoning_effort_without_none;
+
+    let lowest_effort = if thinking_active {
+        resolve_lowest_effort(&caps.thinking_effort_values)
+    } else {
+        None
+    };
+
+    apply_thinking_for_model(req, model_id, thinking_active, lowest_effort.as_deref());
+    thinking_active
 }
 
 /// Tauri 命令：返回完整的注册表列表（用于前端下拉选择）
@@ -793,6 +870,155 @@ mod anthropic_thinking_tests {
             supports_sampling_params("no-such-model-xyz"),
             "未知模型保守放行，不擅自替用户剥参数"
         );
+    }
+
+    #[test]
+    fn utility_thinking_disables_when_possible_and_uses_lowest_effort_when_forced() {
+        // ── 1. Anthropic 出口（plan_utility_anthropic_thinking）──
+        // 可关闭思考的模型（含 adaptive_default 默认开思考模型）：必须显式 disabled 且无 output_config
+        for model in [
+            "claude-opus-5-5",
+            "claude-haiku-5-5",
+            "claude-opus-5",
+            "claude-opus-4-7",
+            "claude-haiku-4-5",
+        ] {
+            let plan = plan_utility_anthropic_thinking(model);
+            assert_eq!(
+                thinking_type(&plan).as_deref(),
+                Some("disabled"),
+                "工具代理调用「{}」应显式关闭思考",
+                model
+            );
+            assert!(
+                plan.output_config.is_none(),
+                "关闭思考时不得附带 output_config：「{}」",
+                model
+            );
+            assert!(!plan.thinking_active());
+        }
+
+        // 恒开思考模型（adaptive_only）：保持 adaptive，自动降到最低档位 low（而非默认 high）
+        let fable = plan_utility_anthropic_thinking("claude-fable-5-2");
+        assert_eq!(thinking_type(&fable).as_deref(), Some("adaptive"));
+        assert_eq!(
+            effort_of(&fable).as_deref(),
+            Some("low"),
+            "恒开思考模型在辅助调用中应自动降到最低档 low"
+        );
+        assert!(fable.thinking_active());
+
+        // DeepSeek 走 Anthropic 兼容端点（forced=true，无 thinkingMode）：保持 enabled，不发 output_config
+        let ds_anth = plan_utility_anthropic_thinking("deepseek-flash");
+        assert_eq!(thinking_type(&ds_anth).as_deref(), Some("enabled"));
+        assert!(ds_anth.output_config.is_none());
+        assert!(ds_anth.thinking_active());
+
+        // 非思考 / 未知模型：无思考字段
+        for model in ["gpt-4o", "no-such-model-xyz"] {
+            let plan = plan_utility_anthropic_thinking(model);
+            assert!(plan.thinking.is_none());
+            assert!(plan.output_config.is_none());
+            assert!(!plan.thinking_active());
+        }
+
+        // ── 2. OpenAI 出口（apply_utility_thinking_for_openai）──
+        // DeepSeek（forced=true，thinking 通道）：保持开启并降到 low 档
+        let mut ds = openai_req("deepseek-flash");
+        assert!(apply_utility_thinking_for_openai(&mut ds, "deepseek-flash"));
+        assert_eq!(
+            ds.thinking.as_ref().and_then(|t| t.r#type.as_deref()),
+            Some("enabled")
+        );
+        assert_eq!(ds.reasoning_effort.as_deref(), Some("low"));
+
+        // GLM-5.4（forced=true，thinking_type 通道）：保持开启（不带 budget_tokens）并降到 low 档
+        let mut glm_forced = openai_req("glm-5.4");
+        assert!(apply_utility_thinking_for_openai(&mut glm_forced, "glm-5.4"));
+        assert_eq!(
+            glm_forced.thinking.as_ref().and_then(|t| t.r#type.as_deref()),
+            Some("enabled")
+        );
+        assert_eq!(
+            glm_forced.thinking.as_ref().and_then(|t| t.budget_tokens),
+            None
+        );
+        assert_eq!(glm_forced.reasoning_effort.as_deref(), Some("low"));
+
+        // Kimi K3.1 / MiniMax M3.1-Flash（forced=true，reasoning_effort 通道）：自动降到 low
+        for model in ["kimi-k3.1-pro", "MiniMax-M3.1-Flash"] {
+            let mut req = openai_req(model);
+            assert!(apply_utility_thinking_for_openai(&mut req, model));
+            assert_eq!(
+                req.reasoning_effort.as_deref(),
+                Some("low"),
+                "「{}」应降到最低档 low",
+                model
+            );
+        }
+
+        // 无档位可调的强制思考模型：保持开启、不下发 reasoning_effort
+        let mut ernie = openai_req("ernie-5.5-flash-preview");
+        assert!(apply_utility_thinking_for_openai(
+            &mut ernie,
+            "ernie-5.5-flash-preview"
+        ));
+        assert_eq!(ernie.extra_body, Some(serde_json::json!({ "enable_thinking": true })));
+        assert!(ernie.reasoning_effort.is_none());
+
+        // 仅 reasoning_effort 且无 none 档位的模型：显式压到最低档（避免省略走默认高档）
+        let mut astra = openai_req("gpt-6.2-astra");
+        assert!(apply_utility_thinking_for_openai(&mut astra, "gpt-6.2-astra"));
+        assert_eq!(astra.reasoning_effort.as_deref(), Some("low"));
+
+        let mut gpt54_pro = openai_req("gpt-5.4-pro");
+        assert!(apply_utility_thinking_for_openai(&mut gpt54_pro, "gpt-5.4-pro"));
+        assert_eq!(gpt54_pro.reasoning_effort.as_deref(), Some("medium"));
+
+        // 支持关闭思考的 OpenAI 出口模型：统一显式关闭且返回 false
+        let mut luna = openai_req("gpt-6-luna");
+        assert!(!apply_utility_thinking_for_openai(&mut luna, "gpt-6-luna"));
+        assert_eq!(luna.reasoning_effort.as_deref(), Some("none"));
+
+        let mut glm_flash = openai_req("glm-5.3-flash");
+        assert!(!apply_utility_thinking_for_openai(
+            &mut glm_flash,
+            "glm-5.3-flash"
+        ));
+        assert_eq!(
+            glm_flash.thinking.as_ref().and_then(|t| t.r#type.as_deref()),
+            Some("disabled")
+        );
+        assert!(glm_flash.reasoning_effort.is_none());
+
+        let mut qwen = openai_req("qwen4-max");
+        assert!(!apply_utility_thinking_for_openai(&mut qwen, "qwen4-max"));
+        assert_eq!(qwen.extra_body, Some(serde_json::json!({ "enable_thinking": false })));
+        assert!(qwen.reasoning_effort.is_none());
+
+        let mut doubao = openai_req("doubao-seed-2-1-turbo");
+        assert!(!apply_utility_thinking_for_openai(
+            &mut doubao,
+            "doubao-seed-2-1-turbo"
+        ));
+        assert_eq!(
+            doubao.thinking.as_ref().and_then(|t| t.r#type.as_deref()),
+            Some("disabled")
+        );
+        assert!(doubao.reasoning_effort.is_none());
+
+        let mut gemini = openai_req("gemini-2.5-flash");
+        assert!(!apply_utility_thinking_for_openai(
+            &mut gemini,
+            "gemini-2.5-flash"
+        ));
+        assert_eq!(gemini.thinking_budget, Some(0));
+
+        // 非思考 / 未知模型：无任何思考字段
+        let mut gpt4o = openai_req("gpt-4o");
+        assert!(!apply_utility_thinking_for_openai(&mut gpt4o, "gpt-4o"));
+        assert!(gpt4o.reasoning_effort.is_none());
+        assert!(gpt4o.thinking.is_none());
     }
 }
 
