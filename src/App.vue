@@ -35,6 +35,7 @@ import PlanPreviewPanel from "./components/common/PlanPreviewPanel.vue";
 import ToastHost from "./components/common/ToastHost.vue";
 import ConfirmModal from "./components/common/ConfirmModal.vue";
 import UpdatePrompt from "./components/common/UpdatePrompt.vue";
+import UpdateBanner from "./components/common/UpdateBanner.vue";
 import SettingsPanel from "./components/settings/SettingsPanel.vue";
 import { useUpdater } from "./composables/useUpdater";
 import { showToast } from "./composables/useToast";
@@ -301,6 +302,9 @@ onBeforeUnmount(() => {
         @init-git="showInitGitConfirm = true"
       />
 
+      <!-- 更新提示细横幅：无更新或被忽略时不渲染，不占布局空间 -->
+      <UpdateBanner />
+
       <div class="editor-body">
         <Sidebar :collapsed="sidebarCollapsed" @open-settings="showSettings = true" />
 
@@ -414,7 +418,7 @@ onBeforeUnmount(() => {
       @confirm="confirmInitGitRepo"
     />
 
-    <!-- 启动时发现新版本的更新提示（状态来自 useUpdater 单例） -->
+    <!-- 更新详情弹窗与安装确认（按需打开，状态来自 useUpdater 单例） -->
     <UpdatePrompt />
 
     <!-- 全局轻提示：挂一次即可（Teleport 到 body，不参与本组件布局） -->

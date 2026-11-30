@@ -733,12 +733,8 @@
       "available": "新版本 v{version} 已发布（当前 v{current}）",
       "notes": "更新说明",
       "noNotes": "本次更新没有提供说明。",
-      "install": "下载并安装",
       "downloading": "正在下载 {percent}%",
       "downloadingUnknown": "正在下载…",
-      "installed": "更新已安装，重启后生效。",
-      "restart": "重启应用",
-      "later": "稍后",
       "updateError": "操作失败：{error}"
     },
     "prompts": {
@@ -1059,5 +1055,26 @@
     "justNow": "刚刚",
     "minutesAgo": "{count} 分钟前",
     "hoursAgo": "{count} 小时前"
+  },
+  "update": {
+    "close": "关闭",
+    "readyHint": "更新已下载，可随时安装。",
+    "banner": {
+      "available": "发现新版本 v{version}",
+      "downloading": "正在后台下载 v{version}",
+      "ready": "v{version} 已下载，可安装",
+      "installing": "正在安装并重启…",
+      "download": "下载",
+      "install": "安装并重启",
+      "retry": "重试",
+      "details": "查看详情",
+      "dismiss": "忽略本次",
+      "skip": "跳过此版本",
+      "later": "稍后"
+    },
+    "confirm": {
+      "title": "当前有任务正在运行",
+      "message": "安装更新会重启应用，正在运行的任务将被中断。确定现在安装吗？"
+    }
   }
 }

@@ -1,17 +1,21 @@
 <!--
-# UpdatePrompt.vue — 启动时发现的更新提示弹窗
+# UpdatePrompt.vue — 更新详情弹窗与安装确认
 
-展示新版本号与更新说明，提供「稍后」与「下载并安装」；安装完成后切换为「重启应用」。
-状态来自 useUpdater 单例，与设置-关于页共享。
+两个按需出现的弹层（均不再自动弹出，也不阻塞下载）：
+1. 详情弹窗：展示新版本号、更新说明与当前阶段进度，可随时关闭，进度继续显示在顶部横幅；
+2. 安装确认：点「安装并重启」后，如果当前会话正在执行，先提示重启会中断任务，由用户确认。
+
+状态来自 useUpdater 单例，与顶部横幅、设置-关于页共享。
 
 ## Constraints
-- 下载过程中禁用「稍后」：NSIS 安装器即将接管，此时放弃会让状态难以恢复
-- 安装完成不自动重启，由用户决定重启时机
+- 安装入口统一走 updater.requestInstall（横幅、本弹窗、关于页共用），避免绕过运行中任务的确认
+- 安装完成会重启应用，由用户明确点击触发，不自动安装
 -->
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useUpdater } from '../../composables/useUpdater';
+import ConfirmModal from './ConfirmModal.vue';
 
 const { t } = useI18n();
 const updater = useUpdater();
@@ -30,11 +34,14 @@ const availableText = computed(() =>
   }),
 );
 const notesText = computed(() => pending.value?.body || t('settings.about.noNotes'));
+const phase = computed(() => updater.phase.value);
+const showProgress = computed(() => phase.value === 'downloading' || phase.value === 'ready');
+
 </script>
 
 <template>
   <Teleport to="body">
-    <div v-if="updater.modalVisible.value && pending" class="update-overlay">
+    <div v-if="updater.modalVisible.value && pending" class="update-overlay" @click.self="updater.closeModal">
       <div class="update-modal">
         <h3>{{ t('settings.about.updateFoundTitle') }}</h3>
         <p class="update-subtitle">{{ availableText }}</p>
@@ -44,7 +51,7 @@ const notesText = computed(() => pending.value?.body || t('settings.about.noNote
           <pre class="notes-body">{{ notesText }}</pre>
         </div>
 
-        <div v-if="updater.downloading.value || updater.installed.value" class="update-progress">
+        <div v-if="showProgress" class="update-progress">
           <div class="progress-track">
             <div
               class="progress-fill"
@@ -52,7 +59,7 @@ const notesText = computed(() => pending.value?.body || t('settings.about.noNote
             />
           </div>
           <span class="progress-label">
-            {{ updater.installed.value ? t('settings.about.installed') : progressText }}
+            {{ phase === 'ready' ? t('update.readyHint') : progressText }}
           </span>
         </div>
 
@@ -61,24 +68,45 @@ const notesText = computed(() => pending.value?.body || t('settings.about.noNote
         </div>
 
         <div class="update-actions">
-          <button class="btn-ghost" :disabled="updater.downloading.value" @click="updater.dismiss">
-            {{ t('settings.about.later') }}
+          <!-- 关闭详情不影响后台下载，所以任何阶段都允许关闭 -->
+          <button class="btn-ghost" @click="updater.closeModal">{{ t('update.close') }}</button>
+          <button
+            v-if="phase === 'available'"
+            class="btn-ghost"
+            @click="updater.skipVersion"
+          >
+            {{ t('update.banner.skip') }}
           </button>
-          <button v-if="updater.installed.value" class="btn-primary" @click="updater.restart">
-            {{ t('settings.about.restart') }}
+          <button v-if="phase === 'available'" class="btn-primary" @click="updater.download">
+            {{ t('update.banner.download') }}
+          </button>
+          <button v-else-if="phase === 'downloading'" class="btn-primary" disabled>
+            {{ progressText }}
           </button>
           <button
-            v-else
+            v-else-if="phase === 'ready'"
             class="btn-primary"
-            :disabled="updater.downloading.value"
-            @click="updater.install"
+            @click="updater.requestInstall"
           >
-            {{ updater.downloading.value ? progressText : t('settings.about.install') }}
+            {{ t('update.banner.install') }}
+          </button>
+          <button v-else-if="phase === 'installing'" class="btn-primary" disabled>
+            {{ t('update.banner.installing') }}
           </button>
         </div>
       </div>
     </div>
   </Teleport>
+
+  <ConfirmModal
+    :open="updater.installConfirmOpen.value"
+    :title="t('update.confirm.title')"
+    :message="t('update.confirm.message')"
+    :confirm-text="t('update.banner.install')"
+    :cancel-text="t('settings.actions.cancel')"
+    @cancel="updater.cancelInstallConfirm"
+    @confirm="updater.confirmInstall"
+  />
 </template>
 
 <style scoped>

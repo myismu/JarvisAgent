@@ -1,8 +1,8 @@
 <!--
 # AboutTab.vue — 设置里的「关于与更新」页
 
-展示当前版本，提供手动检查更新；发现新版本时展示说明并按需下载安装、重启生效。
-状态来自 useUpdater 单例，与启动时的更新弹窗共享。
+展示当前版本，提供手动检查更新；发现新版本时展示说明，先后台下载，下载完成后由用户选择安装并重启。
+状态来自 useUpdater 单例，与顶部更新横幅、详情弹窗共享。
 
 ## Constraints
 - 开发模式（tauri dev）下检查更新会提示"开发模式不支持"，避免误装正式安装包
@@ -22,6 +22,7 @@ const progressText = computed(() =>
     : t('settings.about.downloadingUnknown'),
 );
 
+const phase = computed(() => updater.phase.value);
 const pending = computed(() => updater.update.value);
 const availableText = computed(() =>
   t('settings.about.available', {
@@ -85,7 +86,7 @@ const statusText = computed(() => {
       <div class="about-desc">{{ availableText }}</div>
       <pre class="about-notes">{{ notesText }}</pre>
 
-      <div v-if="updater.downloading.value || updater.installed.value" class="about-progress">
+      <div v-if="phase === 'downloading' || phase === 'ready'" class="about-progress">
         <div class="progress-track">
           <div
             class="progress-fill"
@@ -93,21 +94,27 @@ const statusText = computed(() => {
           />
         </div>
         <span class="progress-label">
-          {{ updater.installed.value ? t('settings.about.installed') : progressText }}
+          {{ phase === 'ready' ? t('update.readyHint') : progressText }}
         </span>
       </div>
 
+      <div v-if="updater.error.value && updater.error.value !== 'dev'" class="about-status">
+        {{ t('settings.about.updateError', { error: updater.error.value }) }}
+      </div>
+
+      <!-- 下载与安装分两步：先后台下载，下载完成后由用户决定是否安装并重启 -->
       <div class="about-actions">
-        <button v-if="updater.installed.value" class="about-btn primary" @click="updater.restart">
-          {{ t('settings.about.restart') }}
+        <button v-if="phase === 'available'" class="about-btn primary" @click="updater.download">
+          {{ t('update.banner.download') }}
         </button>
-        <button
-          v-else
-          class="about-btn primary"
-          :disabled="updater.downloading.value"
-          @click="updater.install"
-        >
-          {{ updater.downloading.value ? progressText : t('settings.about.install') }}
+        <button v-else-if="phase === 'downloading'" class="about-btn primary" disabled>
+          {{ progressText }}
+        </button>
+        <button v-else-if="phase === 'ready'" class="about-btn primary" @click="updater.requestInstall">
+          {{ t('update.banner.install') }}
+        </button>
+        <button v-else-if="phase === 'installing'" class="about-btn primary" disabled>
+          {{ t('update.banner.installing') }}
         </button>
       </div>
     </div>

@@ -733,12 +733,8 @@
       "available": "Version v{version} is available (current v{current})",
       "notes": "Release notes",
       "noNotes": "No release notes were provided.",
-      "install": "Download & install",
       "downloading": "Downloading {percent}%",
       "downloadingUnknown": "Downloading…",
-      "installed": "Update installed. Restart to apply.",
-      "restart": "Restart app",
-      "later": "Later",
       "updateError": "Operation failed: {error}"
     },
     "prompts": {
@@ -1059,5 +1055,26 @@
     "justNow": "Just now",
     "minutesAgo": "{count}m ago",
     "hoursAgo": "{count}h ago"
+  },
+  "update": {
+    "close": "Close",
+    "readyHint": "Update downloaded. Install any time.",
+    "banner": {
+      "available": "Version v{version} is available",
+      "downloading": "Downloading v{version} in the background",
+      "ready": "v{version} downloaded and ready to install",
+      "installing": "Installing and restarting…",
+      "download": "Download",
+      "install": "Install & restart",
+      "retry": "Retry",
+      "details": "Details",
+      "dismiss": "Dismiss",
+      "skip": "Skip this version",
+      "later": "Later"
+    },
+    "confirm": {
+      "title": "A task is running",
+      "message": "Installing the update restarts the app and interrupts running tasks. Install now?"
+    }
   }
 }
