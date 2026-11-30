@@ -831,6 +831,11 @@ function refBadgeText(raw: string): string {
   font-size: 0.78rem;
 }
 
+/* 分组下的子项（本地分支、远程分支、Tags）统一向右缩进，与分组标题拉开清晰层级 */
+.ref-row:not(.all-branches-row) {
+  padding-left: 16px;
+}
+
 .ref-row:hover {
   background: var(--bg-hover);
 }
