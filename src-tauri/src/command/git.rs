@@ -1,0 +1,190 @@
+//! # command/git.rs — Git 可视化 Tauri 命令薄封装
+//!
+//! 仅负责接收前端 invoke 参数、把同步 Git 子进程调用派发至 `spawn_blocking` 线程池
+//! 并转换统一 `CommandError`，具体解析与操作逻辑位于 `crate::core::git`。
+//!
+//! ## Key Exports
+//! - `git_repo_summary()` / `git_status()` / `git_working_diff()`
+//! - `git_refs()` / `git_log()` / `git_commit_detail()` / `git_commit_file_diff()`
+//! - `git_stage_files()` / `git_unstage_files()` / `git_stage_all()` / `git_unstage_all()`
+//! - `git_discard_file()` / `git_commit()` / `git_checkout_branch()` / `git_create_branch()`
+//! - `git_push()` / `git_pull()` / `git_fetch()`
+
+use std::path::PathBuf;
+
+use crate::core::git::{
+    self, GitCommitDetail, GitDiffResponse, GitLogResponse, GitOpResult, GitRefsResponse,
+    GitRepoSummary, GitStatusResponse,
+};
+use crate::infra::types::error::CommandError;
+
+/// 将同步 Git 操作统一派发到阻塞线程池，避免卡住 Tauri 异步事件循环
+async fn run_blocking<T, F>(task: F) -> Result<T, CommandError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    tokio::task::spawn_blocking(task)
+        .await
+        .map_err(|e| CommandError::internal(format!("Git 后台任务异常：{}", e)))?
+        .map_err(CommandError::from)
+}
+
+#[tauri::command]
+pub async fn git_repo_summary(working_dir: String) -> Result<GitRepoSummary, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::get_repo_summary(&dir)).await
+}
+
+#[tauri::command]
+pub async fn git_status(working_dir: String) -> Result<GitStatusResponse, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::get_status(&dir)).await
+}
+
+#[tauri::command]
+pub async fn git_working_diff(
+    working_dir: String,
+    path: String,
+    staged: bool,
+    untracked: bool,
+) -> Result<GitDiffResponse, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::get_working_diff(&dir, &path, staged, untracked)).await
+}
+
+#[tauri::command]
+pub async fn git_refs(working_dir: String) -> Result<GitRefsResponse, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::get_refs(&dir)).await
+}
+
+#[tauri::command]
+pub async fn git_log(
+    working_dir: String,
+    branch: Option<String>,
+    search: Option<String>,
+    limit: Option<u32>,
+    skip: Option<u32>,
+) -> Result<GitLogResponse, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    let limit_usize = limit.unwrap_or(100) as usize;
+    let skip_usize = skip.unwrap_or(0) as usize;
+    run_blocking(move || {
+        git::get_log(
+            &dir,
+            branch.as_deref(),
+            search.as_deref(),
+            limit_usize,
+            skip_usize,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn git_commit_detail(
+    working_dir: String,
+    hash: String,
+) -> Result<GitCommitDetail, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::get_commit_detail(&dir, &hash)).await
+}
+
+#[tauri::command]
+pub async fn git_commit_file_diff(
+    working_dir: String,
+    hash: String,
+    path: String,
+) -> Result<GitDiffResponse, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::get_commit_file_diff(&dir, &hash, &path)).await
+}
+
+#[tauri::command]
+pub async fn git_stage_files(
+    working_dir: String,
+    paths: Vec<String>,
+) -> Result<GitOpResult, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::stage_files(&dir, &paths)).await
+}
+
+#[tauri::command]
+pub async fn git_unstage_files(
+    working_dir: String,
+    paths: Vec<String>,
+) -> Result<GitOpResult, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::unstage_files(&dir, &paths)).await
+}
+
+#[tauri::command]
+pub async fn git_stage_all(working_dir: String) -> Result<GitOpResult, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::stage_all(&dir)).await
+}
+
+#[tauri::command]
+pub async fn git_unstage_all(working_dir: String) -> Result<GitOpResult, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::unstage_all(&dir)).await
+}
+
+#[tauri::command]
+pub async fn git_discard_file(
+    working_dir: String,
+    path: String,
+    untracked: bool,
+) -> Result<GitOpResult, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::discard_file(&dir, &path, untracked)).await
+}
+
+#[tauri::command]
+pub async fn git_commit(
+    working_dir: String,
+    message: String,
+) -> Result<GitOpResult, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::commit(&dir, &message)).await
+}
+
+#[tauri::command]
+pub async fn git_checkout_branch(
+    working_dir: String,
+    branch: String,
+    is_remote: bool,
+) -> Result<GitOpResult, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::checkout_branch(&dir, &branch, is_remote)).await
+}
+
+#[tauri::command]
+pub async fn git_create_branch(
+    working_dir: String,
+    name: String,
+    start_point: Option<String>,
+    checkout: bool,
+) -> Result<GitOpResult, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::create_branch(&dir, &name, start_point.as_deref(), checkout)).await
+}
+
+#[tauri::command]
+pub async fn git_push(working_dir: String) -> Result<GitOpResult, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::push(&dir)).await
+}
+
+#[tauri::command]
+pub async fn git_pull(working_dir: String) -> Result<GitOpResult, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::pull(&dir)).await
+}
+
+#[tauri::command]
+pub async fn git_fetch(working_dir: String) -> Result<GitOpResult, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::fetch(&dir)).await
+}

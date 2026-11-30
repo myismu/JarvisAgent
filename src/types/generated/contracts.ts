@@ -233,7 +233,8 @@ reflectionMode: string,
  */
 maxTokens?: number | null,
 /**
- * 用户指定的思考深度档位（如 "low" / "medium" / "high" / "xhigh" / "max"），None 表示跟随模型默认
+ * 用户指定的思考深度档位（如 "low" / "medium" / "high" / "xhigh" / "max"），
+ * None 表示跟随模型注册表默认策略（不高于 high 的最高档）
  */
 thinkingEffort?: string | null, };
 
@@ -510,9 +511,10 @@ maxTokens: number,
  */
 maxContextTokens?: number,
 /**
- * 官方上下文窗口分档（升序，单位 token；空数组表示官方无分档）
+ * 官方上下文窗口分档（升序，单位 token；空 = 官方全窗口平价无分档）。
+ * 仅对官方文档明确存在阶梯计费或标准/扩展多档窗口的模型填写，前端按此数组渲染切换档位。
  */
-contextWindowTiers?: Array<number>,
+contextWindowTiers: Array<number>,
 /**
  * 备注说明
  */
@@ -1267,6 +1269,204 @@ export type LspLanguageStatusView = { language: string, displayName: string, ser
 status: string, binaryPath?: string, customPath?: string, managedSizeBytes: number, runtimeHint?: string, };
 
 export type LspStatusResponse = { settings: LspSettings, languages: Array<LspLanguageStatusView>, activeInstances: Array<ActiveLspInstanceView>, };
+
+export type GitRepoSummary = {
+/**
+ * 目标目录是否处于有效 Git 仓库内
+ */
+isRepo: boolean,
+/**
+ * Git 仓库根目录（非仓库时为空字符串）
+ */
+repoRoot: string,
+/**
+ * 当前分支名（游离 HEAD 时显示短哈希）
+ */
+branch: string,
+/**
+ * 是否处于游离 HEAD（detached HEAD）状态
+ */
+detached: boolean,
+/**
+ * 关联的远程上游分支名（如 `origin/master`，无上游时为 None）
+ */
+upstream?: string | null,
+/**
+ * 本地领先上游提交数
+ */
+ahead: number,
+/**
+ * 本地落后上游提交数
+ */
+behind: number,
+/**
+ * 已暂存（staged）文件数
+ */
+stagedCount: number,
+/**
+ * 工作区未暂存修改（unstaged）文件数
+ */
+unstagedCount: number,
+/**
+ * 未跟踪（untracked）新文件数
+ */
+untrackedCount: number,
+/**
+ * 存在合并冲突的文件数
+ */
+conflictCount: number,
+/**
+ * 未提交文件总数（去重后的条目数）
+ */
+totalChanges: number, };
+
+export type GitFileChange = {
+/**
+ * 相对仓库根目录的文件路径（统一正斜杠）
+ */
+path: string,
+/**
+ * 重命名/复制时的原路径
+ */
+origPath?: string | null,
+/**
+ * 规范化状态码："M" | "A" | "D" | "R" | "C" | "U" | "?"
+ */
+status: string,
+/**
+ * 暂存区状态码（如 "M"/"A"/"D"/"R"，无暂存改动时为 None）
+ */
+stagedStatus?: string | null,
+/**
+ * 工作区状态码（如 "M"/"D"/"?"，无工作区改动时为 None）
+ */
+unstagedStatus?: string | null,
+/**
+ * 是否在暂存区有改动
+ */
+staged: boolean,
+/**
+ * 是否在工作区有未暂存改动
+ */
+unstaged: boolean,
+/**
+ * 是否为未跟踪新文件
+ */
+untracked: boolean,
+/**
+ * 是否处于合并冲突状态
+ */
+conflicted: boolean, };
+
+export type GitStatusResponse = { summary: GitRepoSummary, files: Array<GitFileChange>, };
+
+export type GitDiffResponse = { path: string,
+/**
+ * 原始 unified diff 文本
+ */
+diff: string,
+/**
+ * 新增行数
+ */
+additions: number,
+/**
+ * 删除行数
+ */
+deletions: number,
+/**
+ * 是否为二进制文件
+ */
+isBinary: boolean,
+/**
+ * 是否因体积过大被截断保护
+ */
+truncated: boolean, };
+
+export type GitBranchItem = {
+/**
+ * 分支或标签名（如 `master`、`origin/master`、`v0.7.1`）
+ */
+name: string,
+/**
+ * 是否为当前检出分支
+ */
+isCurrent: boolean,
+/**
+ * 是否为远程跟踪分支
+ */
+isRemote: boolean,
+/**
+ * 绑定的上游分支名（仅本地分支有效）
+ */
+upstream?: string | null,
+/**
+ * 领先上游提交数
+ */
+ahead: number,
+/**
+ * 落后上游提交数
+ */
+behind: number,
+/**
+ * 指向提交的短哈希
+ */
+commitHash: string,
+/**
+ * 指向提交的标题摘要
+ */
+subject: string, };
+
+export type GitRefsResponse = { localBranches: Array<GitBranchItem>, remoteBranches: Array<GitBranchItem>, tags: Array<GitBranchItem>, };
+
+export type GitLogCommit = {
+/**
+ * 完整 40 位提交哈希
+ */
+hash: string,
+/**
+ * 7 位短哈希
+ */
+shortHash: string,
+/**
+ * 父提交完整哈希列表（0 个=根提交，1 个=普通提交，2+ 个=合并提交）
+ */
+parents: Array<string>,
+/**
+ * 作者名称
+ */
+authorName: string,
+/**
+ * 提交时间戳（Unix 秒，转 number 兼容前端 Date）
+ */
+authorTime: number,
+/**
+ * 提交标题（首行）
+ */
+subject: string,
+/**
+ * 提交正文（除首行外的详细说明）
+ */
+body: string,
+/**
+ * 附着在该提交上的引用标签列表（如 `HEAD -> master`、`origin/master`、`tag: v0.7.1`）
+ */
+refs: Array<string>,
+/**
+ * 是否为当前 HEAD 指向的提交
+ */
+isHead: boolean, };
+
+export type GitLogResponse = { commits: Array<GitLogCommit>, hasMore: boolean, };
+
+export type GitCommitFile = { path: string, origPath?: string | null,
+/**
+ * 状态码："M" | "A" | "D" | "R" | "C"
+ */
+status: string, additions: number, deletions: number, };
+
+export type GitCommitDetail = { commit: GitLogCommit, files: Array<GitCommitFile>, };
+
+export type GitOpResult = { message: string, summary: GitRepoSummary, };
 
 export type ResolveUserQuestionResult = { resolved: boolean, status: string, };
 

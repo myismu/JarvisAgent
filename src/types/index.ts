@@ -186,6 +186,17 @@ import type {
   LspInstallProgressEvent,
   LspLanguageStatusView,
   LspStatusResponse,
+  GitRepoSummary,
+  GitFileChange,
+  GitStatusResponse,
+  GitDiffResponse,
+  GitBranchItem,
+  GitRefsResponse,
+  GitLogCommit,
+  GitLogResponse,
+  GitCommitFile,
+  GitCommitDetail,
+  GitOpResult,
 } from "./generated/contracts";
 
 export type UsageSourceBreakdown = UsageSourceView;
@@ -340,6 +351,17 @@ export type {
   LspInstallProgressEvent,
   LspLanguageStatusView,
   LspStatusResponse,
+  GitRepoSummary,
+  GitFileChange,
+  GitStatusResponse,
+  GitDiffResponse,
+  GitBranchItem,
+  GitRefsResponse,
+  GitLogCommit,
+  GitLogResponse,
+  GitCommitFile,
+  GitCommitDetail,
+  GitOpResult,
 };
 
 /**
@@ -671,4 +693,4 @@ export interface ChatViewMessage {
   live?: boolean;
 }
 
-export type AppView = 'chat' | 'extensions' | 'archive';
+export type AppView = 'chat' | 'extensions' | 'archive' | 'git';

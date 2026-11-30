@@ -14,6 +14,7 @@
 
 pub mod agent;
 pub mod complex_task;
+pub mod git;
 pub mod lsp;
 pub mod mcp;
 pub mod orchestration;

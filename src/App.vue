@@ -23,6 +23,7 @@ import { useSessionStore } from "./stores/session";
 import { useChatStore } from "./stores/chat";
 import { useAgentStore } from "./stores/agent";
 import { useAppViewStore } from "./stores/appView";
+import { useGitStore } from "./stores/git";
 
 import TitleBar from "./components/layout/TitleBar.vue";
 import Sidebar from "./components/layout/Sidebar.vue";
@@ -38,6 +39,7 @@ import { useUpdater } from "./composables/useUpdater";
 // 视图级页面组件：整页接管主内容区（与聊天工作区互斥）
 import ExtensionHub from "./components/extension/ExtensionHub.vue";
 import ArchiveManager from "./components/archive/ArchiveManager.vue";
+import GitView from "./components/git/GitView.vue";
 import SubAgentChatPane from "./components/chat/SubAgentChatPane.vue";
 import type { SubAgentConversationItem } from "./types";
 
@@ -63,6 +65,29 @@ const session = useSessionStore();
 const chat = useChatStore();
 const agent = useAgentStore();
 const appView = useAppViewStore();
+const git = useGitStore();
+
+// 随当前会话绑定的项目目录自动探测 Git 信息；切到非 Git 会话时若停留在 Git 视图则自动回到对话
+watch(
+  () => session.workingDirectory,
+  async (dir) => {
+    await git.syncWorkingDir(dir);
+    if (appView.isGitView && !git.summary?.isRepo) {
+      appView.showChat();
+    }
+  },
+  { immediate: true },
+);
+
+// 每轮 Agent 执行完成后刷新一次 Git 摘要，让标题栏徽标及时体现新增改动数
+watch(
+  () => session.currentSessionView.status === 'RUNNING',
+  (running, prevRunning) => {
+    if (prevRunning && !running && session.workingDirectory) {
+      void git.refreshSummary();
+    }
+  },
+);
 const { initListeners, loadSubAgentRunsFromBackend, loadSubAgentTraceFromBackend } = useAgentEvents();
 const {
   openMonitorWindow,
@@ -251,7 +276,13 @@ onBeforeUnmount(() => {
 <template>
   <main class="editor-container">
     <div class="editor-window">
-      <TitleBar :sidebar-collapsed="sidebarCollapsed" @toggle-sidebar="sidebarCollapsed = !sidebarCollapsed" />
+      <TitleBar
+        :sidebar-collapsed="sidebarCollapsed"
+        :git-summary="git.summary"
+        :git-active="appView.isGitView"
+        @toggle-sidebar="sidebarCollapsed = !sidebarCollapsed"
+        @toggle-git="appView.toggleGit()"
+      />
 
       <div class="editor-body">
         <Sidebar :collapsed="sidebarCollapsed" @open-settings="showSettings = true" />
@@ -296,6 +327,9 @@ onBeforeUnmount(() => {
                与技能管理同级，独占主内容区；聊天区的输入框、权限卡等会话级元素都不渲染 -->
           <template v-else-if="appView.isArchiveView">
             <ArchiveManager />
+          </template>
+          <template v-else-if="appView.isGitView">
+            <GitView />
           </template>
           <template v-else>
             <div class="conversation-workspace">

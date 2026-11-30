@@ -19,3 +19,4 @@ export * from "./snapshot";
 export * from "./mcp";
 export * from "./lsp";
 export * from "./extensions";
+export * from "./git";

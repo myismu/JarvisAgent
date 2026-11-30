@@ -32,6 +32,13 @@ import type {
   Conflict,
   ConflictResolution,
   CustomWindowState,
+  GitCommitDetail,
+  GitDiffResponse,
+  GitLogResponse,
+  GitOpResult,
+  GitRefsResponse,
+  GitRepoSummary,
+  GitStatusResponse,
   ImageCompressConfig,
   JarvisResult,
   LspSettings,
@@ -478,6 +485,55 @@ export interface CommandMap {
     args: { language: string; workspaceRoot?: string | null };
     result: LspStatusResponse;
   };
+
+  // === Git 可视化管理 ===
+  git_repo_summary: { args: { workingDir: string }; result: GitRepoSummary };
+  git_status: { args: { workingDir: string }; result: GitStatusResponse };
+  git_working_diff: {
+    args: { workingDir: string; path: string; staged: boolean; untracked: boolean };
+    result: GitDiffResponse;
+  };
+  git_refs: { args: { workingDir: string }; result: GitRefsResponse };
+  git_log: {
+    args: {
+      workingDir: string;
+      branch?: string | null;
+      search?: string | null;
+      limit?: number | null;
+      skip?: number | null;
+    };
+    result: GitLogResponse;
+  };
+  git_commit_detail: { args: { workingDir: string; hash: string }; result: GitCommitDetail };
+  git_commit_file_diff: {
+    args: { workingDir: string; hash: string; path: string };
+    result: GitDiffResponse;
+  };
+  git_stage_files: { args: { workingDir: string; paths: string[] }; result: GitOpResult };
+  git_unstage_files: { args: { workingDir: string; paths: string[] }; result: GitOpResult };
+  git_stage_all: { args: { workingDir: string }; result: GitOpResult };
+  git_unstage_all: { args: { workingDir: string }; result: GitOpResult };
+  git_discard_file: {
+    args: { workingDir: string; path: string; untracked: boolean };
+    result: GitOpResult;
+  };
+  git_commit: { args: { workingDir: string; message: string }; result: GitOpResult };
+  git_checkout_branch: {
+    args: { workingDir: string; branch: string; isRemote: boolean };
+    result: GitOpResult;
+  };
+  git_create_branch: {
+    args: {
+      workingDir: string;
+      name: string;
+      startPoint?: string | null;
+      checkout: boolean;
+    };
+    result: GitOpResult;
+  };
+  git_push: { args: { workingDir: string }; result: GitOpResult };
+  git_pull: { args: { workingDir: string }; result: GitOpResult };
+  git_fetch: { args: { workingDir: string }; result: GitOpResult };
 }
 
 export type CommandName = keyof CommandMap;

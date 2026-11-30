@@ -36,6 +36,10 @@ use crate::command::permission::{
 use crate::command::prompt::{PromptDetail, PromptMeta};
 use crate::command::session::SessionThinkingSnapshot;
 use crate::command::tool::ToolMeta;
+use crate::core::git::{
+    GitBranchItem, GitCommitDetail, GitCommitFile, GitDiffResponse, GitFileChange, GitLogCommit,
+    GitLogResponse, GitOpResult, GitRefsResponse, GitRepoSummary, GitStatusResponse,
+};
 use crate::core::lsp::{ActiveLspInstanceView, LspInstallProgressEvent};
 use crate::core::mcp::{
     CachedPromptArgument, McpImportItemResult, McpIsolation, McpPromptMessageView,
@@ -255,6 +259,18 @@ fn render_contracts_ts() -> String {
         LspInstallProgressEvent::decl(),
         LspLanguageStatusView::decl(),
         LspStatusResponse::decl(),
+        // Git 可视化契约（core/git/types.rs）
+        GitRepoSummary::decl(),
+        GitFileChange::decl(),
+        GitStatusResponse::decl(),
+        GitDiffResponse::decl(),
+        GitBranchItem::decl(),
+        GitRefsResponse::decl(),
+        GitLogCommit::decl(),
+        GitLogResponse::decl(),
+        GitCommitFile::decl(),
+        GitCommitDetail::decl(),
+        GitOpResult::decl(),
         ResolveUserQuestionResult::decl(),
         // 统一跨端命令错误契约（infra/types/error.rs）
         ErrorCode::decl(),

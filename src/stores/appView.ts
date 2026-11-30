@@ -23,6 +23,8 @@ export const useAppViewStore = defineStore("appView", () => {
   const isExtensionsView = computed(() => activeView.value === "extensions");
   // 归档管理视图（列出已归档会话，支持恢复与彻底删除）
   const isArchiveView = computed(() => activeView.value === "archive");
+  // Git 可视化管理视图（工作区变更、提交历史拓扑图、分支管理）
+  const isGitView = computed(() => activeView.value === "git");
 
   function setView(view: AppView) {
     activeView.value = view;
@@ -49,16 +51,28 @@ export const useAppViewStore = defineStore("appView", () => {
     activeView.value = activeView.value === "archive" ? "chat" : "archive";
   }
 
+  function showGit() {
+    activeView.value = "git";
+  }
+
+  /** 再次点击标题栏 Git 徽标时回到对话视图 */
+  function toggleGit() {
+    activeView.value = activeView.value === "git" ? "chat" : "git";
+  }
+
   return {
     activeView,
     isChatView,
     isExtensionsView,
     isArchiveView,
+    isGitView,
     setView,
     showChat,
     showExtensions,
     toggleExtensions,
     showArchive,
     toggleArchive,
+    showGit,
+    toggleGit,
   };
 });
