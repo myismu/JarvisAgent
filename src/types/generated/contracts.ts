@@ -231,7 +231,11 @@ reflectionMode: string,
 /**
  * 用户自定义 max_tokens（覆盖模型注册表默认值），None 表示使用注册表值
  */
-maxTokens?: number | null, };
+maxTokens?: number | null,
+/**
+ * 用户指定的思考深度档位（如 "low" / "medium" / "high" / "xhigh" / "max"），None 表示跟随模型默认
+ */
+thinkingEffort?: string | null, };
 
 export type ModelProfile = { id: string, name: string, config: AgentConfig, };
 
@@ -505,6 +509,10 @@ maxTokens: number,
  * 最大上下文窗口 token 数
  */
 maxContextTokens?: number,
+/**
+ * 官方上下文窗口分档（升序，单位 token；空数组表示官方无分档）
+ */
+contextWindowTiers?: Array<number>,
 /**
  * 备注说明
  */

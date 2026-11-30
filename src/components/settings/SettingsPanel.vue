@@ -289,7 +289,8 @@
                     <template v-if="mainModelCaps">
                       <span v-if="mainModelCaps.thinking" class="badge badge-think">{{ t('settings.profileEditor.thinking') }}</span>
                       <span v-if="mainModelCaps.vision" class="badge badge-ok">{{ t('settings.profileEditor.vision') }}</span>
-                      <span class="badge badge-info">{{ t('settings.profileEditor.outputTokens', { count: mainModelCaps.maxTokens.toLocaleString() }) }}</span>
+                      <span v-if="mainModelCaps.maxContextTokens" class="badge badge-info">{{ t('settings.profileEditor.contextTokens', { count: formatTokenCompact(mainModelCaps.maxContextTokens) }) }}</span>
+                      <span class="badge badge-info">{{ t('settings.profileEditor.outputTokens', { count: formatTokenCompact(mainModelCaps.maxTokens) }) }}</span>
                     </template>
                   </div>
                   <!-- 生命周期提示：退役=红色阻断，即将下线=黄色告警，未能验证/旧名=中性说明 -->
@@ -299,16 +300,23 @@
                     :class="'hint-' + editingMainStatus"
                   >{{ statusHint(editingMainStatus) }}</div>
                   <div class="setting-item" v-if="mainModelCaps !== null">
-                    <label>输出上限 (max_tokens)</label>
-                    <input
-                      type="number"
-                      v-model.number="editingProfile.config.maxTokens"
-                      :placeholder="String(mainModelCaps?.maxTokens ?? '')"
-                      min="1"
-                      :max="mainModelCaps?.maxTokens || 32768"
-                      step="1"
-                    />
-                    <div class="setting-desc">留空使用模型默认值（{{ mainModelCaps?.maxTokens?.toLocaleString() ?? '未知' }}），填写则覆盖</div>
+                    <label>{{ t('settings.profileEditor.maxTokensLabel') }}</label>
+                    <select
+                      :value="editingProfile.config.maxTokens ?? ''"
+                      @change="editingProfile.config.maxTokens = ($event.target as HTMLSelectElement).value === '' ? null : Number(($event.target as HTMLSelectElement).value)"
+                    >
+                      <option value="">
+                        {{
+                          mainModelCaps?.maxTokens
+                            ? t('settings.profileEditor.followModelDefaultWithValue', { count: formatTokenCompact(mainModelCaps.maxTokens) })
+                            : t('settings.profileEditor.followModelDefault')
+                        }}
+                      </option>
+                      <option v-for="opt in maxTokenOptions" :key="opt.value" :value="opt.value">
+                        {{ opt.label }}
+                      </option>
+                    </select>
+                    <div class="setting-desc">{{ t('settings.profileEditor.maxTokensDesc') }}</div>
                   </div>
                 </div>
                 <div class="setting-item">
@@ -338,17 +346,61 @@
                 </div>
 
                 <div v-show="showAdvanced" class="advanced-content">
-                  <div class="setting-item">
-                    <label>温度 (Temp)</label>
-                    <input type="number" v-model.number="editingProfile.config.temperature" step="0.1" min="0" max="2" />
+                  <!-- 思考深度档位：仅当注册表声明了 thinkingEffortValues 时展示 -->
+                  <div class="setting-item" v-if="thinkingEffortOptions.length > 0">
+                    <label>{{ t('settings.profileEditor.thinkingEffort') }}</label>
+                    <select
+                      :value="editingProfile.config.thinkingEffort ?? ''"
+                      @change="editingProfile.config.thinkingEffort = ($event.target as HTMLSelectElement).value || null"
+                    >
+                      <option value="">{{ t('settings.profileEditor.thinkingEffortDefault') }}</option>
+                      <option v-for="level in thinkingEffortOptions" :key="level" :value="level">
+                        {{ level }}
+                      </option>
+                    </select>
+                    <div class="setting-desc">{{ t('settings.profileEditor.thinkingEffortDesc') }}</div>
                   </div>
-                  <div class="setting-item">
+
+                  <!-- 采样参数禁用提示：与后端 request_builder 剥离策略保持一致 -->
+                  <div v-if="!samplingParamsSupported" class="setting-desc sampling-locked-hint">
+                    {{ t('settings.profileEditor.samplingParamsUnsupported') }}
+                  </div>
+
+                  <div class="setting-item" :class="{ 'is-disabled': !samplingParamsSupported }">
+                    <label>{{ t('settings.profileEditor.temperature') }}</label>
+                    <input
+                      type="number"
+                      v-model.number="editingProfile.config.temperature"
+                      step="0.1"
+                      min="0"
+                      max="2"
+                      :disabled="!samplingParamsSupported"
+                    />
+                  </div>
+                  <div class="setting-item" :class="{ 'is-disabled': !samplingParamsSupported }">
                     <label>Top-P</label>
-                    <input type="number" v-model.number="editingProfile.config.topP" step="0.1" min="0" max="1" />
+                    <input
+                      type="number"
+                      v-model.number="editingProfile.config.topP"
+                      step="0.1"
+                      min="0"
+                      max="1"
+                      :disabled="!samplingParamsSupported"
+                    />
                   </div>
-                  <div class="setting-item" v-if="editingProfile.config.apiFormat === 'anthropic'">
+                  <div
+                    class="setting-item"
+                    :class="{ 'is-disabled': !samplingParamsSupported }"
+                    v-if="editingProfile.config.apiFormat === 'anthropic'"
+                  >
                     <label>Top-K</label>
-                    <input type="number" v-model.number="editingProfile.config.topK" step="1" min="0" />
+                    <input
+                      type="number"
+                      v-model.number="editingProfile.config.topK"
+                      step="1"
+                      min="0"
+                      :disabled="!samplingParamsSupported"
+                    />
                   </div>
                 </div>
               </div>
@@ -443,6 +495,10 @@ const {
   deleteConfirm,
   editingProfile,
   mainModelCaps,
+  samplingParamsSupported,
+  thinkingEffortOptions,
+  maxTokenOptions,
+  formatTokenCompact,
   retiredBlockers,
   retiredBlockLines,
   editingMainStatus,
@@ -849,6 +905,24 @@ const resetDefaultWindows = async () => {
 .setting-item .setting-desc {
   flex-basis: 100%;
   order: 99;
+}
+
+.setting-item.is-disabled {
+  opacity: 0.55;
+}
+
+.setting-item.is-disabled input:disabled {
+  cursor: not-allowed;
+  background-color: var(--bg-hover);
+}
+
+.sampling-locked-hint {
+  margin: 8px 2px 4px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  font-size: 0.78rem;
 }
 
 /* 嵌套设置行（预设页 max_tokens）与能力徽章：独占一整行，左基线严格对齐 */

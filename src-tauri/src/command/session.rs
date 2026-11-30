@@ -412,6 +412,67 @@ pub async fn set_session_thinking_enabled(
     Ok(snapshot)
 }
 
+/// 读取当前会话的上下文窗口上限覆盖（None 表示跟随模型注册表最大值）
+#[tauri::command]
+pub async fn get_session_context_window(
+    session_id: String,
+    session_manager: tauri::State<'_, SessionManager>,
+) -> Result<Option<u32>, CommandError> {
+    let ctx = session_manager.get_or_create(&session_id).await;
+    Ok(ctx.context_window_override())
+}
+
+/// 设置当前会话的上下文窗口上限覆盖（None 或 0 表示恢复跟随模型最大值）
+#[tauri::command]
+pub async fn set_session_context_window(
+    session_id: String,
+    max_context_tokens: Option<u32>,
+    session_manager: tauri::State<'_, SessionManager>,
+) -> Result<Option<u32>, CommandError> {
+    let normalized = max_context_tokens.filter(|v| *v > 0);
+    let ctx = session_manager.get_or_create(&session_id).await;
+    ctx.set_context_window_override(normalized);
+    // 若会话尚未首次落库，内存态已生效，等首条消息落库后即可持久化；已落库则立即写盘
+    if let Err(e) = session::update_session_max_context_tokens(&session_id, normalized) {
+        eprintln!(
+            "[JARVIS] 会话 {} 上下文上限落库跳过/失败（可能尚未创建）：{}",
+            session_id, e
+        );
+    }
+    Ok(normalized)
+}
+
+/// 读取当前会话的思考强度覆盖（None 表示跟随预设默认或模型注册表默认）
+#[tauri::command]
+pub async fn get_session_thinking_effort(
+    session_id: String,
+    session_manager: tauri::State<'_, SessionManager>,
+) -> Result<Option<String>, CommandError> {
+    let ctx = session_manager.get_or_create(&session_id).await;
+    Ok(ctx.thinking_effort_override())
+}
+
+/// 设置当前会话的思考强度覆盖（None 或空串表示恢复默认）
+#[tauri::command]
+pub async fn set_session_thinking_effort(
+    session_id: String,
+    thinking_effort: Option<String>,
+    session_manager: tauri::State<'_, SessionManager>,
+) -> Result<Option<String>, CommandError> {
+    let normalized = thinking_effort
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let ctx = session_manager.get_or_create(&session_id).await;
+    ctx.set_thinking_effort_override(normalized.clone());
+    if let Err(e) = session::update_session_thinking_effort(&session_id, normalized.as_deref()) {
+        eprintln!(
+            "[JARVIS] 会话 {} 思考强度落库跳过/失败（可能尚未创建）：{}",
+            session_id, e
+        );
+    }
+    Ok(normalized)
+}
+
 #[tauri::command]
 pub async fn get_session_context_snapshot(
     session_id: String,

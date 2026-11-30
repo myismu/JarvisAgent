@@ -293,6 +293,7 @@ pub async fn run_subagent(params: SubagentRunParams) -> (String, u64, u64) {
                 tools: tools.clone(),
                 max_tokens,
                 should_think,
+                thinking_effort: cfg.thinking_effort.clone(),
                 temperature: cfg.temperature,
                 top_p: cfg.top_p,
                 top_k: cfg.top_k,
@@ -629,7 +630,8 @@ pub async fn run_subagent(params: SubagentRunParams) -> (String, u64, u64) {
             messages.push(Message::User {
                 content: Content::Multiple(tool_results),
             });
-            let window = crate::infra::llm::context_budget::resolve_context_window(&model_id);
+            let window =
+                crate::infra::llm::context_budget::resolve_context_window(&model_id, None);
             let output_budget =
                 crate::infra::llm::context_budget::resolve_output_budget(&model_id, cfg.max_tokens);
             let trigger =

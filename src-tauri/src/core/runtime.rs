@@ -20,7 +20,7 @@
 //! - `SessionManager::get_or_create()` 会自动从 SQLite 加载历史数据
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard as StdMutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::{watch, Mutex, RwLock};
@@ -185,6 +185,11 @@ pub struct SessionContext {
     /// v14 起没有"未表态"状态——初值在会话第一条消息时由 pipeline 按
     /// "设置默认 + 模型能力"解析并落库，此后只由用户在界面上拨动。
     pub thinking_mode: Mutex<bool>,
+    /// 会话级上下文窗口上限覆盖（原子整数：0 表示未覆盖、跟随模型注册表最大值；>0 表示用户选定档位）。
+    /// 使用无锁 AtomicU32，便于同步路径（快照构建）和异步路径（压缩判据、命令更新）统一读取。
+    pub max_context_tokens_override: AtomicU32,
+    /// 会话级思考强度覆盖（同步锁保护，None 表示跟随预设默认或模型注册表默认）。
+    pub thinking_effort_override: StdMutex<Option<String>>,
     /// **本轮**最终生效的思考状态（由主 Agent 的裁决层写入）。
     ///
     /// 子 Agent 用它**继承主 Agent 的档位**，而不是各自按全局 `agent_audience` 重新推导——
@@ -286,6 +291,8 @@ impl SessionContext {
             agent_audience: Mutex::new("developer".to_string()),
             agent_work_mode: Mutex::new("edit".to_string()),
             thinking_mode: Mutex::new(false),
+            max_context_tokens_override: AtomicU32::new(0),
+            thinking_effort_override: StdMutex::new(None),
             turn_think: Mutex::new(None),
             read_file_paths: Mutex::new(Vec::new()),
             read_file_fingerprints: Mutex::new(HashMap::new()),
@@ -299,6 +306,40 @@ impl SessionContext {
             system_prompt_cache: Mutex::new(None),
             tool_filter: Mutex::new(None),
             run_wait_intervals: StdMutex::new(Vec::new()),
+        }
+    }
+
+    /// 读取会话级上下文窗口上限覆盖（None = 跟随模型注册表最大值）
+    pub fn context_window_override(&self) -> Option<u32> {
+        let raw = self.max_context_tokens_override.load(Ordering::Relaxed);
+        if raw > 0 {
+            Some(raw)
+        } else {
+            None
+        }
+    }
+
+    /// 设置会话级上下文窗口上限覆盖（None 或 0 表示恢复跟随模型最大值）
+    pub fn set_context_window_override(&self, value: Option<u32>) {
+        self.max_context_tokens_override
+            .store(value.unwrap_or(0), Ordering::Relaxed);
+    }
+
+    /// 读取会话级思考强度覆盖（None = 跟随预设/模型默认）
+    pub fn thinking_effort_override(&self) -> Option<String> {
+        self.thinking_effort_override
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+    }
+
+    /// 设置会话级思考强度覆盖（None 或空串表示恢复默认）
+    pub fn set_thinking_effort_override(&self, value: Option<String>) {
+        let normalized = value
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if let Ok(mut guard) = self.thinking_effort_override.lock() {
+            *guard = normalized;
         }
     }
 
@@ -572,6 +613,8 @@ struct SessionBootstrapData {
     audience: String,
     workspace: Option<std::path::PathBuf>,
     thinking_mode: bool,
+    max_context_tokens_override: Option<u32>,
+    thinking_effort_override: Option<String>,
 }
 
 /// 在阻塞线程池内同步读取配置、历史消息与会话元数据。
@@ -603,6 +646,8 @@ fn load_session_bootstrap(session_id: &str) -> SessionBootstrapData {
         .is_some();
 
     // 3. 会话级运行偏好覆盖：落库非 NULL 则以落库值为准
+    let mut max_context_tokens_override: Option<u32> = None;
+    let mut thinking_effort_override: Option<String> = None;
     if let Ok(runtime_prefs) = crate::core::session::get_session_runtime_prefs(session_id) {
         if let Some(mode) = runtime_prefs.work_mode {
             work_mode = mode;
@@ -630,6 +675,8 @@ fn load_session_bootstrap(session_id: &str) -> SessionBootstrapData {
         if let Some(aud) = runtime_prefs.agent_audience {
             audience = aud;
         }
+        max_context_tokens_override = runtime_prefs.max_context_tokens_override;
+        thinking_effort_override = runtime_prefs.thinking_effort_override;
     }
 
     let (workspace, thinking_mode) = if let Some(meta) = meta {
@@ -648,6 +695,8 @@ fn load_session_bootstrap(session_id: &str) -> SessionBootstrapData {
         audience,
         workspace,
         thinking_mode,
+        max_context_tokens_override,
+        thinking_effort_override,
     }
 }
 
@@ -980,6 +1029,8 @@ impl SessionManager {
                             audience: "developer".to_string(),
                             workspace: None,
                             thinking_mode: false,
+                            max_context_tokens_override: None,
+                            thinking_effort_override: None,
                         }
                     });
 
@@ -992,6 +1043,8 @@ impl SessionManager {
             }
             *ctx.workspace.lock().await = bootstrap.workspace.clone();
             *ctx.thinking_mode.lock().await = bootstrap.thinking_mode;
+            ctx.set_context_window_override(bootstrap.max_context_tokens_override);
+            ctx.set_thinking_effort_override(bootstrap.thinking_effort_override);
 
             // 挂载项目后把该项目的授权账本注入内存（用户此前点过的「本项目允许」自动生效）
             if let Some(root) = bootstrap.workspace {

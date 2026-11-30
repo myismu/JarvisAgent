@@ -469,7 +469,12 @@ async fn call_llm_non_stream(
                 top_p: None,
             };
             // 工具/辅助调用不需要深度思考，显式关闭（避免 DeepSeek 等默认开启的模型浪费 token）
-            crate::infra::llm::registry::apply_thinking_for_model(&mut openai_req, model_id, false);
+            crate::infra::llm::registry::apply_thinking_for_model(
+                &mut openai_req,
+                model_id,
+                false,
+                None,
+            );
             (serde_json::to_value(openai_req).unwrap(), true)
         }
         ApiFormat::Anthropic => (serde_json::to_value(request_body).unwrap(), false),

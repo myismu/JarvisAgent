@@ -114,33 +114,32 @@ const endpointPreview = computed(() => {
 
     <div class="card-footer">
       <div class="footer-left">
+        <!-- 单按钮启停切换：未运行时显示「启动」，运行中显示「关闭」 -->
         <button
+          v-if="!isRunning"
           type="button"
           class="ctrl-btn primary-soft"
           :disabled="!server.enabled || restarting"
           @click="emit('restart', server.name)"
         >
-          <svg v-if="!isRunning" viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round">
+          <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round">
             <polygon points="5 3 19 12 5 21 5 3"></polygon>
           </svg>
-          <svg v-else viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2.1" fill="none" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="23 4 23 10 17 10"></polyline>
-            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
-          </svg>
-          <span>{{ restarting ? t('extensions.mcp.status.starting') : t('extensions.mcp.startOrRestart') }}</span>
+          <span>{{ restarting ? t('extensions.mcp.status.starting') : t('extensions.mcp.start') }}</span>
         </button>
 
         <button
+          v-else
           type="button"
           class="ctrl-btn stop-btn"
-          :disabled="!isRunning"
+          :disabled="restarting"
           :title="t('extensions.mcp.stopTooltip')"
           @click="emit('stop', server.name)"
         >
           <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor">
             <rect x="6" y="6" width="12" height="12" rx="2"></rect>
           </svg>
-          <span>{{ t('extensions.mcp.stop') }}</span>
+          <span>{{ t('extensions.mcp.close') }}</span>
         </button>
       </div>
 

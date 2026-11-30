@@ -99,6 +99,22 @@ const {
   isThinkingForced,
   canModelThink,
   canModelVision,
+  activeProfileBadge,
+  hoveredProfile,
+  hoveredProfileId,
+  submenuTopPx,
+  hoveredContextWindowOptions,
+  hoveredContextWindowLabel,
+  hoveredThinkingEffortValues,
+  isHoveredActiveProfile,
+  hasHoveredSubmenuContent,
+  isHoveredContextActive,
+  isHoveredEffortActive,
+  onProfileItemEnter,
+  cancelSubmenuClose,
+  scheduleSubmenuClose,
+  selectHoveredContextWindow,
+  selectHoveredThinkingEffort,
   isThinkingActive,
   thinkingSaving,
   thinkingToggleDisabled,
@@ -474,20 +490,96 @@ const handleRecallEdit = async () => {
             class="profile-btn"
             @click="showWorkModeMenu = false; showOptionsMenu = false; showProfileMenu = !showProfileMenu; showProfileMenu && openProfileMenuLayout()"
           >
-            {{ appConfig?.profiles.find((p) => p.id === appConfig?.activeProfileId)?.name || t('input.selectModel') }}
+            <span>{{ appConfig?.profiles.find((p) => p.id === appConfig?.activeProfileId)?.name || t('input.selectModel') }}</span>
+            <span v-if="activeProfileBadge" class="profile-btn-badge">{{ activeProfileBadge }}</span>
             <svg viewBox="0 0 24 24" width="11" height="11" stroke="currentColor" stroke-width="2" fill="none"><polyline points="6 9 12 15 18 9"></polyline></svg>
           </button>
 
-          <div v-if="showProfileMenu" class="profile-menu" ref="profileMenuRef">
+          <div v-if="showProfileMenu" class="profile-menu-shell" @mouseleave="scheduleSubmenuClose">
+            <div class="profile-menu" ref="profileMenuRef">
+              <div
+                v-for="profile in appConfig?.profiles"
+                :key="profile.id"
+                class="profile-menu-item"
+                :class="{
+                  active: appConfig?.activeProfileId === profile.id,
+                  hovered: hoveredProfileId === profile.id
+                }"
+                @mouseenter="onProfileItemEnter(profile.id, $event)"
+                @click="switchProfile(profile.id)"
+              >
+                <div class="profile-menu-name">{{ profile.name }}</div>
+                <div class="profile-menu-model">{{ profile.config.mainModel }}</div>
+                <svg class="profile-item-arrow" viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2" fill="none" aria-hidden="true">
+                  <polyline points="9 6 15 12 9 18"></polyline>
+                </svg>
+              </div>
+            </div>
+
+            <!-- 悬停右侧级联子面板：展示被悬停模型的官方上下文窗口与思考强度（厂商原文） -->
             <div
-              v-for="profile in appConfig?.profiles"
-              :key="profile.id"
-              class="profile-menu-item"
-              :class="{ active: appConfig?.activeProfileId === profile.id }"
-              @click="switchProfile(profile.id)"
+              v-if="hoveredProfile && hasHoveredSubmenuContent"
+              class="profile-submenu"
+              :style="{ top: `${submenuTopPx}px` }"
+              @mouseenter="cancelSubmenuClose"
+              @mouseleave="scheduleSubmenuClose"
+              @click.stop
             >
-              <div class="profile-menu-name">{{ profile.name }}</div>
-              <div class="profile-menu-model">{{ profile.config.mainModel }}</div>
+              <!-- 1. 上下文窗口：有官方分档时显示分段切换，无分档时只读展示 -->
+              <div v-if="hoveredContextWindowOptions.length > 0" class="profile-control-block">
+                <div class="profile-control-header">
+                  <span class="profile-control-label">{{ t('input.contextWindowLabel') }}</span>
+                </div>
+                <div class="profile-control-segmented">
+                  <button
+                    v-for="opt in hoveredContextWindowOptions"
+                    :key="String(opt.value)"
+                    type="button"
+                    class="profile-seg-btn"
+                    :class="{ active: isHoveredContextActive(opt.value) }"
+                    @click="selectHoveredContextWindow(opt.value)"
+                  >
+                    {{ opt.label }}
+                  </button>
+                </div>
+              </div>
+              <div v-else-if="hoveredContextWindowLabel" class="profile-control-readonly">
+                <span class="profile-control-label">{{ t('input.contextWindowLabel') }}</span>
+                <span class="profile-control-value">{{ hoveredContextWindowLabel }}</span>
+              </div>
+
+              <!-- 2. 思考强度：按被悬停模型注册表 thinkingEffortValues 动态渲染厂商原文 -->
+              <div
+                v-if="hoveredThinkingEffortValues.length > 0"
+                class="profile-control-block"
+                :class="{ 'is-disabled': isHoveredActiveProfile && !isThinkingActive && !isThinkingForced }"
+              >
+                <div class="profile-control-header">
+                  <span class="profile-control-label">{{ t('input.thinkingEffortLabel') }}</span>
+                </div>
+                <div class="profile-control-segmented">
+                  <button
+                    type="button"
+                    class="profile-seg-btn"
+                    :class="{ active: isHoveredEffortActive(null) }"
+                    :disabled="isHoveredActiveProfile && !isThinkingActive && !isThinkingForced"
+                    @click="selectHoveredThinkingEffort(null)"
+                  >
+                    {{ t('input.effortDefault') }}
+                  </button>
+                  <button
+                    v-for="level in hoveredThinkingEffortValues"
+                    :key="level"
+                    type="button"
+                    class="profile-seg-btn"
+                    :class="{ active: isHoveredEffortActive(level) }"
+                    :disabled="isHoveredActiveProfile && !isThinkingActive && !isThinkingForced"
+                    @click="selectHoveredThinkingEffort(level)"
+                  >
+                    {{ level }}
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -498,7 +590,6 @@ const handleRecallEdit = async () => {
             class="work-mode-btn"
             @click="showProfileMenu = false; showOptionsMenu = false; showWorkModeMenu = !showWorkModeMenu"
           >
-            <span class="work-mode-dot" :class="currentWorkMode"></span>
             <span class="work-mode-label">{{ t('settings.general.' + currentWorkMode) }}</span>
             <svg viewBox="0 0 24 24" width="10" height="10" stroke="currentColor" stroke-width="2" fill="none"><polyline points="6 9 12 15 18 9"></polyline></svg>
           </button>
@@ -512,7 +603,6 @@ const handleRecallEdit = async () => {
                 :class="{ active: currentWorkMode === mode }"
                 @click="applyWorkMode(mode)"
               >
-                <span class="work-mode-dot" :class="mode"></span>
                 <div class="work-mode-menu-text">
                   <div class="work-mode-menu-name">{{ t('settings.general.' + mode) }}</div>
                   <div class="work-mode-menu-desc">{{ t('settings.general.' + mode + 'DescShort') }}</div>
@@ -841,10 +931,16 @@ const handleRecallEdit = async () => {
   border-color: transparent;
 }
 
-.profile-menu {
+.profile-menu-shell {
   position: absolute;
   bottom: calc(100% + 12px);
   left: 0;
+  z-index: 100;
+  animation: popIn var(--transition-fast);
+}
+
+.profile-menu {
+  position: relative;
   background: var(--surface-strong);
   border: 1px solid color-mix(in srgb, var(--text-muted) 22%, transparent);
   border-radius: var(--radius-lg);
@@ -858,9 +954,40 @@ const handleRecallEdit = async () => {
   overflow-x: hidden;
   overscroll-behavior: contain; /* 滚到底不把滚动传给聊天区 */
   scrollbar-gutter: stable;     /* 有无滚动条时宽度不跳 */
-  z-index: 100;
-  animation: popIn var(--transition-fast);
   padding: 8px;
+}
+
+.profile-submenu {
+  position: absolute;
+  left: calc(100% + 6px);
+  top: 0;
+  min-width: 220px;
+  max-width: 300px;
+  background: var(--surface-strong);
+  border: 1px solid color-mix(in srgb, var(--text-muted) 22%, transparent);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  z-index: 101;
+}
+
+.profile-item-arrow {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-muted);
+  opacity: 0.45;
+  transition: opacity var(--transition-fast), transform var(--transition-fast);
+}
+
+.profile-menu-item:hover .profile-item-arrow,
+.profile-menu-item.hovered .profile-item-arrow {
+  opacity: 0.9;
+  transform: translate(2px, -50%);
 }
 
 @keyframes popIn {
@@ -910,6 +1037,103 @@ const handleRecallEdit = async () => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.profile-btn-badge {
+  font-size: 0.7rem;
+  font-weight: 500;
+  font-family: var(--font-mono);
+  color: var(--accent-blue);
+  background: color-mix(in srgb, var(--accent-blue) 10%, transparent);
+  padding: 1px 6px;
+  border-radius: 999px;
+  line-height: 1.4;
+}
+
+.profile-menu-controls {
+  margin-top: 6px;
+  padding: 8px 6px 2px;
+  border-top: 1px solid color-mix(in srgb, var(--text-muted) 16%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.profile-control-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.profile-control-block.is-disabled {
+  opacity: 0.48;
+}
+
+.profile-control-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.profile-control-readonly {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 2px;
+}
+
+.profile-control-label {
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.profile-control-value {
+  font-size: 0.74rem;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  color: var(--text-main);
+}
+
+.profile-control-segmented {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  background: color-mix(in srgb, var(--text-muted) 8%, transparent);
+  padding: 3px;
+  border-radius: var(--radius-md);
+}
+
+.profile-seg-btn {
+  flex: 1 1 auto;
+  min-width: 38px;
+  height: 24px;
+  padding: 0 7px;
+  border: none;
+  border-radius: calc(var(--radius-md) - 2px);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.73rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
+  white-space: nowrap;
+}
+
+.profile-seg-btn:hover:not(:disabled) {
+  color: var(--text-main);
+  background: color-mix(in srgb, var(--text-muted) 10%, transparent);
+}
+
+.profile-seg-btn.active {
+  background: var(--surface-strong);
+  color: var(--accent-blue);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.profile-seg-btn:disabled {
+  cursor: not-allowed;
 }
 
 .toolbar-right {

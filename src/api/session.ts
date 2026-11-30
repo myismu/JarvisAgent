@@ -44,6 +44,14 @@ export const getSessionThinking = (id: string) => invokeTyped("get_session_think
 export const getPendingThinkingEnabled = () => invokeTyped("get_pending_thinking_enabled");
 export const setSessionThinkingEnabled = (id: string, enabled: boolean) =>
   invokeTyped("set_session_thinking_enabled", { id, enabled });
+export const getSessionContextWindow = (sessionId: string) =>
+  invokeTyped("get_session_context_window", { sessionId });
+export const setSessionContextWindow = (sessionId: string, maxContextTokens: number | null) =>
+  invokeTyped("set_session_context_window", { sessionId, maxContextTokens });
+export const getSessionThinkingEffort = (sessionId: string) =>
+  invokeTyped("get_session_thinking_effort", { sessionId });
+export const setSessionThinkingEffort = (sessionId: string, thinkingEffort: string | null) =>
+  invokeTyped("set_session_thinking_effort", { sessionId, thinkingEffort });
 export const getSessionContextSnapshot = (sessionId: string) =>
   invokeTyped("get_session_context_snapshot", { sessionId });
 export const getSessionUsage = (sessionId: string) =>

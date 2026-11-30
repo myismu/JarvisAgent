@@ -17,14 +17,19 @@ import {
   getActiveSessionId,
   getConfig,
   getModelCapabilities,
+  getSessionContextWindow,
+  getSessionThinkingEffort,
   saveConfig,
+  setSessionContextWindow,
+  setSessionThinkingEffort,
   updateSessionProfile,
 } from "../../api";
 import { useSessionStore } from "../../stores/session";
 import { useAgentStore } from "../../stores/agent";
 import { useThinkingMode } from "../useThinkingMode";
 import { isThinkingToggleDisabled, type ThinkingCaps } from "../../utils/thinking";
-import type { AppConfig, ModelProfile } from "../../types";
+import { formatTokenCompact } from "../settings/useProfilesEditor";
+import type { AppConfig, ModelCapabilities, ModelProfile } from "../../types";
 
 const MENU_GAP = 12;
 const MENU_SAFE_MARGIN = 12;
@@ -46,6 +51,159 @@ export function useProfileSwitcher() {
   const profileMenuRef = ref<HTMLElement | null>(null);
   const showProfileCacheWarning = ref(false);
   const pendingProfileId = ref<string | null>(null);
+  /** 切预设触发缓存二次确认时，暂存用户在右侧子面板中同时选中的上下文档位/思考强度 */
+  const pendingSwitchOverrides = ref<{
+    contextWindow?: number | null;
+    thinkingEffort?: string | null;
+  } | null>(null);
+
+  /** 按 modelId 缓存注册表能力，供模型列表悬停右侧子面板零延迟展示 */
+  const profileCapsCache = ref<Record<string, ModelCapabilities | null>>({});
+  const hoveredProfileId = ref<string | null>(null);
+  const submenuTopPx = ref(0);
+  let submenuCloseTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const prefetchAllProfileCaps = async () => {
+    const profiles = appConfig.value?.profiles ?? [];
+    const missing = [
+      ...new Set(profiles.map((p) => p.config.mainModel?.trim()).filter(Boolean) as string[]),
+    ].filter((id) => !(id in profileCapsCache.value));
+    if (missing.length === 0) return;
+
+    const results = await Promise.all(
+      missing.map(async (id) => {
+        try {
+          const caps = await getModelCapabilities(id);
+          return [id, caps] as const;
+        } catch {
+          return [id, null] as const;
+        }
+      }),
+    );
+    const next = { ...profileCapsCache.value };
+    for (const [id, caps] of results) {
+      next[id] = caps;
+    }
+    profileCapsCache.value = next;
+  };
+
+  const cancelSubmenuClose = () => {
+    if (submenuCloseTimer) {
+      clearTimeout(submenuCloseTimer);
+      submenuCloseTimer = null;
+    }
+  };
+
+  const scheduleSubmenuClose = () => {
+    cancelSubmenuClose();
+    submenuCloseTimer = setTimeout(() => {
+      hoveredProfileId.value = null;
+    }, 160);
+  };
+
+  const onProfileItemEnter = (profileId: string, event: MouseEvent) => {
+    cancelSubmenuClose();
+    hoveredProfileId.value = profileId;
+    const itemEl = event.currentTarget as HTMLElement | null;
+    const menuEl = profileMenuRef.value;
+    if (itemEl && menuEl) {
+      // 计算悬停项相对于滚动容器可视顶部的偏移，确保右侧子面板与悬停行对齐
+      const rawTop = itemEl.offsetTop - menuEl.scrollTop;
+      submenuTopPx.value = Math.max(0, rawTop);
+    }
+  };
+
+  const hoveredProfile = computed(
+    () => appConfig.value?.profiles.find((p) => p.id === hoveredProfileId.value) ?? null,
+  );
+
+  const hoveredProfileCaps = computed<ModelCapabilities | null>(() => {
+    const modelId = hoveredProfile.value?.config.mainModel?.trim();
+    if (!modelId) return null;
+    return profileCapsCache.value[modelId] ?? null;
+  });
+
+  const hoveredContextWindowOptions = computed(() => {
+    const tiers = [...(hoveredProfileCaps.value?.contextWindowTiers ?? [])].sort((a, b) => a - b);
+    if (tiers.length < 2) return [];
+    const maxTier = tiers[tiers.length - 1];
+    return tiers.map((v) => ({
+      value: v === maxTier ? null : v,
+      label: formatTokenCompact(v),
+    }));
+  });
+
+  const hoveredContextWindowLabel = computed(() => {
+    const maxCtx = hoveredProfileCaps.value?.maxContextTokens;
+    return maxCtx ? formatTokenCompact(maxCtx) : "";
+  });
+
+  const hoveredThinkingEffortValues = computed(() =>
+    (hoveredProfileCaps.value?.thinkingEffortValues ?? []).filter((level) => level !== "none"),
+  );
+
+  const isHoveredActiveProfile = computed(
+    () => !!hoveredProfile.value && hoveredProfile.value.id === appConfig.value?.activeProfileId,
+  );
+
+  /** 判断右侧子面板中上下文档位是否高亮（当前预设取会话覆盖值，非当前预设高亮最高档） */
+  const isHoveredContextActive = (value: number | null): boolean => {
+    if (isHoveredActiveProfile.value) {
+      return activeContextWindowOptionValue.value === value;
+    }
+    return value === null;
+  };
+
+  /** 判断右侧子面板中思考强度是否高亮（当前预设取会话覆盖值，非当前预设取其预设默认值） */
+  const isHoveredEffortActive = (level: string | null): boolean => {
+    if (isHoveredActiveProfile.value) {
+      return activeThinkingEffortValue.value === level;
+    }
+    const presetEffort = hoveredProfile.value?.config.thinkingEffort ?? null;
+    if (!presetEffort) return level === null;
+    return hoveredThinkingEffortValues.value.includes(presetEffort)
+      ? presetEffort === level
+      : level === null;
+  };
+
+  /** 判断悬停预设是否具有需要在右侧展示的上下文或思考强度信息 */
+  const hasHoveredSubmenuContent = computed(
+    () =>
+      hoveredContextWindowOptions.value.length > 0 ||
+      !!hoveredContextWindowLabel.value ||
+      hoveredThinkingEffortValues.value.length > 0,
+  );
+
+  /** 在右侧子面板点击上下文窗口：若是当前预设直接应用，否则顺带切换到该预设并应用 */
+  const selectHoveredContextWindow = async (tokens: number | null) => {
+    const target = hoveredProfile.value;
+    if (!target) return;
+    if (target.id === appConfig.value?.activeProfileId) {
+      await selectContextWindow(tokens);
+      return;
+    }
+    pendingSwitchOverrides.value = { contextWindow: tokens };
+    await switchProfile(target.id);
+  };
+
+  /** 在右侧子面板点击思考强度：若是当前预设直接应用，否则顺带切换到该预设并应用 */
+  const selectHoveredThinkingEffort = async (level: string | null) => {
+    const target = hoveredProfile.value;
+    if (!target) return;
+    if (target.id === appConfig.value?.activeProfileId) {
+      await selectThinkingEffort(level);
+      return;
+    }
+    pendingSwitchOverrides.value = { thinkingEffort: level };
+    await switchProfile(target.id);
+  };
+
+  watch(showProfileMenu, (open) => {
+    if (!open) {
+      cancelSubmenuClose();
+      hoveredProfileId.value = null;
+    }
+  });
 
   /** 切预设时撞到退役模型的阻断提示 */
   const retiredSwitchNotice = ref<{
@@ -64,11 +222,117 @@ export function useProfileSwitcher() {
     return t(key, { name: n.profileName, model: n.modelId });
   });
 
-  /** 模型思考与视觉能力（只影响 UI 投影，不决定后端下发参数） */
+  /** 模型思考、视觉与上下文窗口能力（只影响 UI 投影，不决定后端下发参数） */
   const modelThinkingCaps = ref<ThinkingCaps | null>(null);
+  const modelMaxContextTokens = ref<number | null>(null);
+  /** 注册表声明的官方上下文窗口分档（升序；空数组表示官方全窗口平价无分档） */
+  const modelContextWindowTiers = ref<number[]>([]);
+  /** 注册表声明的官方思考强度档位（已剔除仅用于关思考的 none） */
+  const modelThinkingEffortValues = ref<string[]>([]);
+  const contextWindowOverride = ref<number | null>(null);
+  const thinkingEffortOverride = ref<string | null>(null);
   const isThinkingForced = computed(() => modelThinkingCaps.value?.thinking_forced ?? false);
   const canModelThink = computed(() => modelThinkingCaps.value?.thinking ?? true);
   const canModelVision = ref(true);
+
+  /** 当前模型官方上下文窗口分档选项（完全由注册表 contextWindowTiers 驱动，绝不硬编码） */
+  const contextWindowOptions = computed(() => {
+    const tiers = modelContextWindowTiers.value;
+    if (tiers.length < 2) return [];
+    const maxTier = tiers[tiers.length - 1];
+    return tiers.map((v) => ({
+      // 最高档对应 null（跟随模型注册表最大值），低档位对应具体封顶 token 数
+      value: v === maxTier ? null : v,
+      label: formatTokenCompact(v),
+    }));
+  });
+
+  /** 模型无分档时的只读上下文窗口标签（如 "1M" / "200K"） */
+  const modelContextWindowLabel = computed(() => {
+    const maxCtx = modelMaxContextTokens.value;
+    return maxCtx ? formatTokenCompact(maxCtx) : "";
+  });
+
+  /** 当前会话级覆盖的上下文档位在当前模型下是否合法匹配（切模型后不匹配则高亮最高档） */
+  const activeContextWindowOptionValue = computed<number | null>(() => {
+    const ov = contextWindowOverride.value;
+    if (ov === null) return null;
+    const matched = contextWindowOptions.value.some((opt) => opt.value === ov);
+    return matched ? ov : null;
+  });
+
+  /** 当前会话级覆盖的思考强度在当前模型下是否合法匹配（切模型后不匹配则高亮默认） */
+  const activeThinkingEffortValue = computed<string | null>(() => {
+    const ov = thinkingEffortOverride.value;
+    if (!ov) return null;
+    return modelThinkingEffortValues.value.includes(ov) ? ov : null;
+  });
+
+  /** 思考强度直接展示厂商提供的原文（如 low / medium / high / xhigh / max） */
+  const effortShortLabel = (level: string): string => level;
+
+  /** 工具栏模型按钮右侧的极轻角标（仅当主动覆盖了上下文上限或思考强度时显现） */
+  const activeProfileBadge = computed(() => {
+    const parts: string[] = [];
+    if (activeContextWindowOptionValue.value !== null) {
+      parts.push(formatTokenCompact(activeContextWindowOptionValue.value));
+    }
+    if (
+      activeThinkingEffortValue.value !== null &&
+      (isThinkingActive.value || isThinkingForced.value)
+    ) {
+      parts.push(effortShortLabel(activeThinkingEffortValue.value));
+    }
+    return parts.join(" · ");
+  });
+
+  const syncSessionModelOverrides = async (sessionId: string | null) => {
+    if (!sessionId) {
+      contextWindowOverride.value = session.pendingContextWindow;
+      thinkingEffortOverride.value = session.pendingThinkingEffort;
+      return;
+    }
+    const [ctxRes, effortRes] = await Promise.allSettled([
+      getSessionContextWindow(sessionId),
+      getSessionThinkingEffort(sessionId),
+    ]);
+    contextWindowOverride.value = ctxRes.status === "fulfilled" ? ctxRes.value : null;
+    thinkingEffortOverride.value = effortRes.status === "fulfilled" ? effortRes.value : null;
+  };
+
+  const selectContextWindow = async (tokens: number | null) => {
+    contextWindowOverride.value = tokens;
+    if (session.activeSessionId) {
+      try {
+        await setSessionContextWindow(session.activeSessionId, tokens);
+      } catch (e) {
+        console.error("Failed to save session context window:", e);
+      }
+    } else {
+      session.pendingContextWindow = tokens;
+    }
+  };
+
+  const selectThinkingEffort = async (level: string | null) => {
+    thinkingEffortOverride.value = level;
+    if (session.activeSessionId) {
+      try {
+        await setSessionThinkingEffort(session.activeSessionId, level);
+      } catch (e) {
+        console.error("Failed to save session thinking effort:", e);
+      }
+    } else {
+      session.pendingThinkingEffort = level;
+    }
+  };
+
+  watch(
+    () => session.activeSessionId,
+    (sid) => {
+      void syncSessionModelOverrides(sid);
+    },
+    { immediate: true },
+  );
 
   const {
     isThinkingActive,
@@ -94,17 +358,28 @@ export function useProfileSwitcher() {
       const caps = await getModelCapabilities(modelId);
       if (caps) {
         canModelVision.value = caps.vision ?? true;
+        modelMaxContextTokens.value = caps.maxContextTokens ?? null;
+        modelContextWindowTiers.value = [...(caps.contextWindowTiers ?? [])].sort((a, b) => a - b);
+        modelThinkingEffortValues.value = (caps.thinkingEffortValues ?? []).filter(
+          (level) => level !== "none",
+        );
         modelThinkingCaps.value = {
           thinking: caps.thinking ?? true,
           thinking_forced: caps.thinkingForced ?? false,
         };
       } else {
         canModelVision.value = true;
+        modelMaxContextTokens.value = null;
+        modelContextWindowTiers.value = [];
+        modelThinkingEffortValues.value = [];
         modelThinkingCaps.value = { thinking: true, thinking_forced: false };
       }
     } catch (e) {
       console.error("Failed to check model capabilities:", e);
       canModelVision.value = true;
+      modelMaxContextTokens.value = null;
+      modelContextWindowTiers.value = [];
+      modelThinkingEffortValues.value = [];
       modelThinkingCaps.value = { thinking: true, thinking_forced: false };
     }
   };
@@ -164,7 +439,18 @@ export function useProfileSwitcher() {
       if (activeProfile) {
         await checkModelCapabilities(activeProfile.config.mainModel);
       }
+      if (pendingSwitchOverrides.value) {
+        const overrides = pendingSwitchOverrides.value;
+        pendingSwitchOverrides.value = null;
+        if ("contextWindow" in overrides) {
+          await selectContextWindow(overrides.contextWindow ?? null);
+        }
+        if ("thinkingEffort" in overrides) {
+          await selectThinkingEffort(overrides.thinkingEffort ?? null);
+        }
+      }
     } catch (e) {
+      pendingSwitchOverrides.value = null;
       console.error("Failed to switch profile:", e);
     }
   };
@@ -202,11 +488,12 @@ export function useProfileSwitcher() {
   };
 
   const openProfileMenuLayout = async () => {
+    void prefetchAllProfileCaps();
     await nextTick();
     const menu = profileMenuRef.value;
     if (!menu) return;
 
-    const btn = menu.parentElement?.querySelector<HTMLElement>(".profile-btn");
+    const btn = menu.closest(".profile-selector")?.querySelector<HTMLElement>(".profile-btn");
     if (btn) {
       const spaceAbove = btn.getBoundingClientRect().top - MENU_GAP - MENU_SAFE_MARGIN;
       const height = Math.max(120, Math.min(MENU_MAX_HEIGHT, Math.floor(spaceAbove)));
@@ -229,6 +516,31 @@ export function useProfileSwitcher() {
     isThinkingForced,
     canModelThink,
     canModelVision,
+    modelMaxContextTokens,
+    modelContextWindowLabel,
+    modelThinkingEffortValues,
+    contextWindowOptions,
+    activeContextWindowOptionValue,
+    activeThinkingEffortValue,
+    activeProfileBadge,
+    effortShortLabel,
+    selectContextWindow,
+    selectThinkingEffort,
+    hoveredProfile,
+    hoveredProfileId,
+    submenuTopPx,
+    hoveredContextWindowOptions,
+    hoveredContextWindowLabel,
+    hoveredThinkingEffortValues,
+    isHoveredActiveProfile,
+    hasHoveredSubmenuContent,
+    isHoveredContextActive,
+    isHoveredEffortActive,
+    onProfileItemEnter,
+    cancelSubmenuClose,
+    scheduleSubmenuClose,
+    selectHoveredContextWindow,
+    selectHoveredThinkingEffort,
     isThinkingActive,
     thinkingSaving,
     thinkingToggleDisabled,

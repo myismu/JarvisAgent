@@ -1540,6 +1540,22 @@ pub fn update_session_agent_audience(id: &str, audience: &str) -> Result<(), Str
     repository::update_session_agent_audience(id, audience)
 }
 
+/// 落库会话级上下文窗口上限覆盖（None = 跟随模型最大值）
+pub fn update_session_max_context_tokens(
+    id: &str,
+    max_context_tokens: Option<u32>,
+) -> Result<(), String> {
+    repository::update_session_max_context_tokens(id, max_context_tokens)
+}
+
+/// 落库会话级思考强度覆盖（None = 跟随预设/模型默认）
+pub fn update_session_thinking_effort(
+    id: &str,
+    thinking_effort: Option<&str>,
+) -> Result<(), String> {
+    repository::update_session_thinking_effort(id, thinking_effort)
+}
+
 /// 获取最后活跃的会话 ID
 pub fn get_last_active_session_id() -> Option<String> {
     repository::get_last_active_session_id()

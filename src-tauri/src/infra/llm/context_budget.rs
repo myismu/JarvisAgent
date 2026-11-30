@@ -42,13 +42,21 @@ pub const COMPACT_TRIGGER_PERCENT: usize = 85;
 /// 模型窗口未知时的兜底值（注册表补齐前的保守取值）
 pub const FALLBACK_CONTEXT_WINDOW: usize = 100_000;
 
-/// 解析模型上下文窗口：注册表 → 兜底常量
-pub fn resolve_context_window(model_id: &str) -> usize {
-    crate::infra::llm::registry::query_capabilities(model_id)
+/// 解析模型上下文窗口：用户覆盖（向上钳位至模型物理上限）> 注册表 → 兜底常量
+///
+/// 当用户在会话中主动选择了更小的上下文上限档位（如 200K）时，返回
+/// `min(user_override, model_window)`，避免会话中途切到小窗口模型时超出模型真实上限。
+pub fn resolve_context_window(model_id: &str, user_override: Option<u32>) -> usize {
+    let model_window = crate::infra::llm::registry::query_capabilities(model_id)
         .and_then(|capabilities| capabilities.max_context_tokens)
         .map(|value| value as usize)
         .filter(|value| *value > 0)
-        .unwrap_or(FALLBACK_CONTEXT_WINDOW)
+        .unwrap_or(FALLBACK_CONTEXT_WINDOW);
+
+    match user_override.map(|v| v as usize).filter(|v| *v > 0) {
+        Some(limit) => limit.min(model_window),
+        None => model_window,
+    }
 }
 
 /// 解析输出预算：用户覆盖 > 注册表 `max_tokens` > 常量兜底
@@ -111,9 +119,26 @@ mod tests {
     #[test]
     fn unknown_model_falls_back_to_default_window() {
         assert_eq!(
-            resolve_context_window("__no-such-model-in-registry__"),
+            resolve_context_window("__no-such-model-in-registry__", None),
             FALLBACK_CONTEXT_WINDOW
         );
+    }
+
+    #[test]
+    fn context_window_override_clamps_to_model_limit() {
+        // claude-opus-5 注册表上限为 1M，用户选 200K 时生效为 200K
+        assert_eq!(
+            resolve_context_window("claude-opus-5", Some(200_000)),
+            200_000
+        );
+        // 用户选 500K 但切到 200K 模型（claude-haiku-4-5）时，向上钳位至 200K
+        assert_eq!(
+            resolve_context_window("claude-haiku-4-5", Some(500_000)),
+            200_000
+        );
+        // 传入 0 或 None 时跟随模型默认上限
+        assert_eq!(resolve_context_window("claude-opus-5", Some(0)), 1_000_000);
+        assert_eq!(resolve_context_window("claude-opus-5", None), 1_000_000);
     }
 
     #[test]

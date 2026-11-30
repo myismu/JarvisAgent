@@ -19,6 +19,8 @@ import {
   getSessionContextSnapshot,
   setAgentReadOnly,
   setSessionApprovalMode,
+  setSessionContextWindow,
+  setSessionThinkingEffort,
   setSessionThinkingEnabled,
   setSessionWorkMode,
   updateSessionProfile,
@@ -210,6 +212,22 @@ export async function flushPendingSessionPrefs(sessionId: string): Promise<void>
       console.error("Failed to apply pending read-only flag:", e);
     }
     session.pendingReadOnly = null;
+  }
+  if (session.pendingContextWindow !== null) {
+    try {
+      await setSessionContextWindow(sessionId, session.pendingContextWindow);
+    } catch (e) {
+      console.error("Failed to apply pending context window:", e);
+    }
+    session.pendingContextWindow = null;
+  }
+  if (session.pendingThinkingEffort !== null) {
+    try {
+      await setSessionThinkingEffort(sessionId, session.pendingThinkingEffort);
+    } catch (e) {
+      console.error("Failed to apply pending thinking effort:", e);
+    }
+    session.pendingThinkingEffort = null;
   }
 }
 

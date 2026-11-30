@@ -195,7 +195,11 @@
         "maxTokens": 131072,
         "vision": true,
         "maxContextTokens": 1000000,
-        "notes": "2026-11-29 核对官方模型页：超低延迟与高并发子代理/分类/路由模型；1M 上下文 / 128K 输出；Adaptive Thinking 支持；输入 $0.10/1M 起（≤100K），输出 $0.50/1M 起。"
+        "notes": "2026-11-29 核对官方模型页：超低延迟与高并发子代理/分类/路由模型；1M 上下文 / 128K 输出；Adaptive Thinking 支持；输入 $0.10/1M 起（≤100K），输出 $0.50/1M 起。",
+        "contextWindowTiers": [
+          100000,
+          1000000
+        ]
       }
     },
     {
@@ -315,6 +319,10 @@
           "medium",
           "high",
           "max"
+        ],
+        "contextWindowTiers": [
+          200000,
+          1000000
         ]
       }
     },
@@ -354,6 +362,10 @@
           "medium",
           "high",
           "max"
+        ],
+        "contextWindowTiers": [
+          200000,
+          1000000
         ]
       }
     },
@@ -466,7 +478,11 @@
         "maxTokens": 131072,
         "vision": true,
         "maxContextTokens": 1050000,
-        "notes": "2026-11-29 核对 OpenAI 官方模型页：GPT-6.2 旗舰模型，面向复杂推理、编码与重型 Agent 工作流；1.05M 上下文 / 128K 输出；通过 reasoning_effort 调节推理强度，温度不可调。"
+        "notes": "2026-11-29 核对 OpenAI 官方模型页：GPT-6.2 旗舰模型，面向复杂推理、编码与重型 Agent 工作流；1.05M 上下文 / 128K 输出；通过 reasoning_effort 调节推理强度，温度不可调。",
+        "contextWindowTiers": [
+          272000,
+          1050000
+        ]
       }
     },
     {
@@ -490,7 +506,11 @@
         "maxTokens": 131072,
         "vision": true,
         "maxContextTokens": 1050000,
-        "notes": "2026-11-29 核对 OpenAI 官方模型页：GPT-6.2 通用平衡主力，适合日常开发与规模化 Agent 部署；1.05M 上下文 / 128K 输出；reasoning_effort 支持多档位。"
+        "notes": "2026-11-29 核对 OpenAI 官方模型页：GPT-6.2 通用平衡主力，适合日常开发与规模化 Agent 部署；1.05M 上下文 / 128K 输出；reasoning_effort 支持多档位。",
+        "contextWindowTiers": [
+          272000,
+          1050000
+        ]
       }
     },
     {
@@ -514,7 +534,11 @@
         "maxTokens": 131072,
         "vision": true,
         "maxContextTokens": 1050000,
-        "notes": "2026-11-29 核对 OpenAI 官方模型页：面向高速视觉推理与精准 Computer Use 优化；1.05M 上下文 / 128K 输出。"
+        "notes": "2026-11-29 核对 OpenAI 官方模型页：面向高速视觉推理与精准 Computer Use 优化；1.05M 上下文 / 128K 输出。",
+        "contextWindowTiers": [
+          272000,
+          1050000
+        ]
       }
     },
     {
@@ -538,7 +562,11 @@
         "maxTokens": 131072,
         "vision": true,
         "maxContextTokens": 1050000,
-        "notes": "2026-11-29 核对 OpenAI 官方模型页：GPT-6 系列低成本高吞吐档位，适合分类、提取与轻量 Agent 任务；1.05M 上下文 / 128K 输出。"
+        "notes": "2026-11-29 核对 OpenAI 官方模型页：GPT-6 系列低成本高吞吐档位，适合分类、提取与轻量 Agent 任务；1.05M 上下文 / 128K 输出。",
+        "contextWindowTiers": [
+          272000,
+          1050000
+        ]
       }
     },
     {
@@ -562,7 +590,11 @@
         "maxTokens": 131072,
         "notes": "GPT-5.6 旗舰档（裸名 gpt-5.6 是它的别名）；reasoning_effort 可选 none/low/medium/high/xhigh/max，省略则默认 medium；Responses API 另有独立的 reasoning.mode=standard|pro 旋钮，本仓库未接入；1.05M 上下文 / 128K 输出；输入 $4.00/1M（缓存 $0.40），输出 $20.00/1M；思考模式下温度不可调",
         "vision": true,
-        "maxContextTokens": 1050000
+        "maxContextTokens": 1050000,
+        "contextWindowTiers": [
+          272000,
+          1050000
+        ]
       }
     },
     {
@@ -586,7 +618,11 @@
         "maxTokens": 131072,
         "notes": "GPT-5.6 平衡档，日常生产流量的默认选择（约为 5.5 的一半成本）；档位与上下文同 Sol：reasoning_effort none/low/medium/high/xhigh/max（省略默认 medium），1.05M 上下文 / 128K 输出；输入 $2.00/1M（缓存 $0.20），输出 $12.00/1M",
         "vision": true,
-        "maxContextTokens": 1050000
+        "maxContextTokens": 1050000,
+        "contextWindowTiers": [
+          272000,
+          1050000
+        ]
       }
     },
     {
@@ -610,7 +646,11 @@
         "maxTokens": 131072,
         "notes": "GPT-5.6 低成本档，适合高吞吐的分类/抽取/初筛；档位与上下文同 Sol（reasoning_effort none/low/medium/high/xhigh/max，省略默认 medium），1.05M 上下文 / 128K 输出；**长上下文召回明显弱于 Sol/Terra**，不适合重文档/多文件场景；输入 $0.20/1M（缓存 $0.02），输出 $1.20/1M",
         "vision": true,
-        "maxContextTokens": 1050000
+        "maxContextTokens": 1050000,
+        "contextWindowTiers": [
+          272000,
+          1050000
+        ]
       }
     },
     {
@@ -633,7 +673,11 @@
         "maxTokens": 131072,
         "notes": "最新旗舰模型，适合编码和专业工作；reasoning_effort 可选 none/low/medium(默认)/high/xhigh；输入 $5.00/1M tokens（缓存 $0.50），输出 $30.00/1M tokens；参数表未给出上下文/最大输出，保留现有 128K 输出注册上限；思考模式下温度不可调",
         "vision": true,
-        "maxContextTokens": 1050000
+        "maxContextTokens": 1050000,
+        "contextWindowTiers": [
+          272000,
+          1050000
+        ]
       }
     },
     {
@@ -656,7 +700,11 @@
         "maxTokens": 131072,
         "notes": "最新旗舰 Pro 版，更多算力深度思考；参数表未单列 Pro 版，保留现有 128K 输出注册上限；仅支持 Responses API，不支持流式，思考模式下温度不可调；上下文窗口 1.05M（2026-09-17 核对，官方模型页）",
         "vision": true,
-        "maxContextTokens": 1050000
+        "maxContextTokens": 1050000,
+        "contextWindowTiers": [
+          272000,
+          1050000
+        ]
       }
     },
     {
@@ -679,7 +727,11 @@
         "maxTokens": 131072,
         "notes": "专业推理模型，reasoning_effort 可选 none(默认)/low/medium/high/xhigh；输入 $2.50/1M tokens（缓存 $0.25），输出 $15.00/1M tokens；参数表未给出上下文/最大输出，保留现有 128K 输出注册上限；思考模式下温度不可调",
         "vision": true,
-        "maxContextTokens": 1050000
+        "maxContextTokens": 1050000,
+        "contextWindowTiers": [
+          272000,
+          1050000
+        ]
       }
     },
     {
@@ -700,7 +752,11 @@
         "maxTokens": 131072,
         "notes": "前代旗舰 Pro 版，reasoning_effort 仅可选 medium/high/xhigh；参数表未单列 Pro 版，保留现有 128K 输出注册上限；思考模式下温度不可调；上下文窗口 1.05M（2026-09-17 核对，官方未单列 Pro 版，取自第三方一致口径）",
         "vision": true,
-        "maxContextTokens": 1050000
+        "maxContextTokens": 1050000,
+        "contextWindowTiers": [
+          272000,
+          1050000
+        ]
       }
     },
     {
@@ -950,7 +1006,11 @@
         "maxTokens": 131072,
         "vision": true,
         "maxContextTokens": 1050000,
-        "notes": "2026-09-19 核对官方模型页（developers.openai.com/api/docs/models）：当前旗舰（2026-09-03 发布），上下文 1.05M / 最大输出 128K，输入 $10 / 输出 $50 每百万 tokens。reasoning_effort 支持 low/medium/high/xhigh/max —— **不支持 none**（传 none 返回 400）。官方 changelog 明示它不支持自定义 temperature/top_p 与 logprobs。裸名 gpt-5.6 是 gpt-5.6-sol 的别名，非本模型。"
+        "notes": "2026-09-19 核对官方模型页（developers.openai.com/api/docs/models）：当前旗舰（2026-09-03 发布），上下文 1.05M / 最大输出 128K，输入 $10 / 输出 $50 每百万 tokens。reasoning_effort 支持 low/medium/high/xhigh/max —— **不支持 none**（传 none 返回 400）。官方 changelog 明示它不支持自定义 temperature/top_p 与 logprobs。裸名 gpt-5.6 是 gpt-5.6-sol 的别名，非本模型。",
+        "contextWindowTiers": [
+          272000,
+          1050000
+        ]
       }
     },
     {
@@ -960,12 +1020,22 @@
       "apiFormat": "openai",
       "capabilities": {
         "streaming": true,
-        "thinking": false,
+        "thinking": true,
         "temperature": true,
         "maxTokens": 65536,
         "vision": true,
         "maxContextTokens": 1048576,
-        "notes": "2026-11-29 核对 Gemini API 官方文档：Gemini 4 系列主力型号，1,048,576 共享上下文窗口（输入+思考+输出共享，长解码最高可扩展至 1M 窗口余量，常规默认按 64K 注册）；原生多模态。官方使用 thinkingLevel 参数，OpenAI 兼容端点透传字段未实测前保持 thinking=false 以防 400。"
+        "notes": "2026-11-29 核对 Gemini API 官方文档：Gemini 4 系列主力型号，1,048,576 共享上下文窗口（输入+思考+输出共享，长解码最高可扩展至 1M 窗口余量，常规默认按 64K 注册）；原生多模态。官方使用 thinkingLevel 参数，OpenAI 兼容端点透传字段未实测前保持 thinking=false 以防 400。",
+        "contextWindowTiers": [
+          200000,
+          1048576
+        ],
+        "thinkingParam": "reasoning_effort",
+        "thinkingEffortValues": [
+          "low",
+          "medium",
+          "high"
+        ]
       }
     },
     {
@@ -975,12 +1045,22 @@
       "apiFormat": "openai",
       "capabilities": {
         "streaming": true,
-        "thinking": false,
+        "thinking": true,
         "temperature": true,
         "maxTokens": 65536,
         "vision": true,
         "maxContextTokens": 1048576,
-        "notes": "2026-11-29 核对 Gemini API 官方文档：Gemini 4 系列型号，1,048,576 共享上下文窗口，原生多模态；OpenAI 兼容端点思考参数透传未实测前保持 thinking=false。"
+        "notes": "2026-11-29 核对 Gemini API 官方文档：Gemini 4 系列型号，1,048,576 共享上下文窗口，原生多模态；OpenAI 兼容端点思考参数透传未实测前保持 thinking=false。",
+        "contextWindowTiers": [
+          200000,
+          1048576
+        ],
+        "thinkingParam": "reasoning_effort",
+        "thinkingEffortValues": [
+          "low",
+          "medium",
+          "high"
+        ]
       }
     },
     {
@@ -990,12 +1070,19 @@
       "apiFormat": "openai",
       "capabilities": {
         "streaming": true,
-        "thinking": false,
+        "thinking": true,
         "temperature": true,
         "maxTokens": 65536,
         "vision": true,
         "maxContextTokens": 1048576,
-        "notes": "2026-11-29 核对 Gemini API 官方文档：Gemini 4 系列型号，1,048,576 共享上下文窗口，原生多模态；OpenAI 兼容端点思考参数透传未实测前保持 thinking=false。"
+        "notes": "2026-11-29 核对 Gemini API 官方文档：Gemini 4 系列型号，1,048,576 共享上下文窗口，原生多模态；OpenAI 兼容端点思考参数透传未实测前保持 thinking=false。",
+        "thinkingParam": "reasoning_effort",
+        "thinkingEffortValues": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ]
       }
     },
     {
@@ -1005,12 +1092,19 @@
       "apiFormat": "openai",
       "capabilities": {
         "streaming": true,
-        "thinking": false,
+        "thinking": true,
         "temperature": true,
         "maxTokens": 65536,
         "vision": true,
         "maxContextTokens": 1048576,
-        "notes": "2026-11-29 核对 Gemini API 官方文档：Gemini 4 系列轻量/高速型号，1,048,576 共享上下文窗口，原生多模态；OpenAI 兼容端点思考参数透传未实测前保持 thinking=false。"
+        "notes": "2026-11-29 核对 Gemini API 官方文档：Gemini 4 系列轻量/高速型号，1,048,576 共享上下文窗口，原生多模态；OpenAI 兼容端点思考参数透传未实测前保持 thinking=false。",
+        "thinkingParam": "reasoning_effort",
+        "thinkingEffortValues": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ]
       }
     },
     {
@@ -1154,12 +1248,22 @@
       "apiFormat": "openai",
       "capabilities": {
         "streaming": true,
-        "thinking": false,
+        "thinking": true,
         "temperature": true,
         "maxTokens": 65536,
         "vision": true,
         "maxContextTokens": 1048576,
-        "notes": "2026-09-19 核对官方模型页：输入 token 上限 1,048,576 / 输出 token 上限 65,536；输入支持 文本/图片/视频/音频/PDF。**官方 thinking 参数为 `thinkingLevel`（3.8-flash 支持 low/medium/high，`minimal` 会报错）**，与本注册表现有的 `thinkingBudget`（顶层整数 thinking_budget）不是同一字段；未核实 Gemini OpenAI 兼容端点的确切字段名之前不下发思考参数，故 thinking=false。"
+        "notes": "2026-09-19 核对官方模型页：输入 token 上限 1,048,576 / 输出 token 上限 65,536；输入支持 文本/图片/视频/音频/PDF。**官方 thinking 参数为 `thinkingLevel`（3.8-flash 支持 low/medium/high，`minimal` 会报错）**，与本注册表现有的 `thinkingBudget`（顶层整数 thinking_budget）不是同一字段；未核实 Gemini OpenAI 兼容端点的确切字段名之前不下发思考参数，故 thinking=false。",
+        "contextWindowTiers": [
+          200000,
+          1048576
+        ],
+        "thinkingParam": "reasoning_effort",
+        "thinkingEffortValues": [
+          "low",
+          "medium",
+          "high"
+        ]
       }
     },
     {
@@ -1175,7 +1279,18 @@
         "maxTokens": 393216,
         "vision": true,
         "maxContextTokens": 1000000,
-        "notes": "2026-11-29 核对阿里云百炼官方文档：新一代旗舰多模态大模型，1M 上下文 / 最大输出 393,216（思考与最终回答共享输出预算），原生支持文本/图片/视频输入，默认开启深度思考；qwen4-max-preview 已于 2026-11-25 平滑升级至本正式版。"
+        "notes": "2026-11-29 核对阿里云百炼官方文档：新一代旗舰多模态大模型，1M 上下文 / 最大输出 393,216（思考与最终回答共享输出预算），原生支持文本/图片/视频输入，默认开启深度思考；qwen4-max-preview 已于 2026-11-25 平滑升级至本正式版。",
+        "contextWindowTiers": [
+          128000,
+          256000,
+          1000000
+        ],
+        "thinkingEffortValues": [
+          "none",
+          "low",
+          "high",
+          "xhigh"
+        ]
       }
     },
     {
@@ -1295,7 +1410,12 @@
         "notes": "通义千问性价比通用模型，128K 上下文；支持视觉；参数表未给出最大输出，沿用 32K 注册上限；无思考参数",
         "vision": false,
         "maxContextTokens": 1000000,
-        "thinkingParam": "extra_enable_thinking"
+        "thinkingParam": "extra_enable_thinking",
+        "contextWindowTiers": [
+          128000,
+          256000,
+          1000000
+        ]
       }
     },
     {
@@ -1329,7 +1449,18 @@
         "maxTokens": 32768,
         "vision": true,
         "maxContextTokens": 1000000,
-        "notes": "2026-11-29 核对阿里云百炼官方文档：前代旗舰 MoE 模型，1M 上下文、原生支持图文视频多模态输入与深度思考；思考参数 enable_thinking 需经 extra_body 传递。"
+        "notes": "2026-11-29 核对阿里云百炼官方文档：前代旗舰 MoE 模型，1M 上下文、原生支持图文视频多模态输入与深度思考；思考参数 enable_thinking 需经 extra_body 传递。",
+        "contextWindowTiers": [
+          128000,
+          256000,
+          1000000
+        ],
+        "thinkingEffortValues": [
+          "none",
+          "low",
+          "high",
+          "xhigh"
+        ]
       }
     },
     {
@@ -1345,7 +1476,18 @@
         "maxTokens": 32768,
         "vision": true,
         "maxContextTokens": 1000000,
-        "notes": "2026-11-29 核对阿里云百炼官方文档：面向高并发低成本场景的高速多模态模型，1M 上下文、原生支持图文视频输入与深度思考；思考参数 enable_thinking 需经 extra_body 传递。"
+        "notes": "2026-11-29 核对阿里云百炼官方文档：面向高并发低成本场景的高速多模态模型，1M 上下文、原生支持图文视频输入与深度思考；思考参数 enable_thinking 需经 extra_body 传递。",
+        "contextWindowTiers": [
+          128000,
+          256000,
+          1000000
+        ],
+        "thinkingEffortValues": [
+          "none",
+          "low",
+          "high",
+          "xhigh"
+        ]
       }
     },
     {
@@ -1361,7 +1503,12 @@
         "maxTokens": 32768,
         "vision": false,
         "maxContextTokens": 1000000,
-        "notes": "2026-09-19 核对阿里云百炼「文本生成」模型总表（help.aliyun.com/zh/model-studio/text-generation-model，2026-09-11 更新）：上下文 1M、思考模式支持。**最大输出与输入模态未在该表列出**，按文本模型保守填 32768 / 无视觉，待逐模型核实。思考参数 enable_thinking 非 OpenAI 标准字段，Python SDK 需走 extra_body。"
+        "notes": "2026-09-19 核对阿里云百炼「文本生成」模型总表（help.aliyun.com/zh/model-studio/text-generation-model，2026-09-11 更新）：上下文 1M、思考模式支持。**最大输出与输入模态未在该表列出**，按文本模型保守填 32768 / 无视觉，待逐模型核实。思考参数 enable_thinking 非 OpenAI 标准字段，Python SDK 需走 extra_body。",
+        "contextWindowTiers": [
+          128000,
+          256000,
+          1000000
+        ]
       }
     },
     {
@@ -1377,7 +1524,12 @@
         "maxTokens": 32768,
         "vision": false,
         "maxContextTokens": 1000000,
-        "notes": "2026-09-19 核对阿里云百炼「文本生成」模型总表（help.aliyun.com/zh/model-studio/text-generation-model，2026-09-11 更新）：上下文 1M、思考模式支持。**最大输出与输入模态未在该表列出**，按文本模型保守填 32768 / 无视觉，待逐模型核实。思考参数 enable_thinking 非 OpenAI 标准字段，Python SDK 需走 extra_body。"
+        "notes": "2026-09-19 核对阿里云百炼「文本生成」模型总表（help.aliyun.com/zh/model-studio/text-generation-model，2026-09-11 更新）：上下文 1M、思考模式支持。**最大输出与输入模态未在该表列出**，按文本模型保守填 32768 / 无视觉，待逐模型核实。思考参数 enable_thinking 非 OpenAI 标准字段，Python SDK 需走 extra_body。",
+        "contextWindowTiers": [
+          128000,
+          256000,
+          1000000
+        ]
       }
     },
     {
@@ -1393,7 +1545,12 @@
         "maxTokens": 32768,
         "vision": false,
         "maxContextTokens": 1000000,
-        "notes": "2026-09-19 核对阿里云百炼「文本生成」模型总表（help.aliyun.com/zh/model-studio/text-generation-model，2026-09-11 更新）：上下文 1M、思考模式支持。**最大输出与输入模态未在该表列出**，按文本模型保守填 32768 / 无视觉，待逐模型核实。思考参数 enable_thinking 非 OpenAI 标准字段，Python SDK 需走 extra_body。"
+        "notes": "2026-09-19 核对阿里云百炼「文本生成」模型总表（help.aliyun.com/zh/model-studio/text-generation-model，2026-09-11 更新）：上下文 1M、思考模式支持。**最大输出与输入模态未在该表列出**，按文本模型保守填 32768 / 无视觉，待逐模型核实。思考参数 enable_thinking 非 OpenAI 标准字段，Python SDK 需走 extra_body。",
+        "contextWindowTiers": [
+          128000,
+          256000,
+          1000000
+        ]
       }
     },
     {
@@ -1409,7 +1566,12 @@
         "maxTokens": 32768,
         "vision": false,
         "maxContextTokens": 1000000,
-        "notes": "2026-09-19 核对阿里云百炼「文本生成」模型总表（help.aliyun.com/zh/model-studio/text-generation-model，2026-09-11 更新）：上下文 1M、思考模式支持。**最大输出与输入模态未在该表列出**，按文本模型保守填 32768 / 无视觉，待逐模型核实。思考参数 enable_thinking 非 OpenAI 标准字段，Python SDK 需走 extra_body。"
+        "notes": "2026-09-19 核对阿里云百炼「文本生成」模型总表（help.aliyun.com/zh/model-studio/text-generation-model，2026-09-11 更新）：上下文 1M、思考模式支持。**最大输出与输入模态未在该表列出**，按文本模型保守填 32768 / 无视觉，待逐模型核实。思考参数 enable_thinking 非 OpenAI 标准字段，Python SDK 需走 extra_body。",
+        "contextWindowTiers": [
+          128000,
+          256000,
+          1000000
+        ]
       }
     },
     {
@@ -1425,7 +1587,12 @@
         "maxTokens": 32768,
         "vision": false,
         "maxContextTokens": 1000000,
-        "notes": "2026-09-19 核对阿里云百炼「文本生成」模型总表（help.aliyun.com/zh/model-studio/text-generation-model，2026-09-11 更新）：上下文 1M、思考模式支持。**最大输出与输入模态未在该表列出**，按文本模型保守填 32768 / 无视觉，待逐模型核实。思考参数 enable_thinking 非 OpenAI 标准字段，Python SDK 需走 extra_body。"
+        "notes": "2026-09-19 核对阿里云百炼「文本生成」模型总表（help.aliyun.com/zh/model-studio/text-generation-model，2026-09-11 更新）：上下文 1M、思考模式支持。**最大输出与输入模态未在该表列出**，按文本模型保守填 32768 / 无视觉，待逐模型核实。思考参数 enable_thinking 非 OpenAI 标准字段，Python SDK 需走 extra_body。",
+        "contextWindowTiers": [
+          128000,
+          256000,
+          1000000
+        ]
       }
     },
     {
@@ -1456,7 +1623,18 @@
         "maxTokens": 262144,
         "vision": true,
         "maxContextTokens": 256000,
-        "notes": "2026-11-29 核对火山方舟官方文档：字节跳动旗舰深度思考与全能模型，面向高复杂度推理、长链路 Agent 与高级编程；256K 上下文 / 256K 输出，支持原生多模态与 thinking:{type:enabled}。"
+        "notes": "2026-11-29 核对火山方舟官方文档：字节跳动旗舰深度思考与全能模型，面向高复杂度推理、长链路 Agent 与高级编程；256K 上下文 / 256K 输出，支持原生多模态与 thinking:{type:enabled}。",
+        "contextWindowTiers": [
+          32000,
+          128000,
+          256000
+        ],
+        "thinkingEffortValues": [
+          "minimal",
+          "low",
+          "medium",
+          "high"
+        ]
       }
     },
     {
@@ -1472,7 +1650,18 @@
         "maxTokens": 262144,
         "vision": true,
         "maxContextTokens": 256000,
-        "notes": "2026-11-29 核对火山方舟官方文档：高性价比平衡推理模型，256K 上下文 / 256K 输出，支持多模态与深度思考。"
+        "notes": "2026-11-29 核对火山方舟官方文档：高性价比平衡推理模型，256K 上下文 / 256K 输出，支持多模态与深度思考。",
+        "contextWindowTiers": [
+          32000,
+          128000,
+          256000
+        ],
+        "thinkingEffortValues": [
+          "minimal",
+          "low",
+          "medium",
+          "high"
+        ]
       }
     },
     {
@@ -1488,7 +1677,13 @@
         "maxTokens": 262144,
         "vision": true,
         "maxContextTokens": 1024000,
-        "notes": "2026-11-29 核对火山方舟官方文档：Agent 与 Coding 持续演进模型，1024K (1M) 上下文 / 256K 输出，原生支持深度思考与复杂工具编排。"
+        "notes": "2026-11-29 核对火山方舟官方文档：Agent 与 Coding 持续演进模型，1024K (1M) 上下文 / 256K 输出，原生支持深度思考与复杂工具编排。",
+        "thinkingEffortValues": [
+          "minimal",
+          "low",
+          "medium",
+          "high"
+        ]
       }
     },
     {
@@ -1504,7 +1699,18 @@
         "maxTokens": 131072,
         "notes": "字节跳动旗舰 Agent 模型，支持深度思考、多模态理解、工具调用；参数表记录豆包 1.5 深度思考具备多模态推理能力，本注册项保留当前 Seed 2.0 ID；256K 上下文，128K 输出注册上限",
         "vision": true,
-        "maxContextTokens": 256000
+        "maxContextTokens": 256000,
+        "contextWindowTiers": [
+          32000,
+          128000,
+          256000
+        ],
+        "thinkingEffortValues": [
+          "minimal",
+          "low",
+          "medium",
+          "high"
+        ]
       }
     },
     {
@@ -1520,7 +1726,18 @@
         "maxTokens": 131072,
         "notes": "轻量版豆包，支持深度思考、多模态理解、结构化输出；参数表记录豆包通用/深度思考均支持视觉，本注册项保留当前 Seed 2.0 Lite ID；256K 上下文，128K 输出注册上限",
         "vision": true,
-        "maxContextTokens": 256000
+        "maxContextTokens": 256000,
+        "contextWindowTiers": [
+          32000,
+          128000,
+          256000
+        ],
+        "thinkingEffortValues": [
+          "minimal",
+          "low",
+          "medium",
+          "high"
+        ]
       }
     },
     {
@@ -2056,12 +2273,25 @@
       "apiFormat": "openai",
       "capabilities": {
         "streaming": true,
-        "thinking": false,
+        "thinking": true,
         "temperature": true,
         "maxTokens": 131072,
         "vision": true,
         "maxContextTokens": 1000000,
-        "notes": "2026-11-29 核对 MiniMax 开放平台官方文档：基于 MSA 稀疏注意力架构，1M 上下文（保障 512K 有效召回），原生支持文本/图像/视频多模态与可调思考深度（Tunable thinking depth）；接口思考参数字段待实测确认前暂不下发。"
+        "notes": "2026-11-29 核对 MiniMax 开放平台官方文档：基于 MSA 稀疏注意力架构，1M 上下文（保障 512K 有效召回），原生支持文本/图像/视频多模态与可调思考深度（Tunable thinking depth）；接口思考参数字段待实测确认前暂不下发。",
+        "contextWindowTiers": [
+          512000,
+          1000000
+        ],
+        "thinkingForced": true,
+        "thinkingParam": "reasoning_effort",
+        "thinkingEffortValues": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
       }
     },
     {
@@ -2076,7 +2306,11 @@
         "maxTokens": 32768,
         "vision": true,
         "maxContextTokens": 1000000,
-        "notes": "2026-09-19 核对 MiniMax 官方模型概览（platform.minimaxi.com/docs/guides/models-intro.md）与腾讯云 TokenHub 列表：上下文 1M、原生多模态（文本/图片/视频）。**官方概览页未给出思考参数的接口写法**（其文档指向 Anthropic 兼容端点），未核实前不下发，故 thinking=false。"
+        "notes": "2026-09-19 核对 MiniMax 官方模型概览（platform.minimaxi.com/docs/guides/models-intro.md）与腾讯云 TokenHub 列表：上下文 1M、原生多模态（文本/图片/视频）。**官方概览页未给出思考参数的接口写法**（其文档指向 Anthropic 兼容端点），未核实前不下发，故 thinking=false。",
+        "contextWindowTiers": [
+          512000,
+          1000000
+        ]
       }
     },
     {

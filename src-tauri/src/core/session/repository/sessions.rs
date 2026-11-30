@@ -603,19 +603,32 @@ pub struct SessionRuntimePrefs {
     pub work_mode: Option<String>,
     pub approval_mode: Option<String>,
     pub agent_audience: Option<String>,
+    /// 会话级上下文窗口上限覆盖（None = 跟随模型注册表最大值）
+    pub max_context_tokens_override: Option<u32>,
+    /// 会话级思考强度覆盖（None = 跟随预设默认或模型注册表默认）
+    pub thinking_effort_override: Option<String>,
 }
 
 pub fn get_session_runtime_prefs(id: &str) -> Result<SessionRuntimePrefs, String> {
     crate::infra::db::with_read_connection(|conn| {
         conn.query_row(
-            "SELECT work_mode, approval_mode, agent_audience FROM sessions \
+            "SELECT work_mode, approval_mode, agent_audience, max_context_tokens_override, thinking_effort_override FROM sessions \
              WHERE id = ?1 AND deleted_at IS NULL",
             [id],
             |row| {
+                let raw_ctx: Option<i64> = row.get(3)?;
+                let max_context_tokens_override =
+                    raw_ctx.and_then(|v| if v > 0 { u32::try_from(v).ok() } else { None });
+                let raw_effort: Option<String> = row.get(4)?;
+                let thinking_effort_override = raw_effort
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
                 Ok(SessionRuntimePrefs {
                     work_mode: row.get(0)?,
                     approval_mode: row.get(1)?,
                     agent_audience: row.get(2)?,
+                    max_context_tokens_override,
+                    thinking_effort_override,
                 })
             },
         )
@@ -653,6 +666,48 @@ pub fn update_session_approval_mode(id: &str, mode: &str) -> Result<(), String> 
 
 pub fn update_session_agent_audience(id: &str, audience: &str) -> Result<(), String> {
     update_session_text_column(id, "agent_audience", audience)
+}
+
+/// 落库会话级上下文窗口上限覆盖（None 写 NULL，表示恢复跟随模型最大值）
+pub fn update_session_max_context_tokens(
+    id: &str,
+    max_context_tokens: Option<u32>,
+) -> Result<(), String> {
+    let val = max_context_tokens.filter(|v| *v > 0).map(|v| v as i64);
+    crate::infra::db::with_connection(|conn| {
+        let changed = conn
+            .execute(
+                "UPDATE sessions SET max_context_tokens_override = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+                params![id, val],
+            )
+            .map_err(|e| e.to_string())?;
+        if changed == 0 {
+            return Err(format!("会话 {} 不存在", id));
+        }
+        Ok(())
+    })
+}
+
+/// 落库会话级思考强度覆盖（None 写 NULL，表示恢复跟随预设/模型默认）
+pub fn update_session_thinking_effort(
+    id: &str,
+    thinking_effort: Option<&str>,
+) -> Result<(), String> {
+    let val = thinking_effort
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    crate::infra::db::with_connection(|conn| {
+        let changed = conn
+            .execute(
+                "UPDATE sessions SET thinking_effort_override = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+                params![id, val],
+            )
+            .map_err(|e| e.to_string())?;
+        if changed == 0 {
+            return Err(format!("会话 {} 不存在", id));
+        }
+        Ok(())
+    })
 }
 
 pub fn get_last_active_session_id() -> Option<String> {

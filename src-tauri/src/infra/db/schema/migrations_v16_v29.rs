@@ -949,3 +949,61 @@ pub(super) fn migrate_v29_checkpoint_links_message_id(
     )?;
     Ok(())
 }
+
+/// v30：为 `sessions` 增加可空列 `max_context_tokens_override`（会话级上下文窗口上限覆盖）。
+///
+/// ## 语义
+/// - `NULL`：跟随当前模型注册表的 `maxContextTokens` 上限（Max 档位）
+/// - 正整数（如 `200000`、`400000`）：将本会话的工作上下文上限压低到该档位，
+///   实际生效值在 `context_budget::resolve_context_window` 中向上钳位至模型物理上限。
+pub(super) fn migrate_v30_add_session_context_window(
+    conn: &Connection,
+) -> Result<(), rusqlite::Error> {
+    if !db_table_exists(conn, "sessions")? {
+        return Ok(());
+    }
+    let has_col = {
+        let mut stmt = conn.prepare("PRAGMA table_info(sessions)")?;
+        let found = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(Result::ok)
+            .any(|column| column == "max_context_tokens_override");
+        found
+    };
+    if !has_col {
+        conn.execute(
+            "ALTER TABLE sessions ADD COLUMN max_context_tokens_override INTEGER",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+/// v31：为 `sessions` 增加可空列 `thinking_effort_override`（会话级思考强度覆盖）。
+///
+/// ## 语义
+/// - `NULL`：未覆盖，优先级回落为 `模型预设 thinking_effort > 模型注册表默认`
+/// - 非空字符串（如 `"low"` / `"high"` / `"max"`）：当前会话指定的思考强度，
+///   发送前经 `registry::resolve_effort` 按目标模型的 `thinkingEffortValues` 自动校验兜底。
+pub(super) fn migrate_v31_add_session_thinking_effort(
+    conn: &Connection,
+) -> Result<(), rusqlite::Error> {
+    if !db_table_exists(conn, "sessions")? {
+        return Ok(());
+    }
+    let has_col = {
+        let mut stmt = conn.prepare("PRAGMA table_info(sessions)")?;
+        let found = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(Result::ok)
+            .any(|column| column == "thinking_effort_override");
+        found
+    };
+    if !has_col {
+        conn.execute(
+            "ALTER TABLE sessions ADD COLUMN thinking_effort_override TEXT",
+            [],
+        )?;
+    }
+    Ok(())
+}

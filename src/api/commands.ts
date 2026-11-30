@@ -128,6 +128,22 @@ export interface CommandMap {
     args: { id: string; enabled: boolean };
     result: SessionThinkingSnapshot;
   };
+  get_session_context_window: {
+    args: { sessionId: string };
+    result: number | null;
+  };
+  set_session_context_window: {
+    args: { sessionId: string; maxContextTokens: number | null };
+    result: number | null;
+  };
+  get_session_thinking_effort: {
+    args: { sessionId: string };
+    result: string | null;
+  };
+  set_session_thinking_effort: {
+    args: { sessionId: string; thinkingEffort: string | null };
+    result: string | null;
+  };
   get_session_context_snapshot: {
     args: { sessionId: string };
     result: SessionContextSnapshot | null;

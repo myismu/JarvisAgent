@@ -256,6 +256,10 @@ export const useSessionStore = defineStore("session", () => {
   ///
   /// `null` = 用户没拨过（不是"关闭"），与 `false`（明确拨到关）语义不同。
   const pendingReadOnly = ref<boolean | null>(null);
+  /// 新建会话界面预选的上下文窗口上限覆盖（null = 跟随模型注册表最大值 Max）
+  const pendingContextWindow = ref<number | null>(null);
+  /// 新建会话界面预选的思考强度覆盖（null = 跟随预设默认或模型注册表默认）
+  const pendingThinkingEffort = ref<string | null>(null);
   const workingDirectory = ref<string | null>(null);
 
   /// 欢迎页快捷指令 → 输入框的待填草稿：WelcomeScreen 与 TerminalInput 是兄弟组件
@@ -548,6 +552,8 @@ function normalizeHistoryMessage(msg: ChatViewMessage): ChatViewMessage {
     pendingApprovalMode,
     pendingThinkingEnabled,
     pendingReadOnly,
+    pendingContextWindow,
+    pendingThinkingEffort,
     workingDirectory,
     inputDraft,
     totalInputTokens,

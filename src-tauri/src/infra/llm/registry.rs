@@ -40,6 +40,10 @@ pub struct ModelCapabilities {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub max_context_tokens: Option<u32>,
+    /// 官方上下文窗口分档（升序，单位 token；空 = 官方全窗口平价无分档）。
+    /// 仅对官方文档明确存在阶梯计费或标准/扩展多档窗口的模型填写，前端按此数组渲染切换档位。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_window_tiers: Vec<u32>,
     /// 备注说明
     #[serde(default)]
     pub notes: String,
@@ -206,11 +210,12 @@ pub fn supports_sampling_params(model_id: &str) -> bool {
 fn effort_rank(level: &str) -> Option<u8> {
     match level {
         "none" => Some(0),
-        "low" => Some(1),
-        "medium" => Some(2),
-        "high" => Some(3),
-        "xhigh" => Some(4),
-        "max" => Some(5),
+        "minimal" => Some(1),
+        "low" => Some(2),
+        "medium" => Some(3),
+        "high" => Some(4),
+        "xhigh" => Some(5),
+        "max" => Some(6),
         _ => None,
     }
 }
@@ -335,18 +340,27 @@ pub fn plan_anthropic_thinking(
         }),
     };
 
+    // 关闭思考（thinking.type == "disabled"）时不得下发 output_config.effort：
+    // Claude Opus 5 / Sonnet 5 等在 disabled 状态下配 xhigh/max 会直接 HTTP 400。
+    let is_disabled = thinking
+        .as_ref()
+        .and_then(|t| t.r#type.as_deref())
+        == Some("disabled");
+
     AnthropicThinkingPlan {
         thinking,
-        output_config,
+        output_config: if is_disabled { None } else { output_config },
     }
 }
 
 /// 统一入口：根据模型注册表的 thinkingParam，向 OpenAIRequest 写入思考参数
 /// should_think=true 开启，false 显式关闭。不匹配或无能力时不做任何操作。
+/// `effort_hint` 是调用方期望的思考深度档位（None 表示走模型默认档位）。
 pub fn apply_thinking_for_model(
     req: &mut crate::infra::types::models::OpenAIRequest,
     model_id: &str,
     should_think: bool,
+    effort_hint: Option<&str>,
 ) {
     let Some(caps) = query_capabilities(model_id) else {
         return;
@@ -363,8 +377,9 @@ pub fn apply_thinking_for_model(
     match caps.thinking_param.as_deref() {
         Some("reasoning_effort") => {
             if should_think {
-                // 档位取自注册表声明；没声明就沿用改造前的固定 "high"。
-                req.reasoning_effort = resolve_effort(None, &caps.thinking_effort_values)
+                // 档位取自注册表声明（优先尊重用户指定的 effort_hint，越界时自动兜底）；
+                // 没声明档位表时沿用改造前的固定 "high"。
+                req.reasoning_effort = resolve_effort(effort_hint, &caps.thinking_effort_values)
                     .or_else(|| Some("high".to_string()));
             } else if caps.thinking_effort_values.iter().any(|l| l == "none") {
                 // **省略 ≠ 关闭**：多数推理模型省略 effort 会走自己的默认档
@@ -387,6 +402,11 @@ pub fn apply_thinking_for_model(
                 enable: None,
                 display: None,
             });
+            // DeepSeek V4 / Flash 等走 thinking 通道但同时声明了 thinkingEffortValues：
+            // 仅当调用方显式指定 effort_hint 时下发 reasoning_effort，未指定时保持原行为走官方默认。
+            if should_think && effort_hint.is_some() && !caps.thinking_effort_values.is_empty() {
+                req.reasoning_effort = resolve_effort(effort_hint, &caps.thinking_effort_values);
+            }
         }
         // 只下发 `{type: enabled|disabled}`、**不带 budget_tokens** 的形态。
         //
@@ -401,6 +421,11 @@ pub fn apply_thinking_for_model(
                 enable: None,
                 display: None,
             });
+            // 智谱 GLM-5.3 / 5.4、腾讯混元 HY4 等支持 thinking.type + reasoning_effort 组合：
+            // 仅当用户显式指定档位时下发，避免影响未声明档位的旧模型。
+            if should_think && effort_hint.is_some() && !caps.thinking_effort_values.is_empty() {
+                req.reasoning_effort = resolve_effort(effort_hint, &caps.thinking_effort_values);
+            }
         }
         Some("thinkingBudget") => {
             req.thinking_budget = Some(if should_think { 8192 } else { 0 });
@@ -415,6 +440,10 @@ pub fn apply_thinking_for_model(
                 "thinking"
             };
             req.extra_body = Some(serde_json::json!({ key: should_think }));
+            // 阿里云百炼 Qwen4-Max / Qwen3.8 等支持 extra_body.enable_thinking + 顶层 reasoning_effort
+            if should_think && effort_hint.is_some() && !caps.thinking_effort_values.is_empty() {
+                req.reasoning_effort = resolve_effort(effort_hint, &caps.thinking_effort_values);
+            }
         }
         Some("extra_chain_of_thought") => {
             req.extra_body = Some(serde_json::json!({ "chain_of_thought": should_think }));
@@ -594,7 +623,7 @@ mod anthropic_thinking_tests {
         // 从未定义 `budget_tokens`——多带一个上游不认识的字段有 400 风险。
         for model in ["glm-5.1", "mimo-v2.5-pro"] {
             let mut on = openai_req(model);
-            apply_thinking_for_model(&mut on, model, true);
+            apply_thinking_for_model(&mut on, model, true, None);
             let thinking = on
                 .thinking
                 .as_ref()
@@ -607,7 +636,7 @@ mod anthropic_thinking_tests {
             );
 
             let mut off = openai_req(model);
-            apply_thinking_for_model(&mut off, model, false);
+            apply_thinking_for_model(&mut off, model, false, None);
             let thinking = off
                 .thinking
                 .as_ref()
@@ -622,7 +651,7 @@ mod anthropic_thinking_tests {
         // 反向守门：`thinking_type` 不能把老通道顺手改掉。
         // DeepSeek 的 `thinking` 通道一直带 budget_tokens:1024，行为必须不变。
         let mut req = openai_req("deepseek-flash");
-        apply_thinking_for_model(&mut req, "deepseek-flash", true);
+        apply_thinking_for_model(&mut req, "deepseek-flash", true, None);
         assert_eq!(
             req.thinking.as_ref().and_then(|t| t.budget_tokens),
             Some(1024),
@@ -680,7 +709,7 @@ mod anthropic_thinking_tests {
     #[test]
     fn openai_exit_writes_none_only_when_model_declares_it() {
         let mut req = openai_req("gpt-5.6-sol");
-        apply_thinking_for_model(&mut req, "gpt-5.6-sol", false);
+        apply_thinking_for_model(&mut req, "gpt-5.6-sol", false, None);
         assert_eq!(
             req.reasoning_effort.as_deref(),
             Some("none"),
@@ -688,10 +717,65 @@ mod anthropic_thinking_tests {
         );
 
         let mut req2 = openai_req("gpt-5.4-pro");
-        apply_thinking_for_model(&mut req2, "gpt-5.4-pro", false);
+        apply_thinking_for_model(&mut req2, "gpt-5.4-pro", false, None);
         assert!(
             req2.reasoning_effort.is_none(),
             "未声明 none 的模型维持原行为：什么都不写"
+        );
+    }
+
+    #[test]
+    fn openai_exit_respects_effort_hint_and_clamps_invalid() {
+        let mut req_low = openai_req("gpt-5.6-sol");
+        apply_thinking_for_model(&mut req_low, "gpt-5.6-sol", true, Some("low"));
+        assert_eq!(
+            req_low.reasoning_effort.as_deref(),
+            Some("low"),
+            "模型支持的 effort_hint 应被透传"
+        );
+
+        let mut req_invalid = openai_req("gpt-5.6-sol");
+        apply_thinking_for_model(&mut req_invalid, "gpt-5.6-sol", true, Some("nonexistent"));
+        assert_eq!(
+            req_invalid.reasoning_effort.as_deref(),
+            Some("high"),
+            "不在模型支持列表中的档位应自动回退到不高于 high 的最高档"
+        );
+
+        // GLM-5.4（thinking_type 通道）与 DeepSeek Flash（thinking 通道）：
+        // 仅在显式指定 effort_hint 时下发 reasoning_effort，未指定时保持省略
+        let mut glm_default = openai_req("glm-5.4");
+        apply_thinking_for_model(&mut glm_default, "glm-5.4", true, None);
+        assert!(glm_default.reasoning_effort.is_none());
+
+        let mut glm_max = openai_req("glm-5.4");
+        apply_thinking_for_model(&mut glm_max, "glm-5.4", true, Some("max"));
+        assert_eq!(glm_max.reasoning_effort.as_deref(), Some("max"));
+
+        let mut ds_low = openai_req("deepseek-flash");
+        apply_thinking_for_model(&mut ds_low, "deepseek-flash", true, Some("low"));
+        assert_eq!(ds_low.reasoning_effort.as_deref(), Some("low"));
+
+        // Qwen4-Max（extra_enable_thinking）、豆包（thinking）、MiniMax-M3.1-Flash、Gemini 4
+        let mut qwen_xhigh = openai_req("qwen4-max");
+        apply_thinking_for_model(&mut qwen_xhigh, "qwen4-max", true, Some("xhigh"));
+        assert_eq!(qwen_xhigh.reasoning_effort.as_deref(), Some("xhigh"));
+
+        // 关闭深度思考时，即便带了 effort_hint 也不下发该档位
+        let mut qwen_off = openai_req("qwen4-max");
+        apply_thinking_for_model(&mut qwen_off, "qwen4-max", false, Some("xhigh"));
+        assert!(qwen_off.reasoning_effort.is_none());
+
+        let mut doubao_min = openai_req("doubao-seed-2-1-pro-260915");
+        apply_thinking_for_model(&mut doubao_min, "doubao-seed-2-1-pro-260915", true, Some("minimal"));
+        assert_eq!(doubao_min.reasoning_effort.as_deref(), Some("minimal"));
+
+        // Anthropic 关闭思考时（即使带了 max）必须省略 output_config，防止 Opus 5 报 400
+        let claude_off = plan_anthropic_thinking("claude-opus-5", false, Some("max"));
+        assert_eq!(thinking_type(&claude_off).as_deref(), Some("disabled"));
+        assert!(
+            claude_off.output_config.is_none(),
+            "关闭思考时不得带 output_config.effort=max，否则 Anthropic 会 400"
         );
     }
 

@@ -24,7 +24,8 @@ use migrations_v16_v29::{
     migrate_v22_add_reflection_columns, migrate_v23_backfill_interrupt_kind,
     migrate_v24_subagent_trace, migrate_v25_subagent_trace_run_label, migrate_v26_run_wait_ms,
     migrate_v27_project_archive, migrate_v28_request_usage,
-    migrate_v29_checkpoint_links_message_id,
+    migrate_v29_checkpoint_links_message_id, migrate_v30_add_session_context_window,
+    migrate_v31_add_session_thinking_effort,
 };
 use migrations_v1_v15::{
     migrate_v10_add_projects, migrate_v11_add_session_thinking_mode,
@@ -39,7 +40,7 @@ use migrations_v1_v15::{
 /// 3. 把新结构同步进 `init_schema` 末尾的建表 DDL（新库不跑迁移，DDL 就是它的全部结构）。
 ///
 /// 三者缺一，新库与升级库的结构就会分叉。
-pub const SCHEMA_VERSION: i64 = 29;
+pub const SCHEMA_VERSION: i64 = 31;
 
 pub fn init_schema(conn: &Connection) -> Result<(), String> {
     // 获取当前 schema 版本。
@@ -188,6 +189,14 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
             migrate_v29_checkpoint_links_message_id(conn)
                 .map_err(|e| format!("v29 迁移失败: {}", e))?;
         }
+        if current_version < 30 {
+            migrate_v30_add_session_context_window(conn)
+                .map_err(|e| format!("v30 迁移失败: {}", e))?;
+        }
+        if current_version < 31 {
+            migrate_v31_add_session_thinking_effort(conn)
+                .map_err(|e| format!("v31 迁移失败: {}", e))?;
+        }
     }
 
     conn.execute_batch(
@@ -226,6 +235,8 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
             work_mode TEXT,
             approval_mode TEXT,
             agent_audience TEXT,
+            max_context_tokens_override INTEGER,
+            thinking_effort_override TEXT,
             FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE SET NULL
         );
 

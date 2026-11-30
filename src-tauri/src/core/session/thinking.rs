@@ -254,6 +254,7 @@ mod tests {
             vision: false,
             max_tokens: 8192,
             max_context_tokens: None,
+            context_window_tiers: Vec::new(),
             notes: String::new(),
             thinking_forced: forced,
             cache_usage_style: None,

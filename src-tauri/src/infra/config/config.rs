@@ -64,6 +64,11 @@ pub struct AgentConfig {
     /// 用户自定义 max_tokens（覆盖模型注册表默认值），None 表示使用注册表值
     #[ts(optional = nullable)]
     pub max_tokens: Option<i32>,
+    /// 用户指定的思考深度档位（如 "low" / "medium" / "high" / "xhigh" / "max"），
+    /// None 表示跟随模型注册表默认策略（不高于 high 的最高档）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub thinking_effort: Option<String>,
     /// [兼容旧配置] 旧版图片/子模型字段，读取后忽略
     #[serde(default, skip_serializing)]
     #[ts(skip)]
@@ -101,6 +106,7 @@ impl Default for AgentConfig {
             // 兼容字段：新配置不再写入（见字段文档）
             thinking_default: None,
             max_tokens: None,
+            thinking_effort: None,
             image_max_width: None,
             image_max_height: None,
             image_quality: None,

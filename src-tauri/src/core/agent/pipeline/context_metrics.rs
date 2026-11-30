@@ -29,9 +29,12 @@ impl PipelineState {
         let estimate = self.build_context_estimate(&history_snapshot, &tools);
         let est_now = estimate.estimated_tokens;
 
-        // 2. 判据：分母用模型的真实窗口并预留输出预算；分子用上一轮的厂商实测值
-        //    标定本地估算（估算系统性偏低，直接比会一路不触发）。
-        let window = crate::infra::llm::context_budget::resolve_context_window(&self.model_id);
+        // 2. 判据：分母用模型的真实窗口（叠加会话级上限覆盖）并预留输出预算；
+        //    分子用上一轮的厂商实测值标定本地估算（估算系统性偏低，直接比会一路不触发）。
+        let window = crate::infra::llm::context_budget::resolve_context_window(
+            &self.model_id,
+            self.ctx.context_window_override(),
+        );
         let output_budget = crate::infra::llm::context_budget::resolve_output_budget(
             &self.model_id,
             self.cfg.max_tokens,
@@ -549,8 +552,13 @@ impl PipelineState {
             cache_source: prev_cache_source,
             cache_history,
             drift_percent: None,
+            // 与压缩判据同源：若有会话级上下文档位覆盖，则取 min(覆盖值, 模型上限)
             max_context_tokens: crate::infra::llm::registry::query_capabilities(&self.model_id)
-                .and_then(|capabilities| capabilities.max_context_tokens),
+                .and_then(|capabilities| capabilities.max_context_tokens)
+                .map(|model_max| match self.ctx.context_window_override() {
+                    Some(limit) if limit > 0 => limit.min(model_max),
+                    _ => model_max,
+                }),
             // 必须与请求体里的 `max_tokens` **同源**（`resolve_max_tokens()`）。原先写死
             // `MAX_TOKENS_CONTEXT`(=8192)，导致快照里给用户看的输出上限与真正发出去的不是一个数；
             // 自动压缩判据（`context_budget`）的输出预算也是同一个函数，三处从此对齐。
@@ -682,6 +690,11 @@ impl PipelineState {
             tools,
             max_tokens: self.resolve_max_tokens(),
             should_think: self.should_think,
+            // 优先级：会话级覆盖 > 模型预设默认值 > 注册表默认
+            thinking_effort: self
+                .ctx
+                .thinking_effort_override()
+                .or_else(|| self.cfg.thinking_effort.clone()),
             temperature: self.cfg.temperature,
             top_p: self.cfg.top_p,
             top_k: self.cfg.top_k,

@@ -50,6 +50,8 @@ pub struct LlmRequestInput {
     pub max_tokens: i32,
     /// 本轮的深度思考开关
     pub should_think: bool,
+    /// 用户期望的思考深度档位（如 "low" / "high" / "max"），None 表示跟随模型默认
+    pub thinking_effort: Option<String>,
     /// 采样参数。**是否真正下发由注册表决定**，此处只提供配置值
     pub temperature: Option<f32>,
     pub top_p: Option<f32>,
@@ -74,8 +76,11 @@ pub fn build_request_body(input: LlmRequestInput) -> (Value, ApiFormat) {
     // 思考参数走注册表统一决策（`registry::plan_anthropic_thinking`）。原先这里
     // 写死 `{type: enabled|disabled, budget_tokens: 1024}`，而该形态在 Opus 4.7
     // 及之后已被移除（Fable 5 系连 disabled 都拒），直连必然 400。
-    let thinking_plan =
-        registry::plan_anthropic_thinking(&input.model_id, input.should_think, None);
+    let thinking_plan = registry::plan_anthropic_thinking(
+        &input.model_id,
+        input.should_think,
+        input.thinking_effort.as_deref(),
+    );
     let thinking_active = thinking_plan.thinking_active();
 
     // 输出预算兜底：思考模型需要思考空间，上限过小（≤1024）时抬到 4096。
@@ -147,7 +152,12 @@ pub fn build_request_body(input: LlmRequestInput) -> (Value, ApiFormat) {
             top_p: request_body.top_p,
         };
 
-        registry::apply_thinking_for_model(&mut openai_req, &input.model_id, input.should_think);
+        registry::apply_thinking_for_model(
+            &mut openai_req,
+            &input.model_id,
+            input.should_think,
+            input.thinking_effort.as_deref(),
+        );
         (serde_json::to_value(openai_req).unwrap(), ApiFormat::OpenAI)
     } else {
         // Anthropic 出口的 thinking 块策略按服务商分两种：
@@ -193,6 +203,7 @@ mod tests {
             tools: Vec::new(),
             max_tokens: 4096,
             should_think: false,
+            thinking_effort: None,
             temperature: Some(0.7),
             top_p: Some(0.9),
             top_k: Some(40),

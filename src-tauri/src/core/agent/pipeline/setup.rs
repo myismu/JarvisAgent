@@ -47,6 +47,22 @@ impl PipelineState {
             eprintln!("[JARVIS] 固化会话思考档位失败（不阻断本轮）: {}", e);
             return;
         }
+        // 若用户在会话首次建行前已预选上下文上限或思考强度覆盖，此时会话行已存在，顺手同步落库
+        if let Some(limit) = ctx.context_window_override() {
+            if let Err(e) =
+                crate::core::session::update_session_max_context_tokens(session_id, Some(limit))
+            {
+                eprintln!("[JARVIS] 固化会话上下文上限失败（不阻断本轮）: {}", e);
+            }
+        }
+        if let Some(effort) = ctx.thinking_effort_override() {
+            if let Err(e) = crate::core::session::update_session_thinking_effort(
+                session_id,
+                Some(&effort),
+            ) {
+                eprintln!("[JARVIS] 固化会话思考强度失败（不阻断本轮）: {}", e);
+            }
+        }
         // 通知前端刷新（监控窗口 / 主窗口的开关都需要跟着显示）
         let _ = app.emit(
             "session-thinking-mode-changed",

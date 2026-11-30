@@ -54,8 +54,31 @@ const normalizeProfileConfig = (config: AppConfig): AppConfig => {
     p.config.topP = p.config.topP == null ? null : Number(p.config.topP);
     p.config.topK = p.config.topK == null ? null : Number(p.config.topK);
     p.config.maxTokens = p.config.maxTokens == null ? null : Number(p.config.maxTokens);
+    const effort = p.config.thinkingEffort?.trim();
+    p.config.thinkingEffort = effort ? effort : null;
   });
   return config;
+};
+
+/** 常用输出上限档位（升序，展示时按当前模型 maxTokens 动态过滤） */
+const MAX_TOKEN_PRESETS = [8192, 16384, 32768, 65536, 131072, 262144];
+
+/** 将 token 数值格式化为紧凑人类可读标签（如 1M / 384K / 200K / 128K） */
+export const formatTokenCompact = (tokens: number): string => {
+  if (tokens >= 1_000_000) {
+    // 1_000_000 / 1_048_576 / 1_050_000 统一按百万级显示，避免 1.05M 显得杂乱
+    const m = tokens / 1_000_000;
+    return m >= 1.5 ? `${Number(m.toFixed(1))}M` : "1M";
+  }
+  // 仅当不是整千十进制数（例如 131072 / 65536 / 393216）且能被 1024 整除时按二进制 KiB 换算；
+  // 避免 384000（官方 384K）因为恰好能被 1024 整除而被误算成 375K。
+  if (tokens >= 1024 && tokens % 1024 === 0 && tokens % 1000 !== 0) {
+    return `${tokens / 1024}K`;
+  }
+  if (tokens >= 1000) {
+    return `${Math.round(tokens / 1000)}K`;
+  }
+  return String(tokens);
 };
 
 const hasMeaningfulDraftValue = (value: unknown): boolean => {
@@ -82,6 +105,7 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
       topP: null,
       topK: null,
       maxTokens: null,
+      thinkingEffort: null,
     },
   });
 
@@ -136,6 +160,37 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
 
   // ── 模型能力与生命周期状态缓存 ──
   const mainModelCaps = ref<ModelCapabilities | null | undefined>(undefined);
+
+  /** 当前模型是否接受 temperature / top_p / top_k 采样参数（未识别的自定义模型默认放行） */
+  const samplingParamsSupported = computed(() => {
+    if (!mainModelCaps.value) return true;
+    return mainModelCaps.value.temperature !== false;
+  });
+
+  /** 当前模型可选的思考深度档位（剔除仅用于关思考的 none） */
+  const thinkingEffortOptions = computed(() => {
+    const raw = mainModelCaps.value?.thinkingEffortValues ?? [];
+    return raw.filter((level) => level !== "none");
+  });
+
+  /** 当前模型可选的输出上限档位下拉项（动态按模型上限过滤，保留历史自定义值回显） */
+  const maxTokenOptions = computed(() => {
+    const modelMax = mainModelCaps.value?.maxTokens ?? null;
+    const current = editingProfile.value?.config.maxTokens ?? null;
+    const tiers = MAX_TOKEN_PRESETS.filter((v) => (modelMax ? v < modelMax : true));
+    const options: Array<{ value: number; label: string }> = tiers.map((v) => ({
+      value: v,
+      label: `${formatTokenCompact(v)} (${v.toLocaleString()})`,
+    }));
+    // 若用户旧配置中保存了非标准自定义数值，自动补为回显项避免静默丢失
+    if (current != null && Number.isFinite(current) && !tiers.includes(current)) {
+      options.push({
+        value: current,
+        label: t("settings.profileEditor.customTokensOption", { count: current.toLocaleString() }),
+      });
+    }
+    return options;
+  });
   let capQueryTimer: ReturnType<typeof setTimeout> | null = null;
   const modelLifecycleCache = ref<Record<string, ModelLifecycle>>({});
 
@@ -621,6 +676,10 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
     deleteConfirm,
     editingProfile,
     mainModelCaps,
+    samplingParamsSupported,
+    thinkingEffortOptions,
+    maxTokenOptions,
+    formatTokenCompact,
     retiredBlockers,
     retiredBlockLines,
     editingMainStatus,
