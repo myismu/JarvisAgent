@@ -146,14 +146,26 @@ mod tests {
         // 4. 精准推送单个标签到 origin：远端应只收到 v0.2.0，不顺带推送 v0.1.0
         let push_res = push_tag(&work, "v0.2.0").unwrap();
         assert!(push_res.message.contains("v0.2.0"));
-        assert!(run_git(&bare, &["show-ref", "--verify", "--quiet", "refs/tags/v0.2.0"]).is_ok());
-        assert!(run_git(&bare, &["show-ref", "--verify", "--quiet", "refs/tags/v0.1.0"]).is_err());
+        assert!(run_git(
+            &bare,
+            &["show-ref", "--verify", "--quiet", "refs/tags/v0.2.0"]
+        )
+        .is_ok());
+        assert!(run_git(
+            &bare,
+            &["show-ref", "--verify", "--quiet", "refs/tags/v0.1.0"]
+        )
+        .is_err());
 
         // 5. 删除本地标签：本地移除，但远程已推送的 v0.2.0 不受影响
         delete_tag(&work, "v0.2.0").unwrap();
         let refs_after = get_refs(&work).unwrap();
         assert!(!refs_after.tags.iter().any(|t| t.name == "v0.2.0"));
-        assert!(run_git(&bare, &["show-ref", "--verify", "--quiet", "refs/tags/v0.2.0"]).is_ok());
+        assert!(run_git(
+            &bare,
+            &["show-ref", "--verify", "--quiet", "refs/tags/v0.2.0"]
+        )
+        .is_ok());
 
         let _ = std::fs::remove_dir_all(&base);
     }

@@ -318,14 +318,7 @@ pub fn get_commit_file_diff(
     let root = resolve_repo_root(dir).ok_or_else(|| "当前目录不是有效的 Git 仓库".to_string())?;
     let raw = run_git(
         &root,
-        &[
-            "show",
-            "--first-parent",
-            "--format=",
-            hash,
-            "--",
-            rel_path,
-        ],
+        &["show", "--first-parent", "--format=", hash, "--", rel_path],
     )?;
     Ok(analyze_diff(rel_path, raw))
 }

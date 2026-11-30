@@ -693,9 +693,7 @@ pub fn update_session_thinking_effort(
     id: &str,
     thinking_effort: Option<&str>,
 ) -> Result<(), String> {
-    let val = thinking_effort
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let val = thinking_effort.map(str::trim).filter(|s| !s.is_empty());
     crate::infra::db::with_connection(|conn| {
         let changed = conn
             .execute(

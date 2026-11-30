@@ -318,8 +318,8 @@ fn build_untracked_file_diff(root: &Path, rel_path: &str) -> Result<GitDiffRespo
         });
     }
 
-    let bytes = std::fs::read(&canonical_target)
-        .map_err(|e| format!("读取未跟踪文件失败：{}", e))?;
+    let bytes =
+        std::fs::read(&canonical_target).map_err(|e| format!("读取未跟踪文件失败：{}", e))?;
     // 前 8KB 含 NUL 字节按二进制处理
     let sample_len = bytes.len().min(8192);
     if bytes[..sample_len].contains(&0) {

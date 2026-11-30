@@ -56,10 +56,9 @@ impl PipelineState {
             }
         }
         if let Some(effort) = ctx.thinking_effort_override() {
-            if let Err(e) = crate::core::session::update_session_thinking_effort(
-                session_id,
-                Some(&effort),
-            ) {
+            if let Err(e) =
+                crate::core::session::update_session_thinking_effort(session_id, Some(&effort))
+            {
                 eprintln!("[JARVIS] 固化会话思考强度失败（不阻断本轮）: {}", e);
             }
         }

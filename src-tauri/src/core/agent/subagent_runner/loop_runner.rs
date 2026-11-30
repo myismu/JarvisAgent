@@ -630,8 +630,7 @@ pub async fn run_subagent(params: SubagentRunParams) -> (String, u64, u64) {
             messages.push(Message::User {
                 content: Content::Multiple(tool_results),
             });
-            let window =
-                crate::infra::llm::context_budget::resolve_context_window(&model_id, None);
+            let window = crate::infra::llm::context_budget::resolve_context_window(&model_id, None);
             let output_budget =
                 crate::infra::llm::context_budget::resolve_output_budget(&model_id, cfg.max_tokens);
             let trigger =

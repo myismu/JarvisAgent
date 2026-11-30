@@ -177,14 +177,16 @@ pub fn checkout_branch(dir: &Path, branch: &str, is_remote: bool) -> Result<GitO
     }
     if is_remote {
         // 如 `origin/feature-x` -> 检出为本地跟踪分支 `feature-x`
-        let local_name = name
-            .split_once('/')
-            .map(|(_, rest)| rest)
-            .unwrap_or(name);
+        let local_name = name.split_once('/').map(|(_, rest)| rest).unwrap_or(name);
         // 若本地已存在同名分支则直接切换，否则创建跟踪分支
         let exists = run_git(
             &root,
-            &["show-ref", "--verify", "--quiet", &format!("refs/heads/{}", local_name)],
+            &[
+                "show-ref",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{}", local_name),
+            ],
         )
         .is_ok();
         if exists {
@@ -325,8 +327,15 @@ pub fn create_tag(
     if target_ref.starts_with('-') {
         return Err("非法的目标提交引用".to_string());
     }
-    run_git(&root, &["rev-parse", "--verify", &format!("{}^{{commit}}", target_ref)])
-        .map_err(|_| "当前仓库尚无可用提交，无法创建标签".to_string())?;
+    run_git(
+        &root,
+        &[
+            "rev-parse",
+            "--verify",
+            &format!("{}^{{commit}}", target_ref),
+        ],
+    )
+    .map_err(|_| "当前仓库尚无可用提交，无法创建标签".to_string())?;
 
     let msg_trimmed = message.map(str::trim).filter(|s| !s.is_empty());
     if let Some(msg) = msg_trimmed {

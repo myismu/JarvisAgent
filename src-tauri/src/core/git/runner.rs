@@ -40,8 +40,7 @@ fn build_git_command(cwd: &Path, use_native_ssh: bool) -> Command {
         if use_native_ssh {
             let native_ssh = "C:/Windows/System32/OpenSSH/ssh.exe";
             if Path::new(native_ssh).exists() {
-                cmd.arg("-c")
-                    .arg(format!("core.sshCommand={}", native_ssh));
+                cmd.arg("-c").arg(format!("core.sshCommand={}", native_ssh));
             }
         }
     }

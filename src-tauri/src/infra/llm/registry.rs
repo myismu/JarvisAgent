@@ -275,7 +275,8 @@ fn resolve_lowest_effort(levels: &[String]) -> Option<String> {
 
 /// 查询指定模型支持的最低思考强度档位（排除 `"none"`）；未声明档位时返回 `None`。
 pub fn lowest_thinking_effort(model_id: &str) -> Option<String> {
-    query_capabilities(model_id).and_then(|caps| resolve_lowest_effort(&caps.thinking_effort_values))
+    query_capabilities(model_id)
+        .and_then(|caps| resolve_lowest_effort(&caps.thinking_effort_values))
 }
 
 /// Anthropic 出口的思考参数计划。
@@ -373,10 +374,7 @@ pub fn plan_anthropic_thinking(
 
     // 关闭思考（thinking.type == "disabled"）时不得下发 output_config.effort：
     // Claude Opus 5 / Sonnet 5 等在 disabled 状态下配 xhigh/max 会直接 HTTP 400。
-    let is_disabled = thinking
-        .as_ref()
-        .and_then(|t| t.r#type.as_deref())
-        == Some("disabled");
+    let is_disabled = thinking.as_ref().and_then(|t| t.r#type.as_deref()) == Some("disabled");
 
     AnthropicThinkingPlan {
         thinking,
@@ -844,7 +842,12 @@ mod anthropic_thinking_tests {
         assert!(qwen_off.reasoning_effort.is_none());
 
         let mut doubao_min = openai_req("doubao-seed-2-1-pro-260915");
-        apply_thinking_for_model(&mut doubao_min, "doubao-seed-2-1-pro-260915", true, Some("minimal"));
+        apply_thinking_for_model(
+            &mut doubao_min,
+            "doubao-seed-2-1-pro-260915",
+            true,
+            Some("minimal"),
+        );
         assert_eq!(doubao_min.reasoning_effort.as_deref(), Some("minimal"));
 
         // Anthropic 关闭思考时（即使带了 max）必须省略 output_config，防止 Opus 5 报 400
@@ -934,9 +937,15 @@ mod anthropic_thinking_tests {
 
         // GLM-5.4（forced=true，thinking_type 通道）：保持开启（不带 budget_tokens）并降到 low 档
         let mut glm_forced = openai_req("glm-5.4");
-        assert!(apply_utility_thinking_for_openai(&mut glm_forced, "glm-5.4"));
+        assert!(apply_utility_thinking_for_openai(
+            &mut glm_forced,
+            "glm-5.4"
+        ));
         assert_eq!(
-            glm_forced.thinking.as_ref().and_then(|t| t.r#type.as_deref()),
+            glm_forced
+                .thinking
+                .as_ref()
+                .and_then(|t| t.r#type.as_deref()),
             Some("enabled")
         );
         assert_eq!(
@@ -963,16 +972,25 @@ mod anthropic_thinking_tests {
             &mut ernie,
             "ernie-5.5-flash-preview"
         ));
-        assert_eq!(ernie.extra_body, Some(serde_json::json!({ "enable_thinking": true })));
+        assert_eq!(
+            ernie.extra_body,
+            Some(serde_json::json!({ "enable_thinking": true }))
+        );
         assert!(ernie.reasoning_effort.is_none());
 
         // 仅 reasoning_effort 且无 none 档位的模型：显式压到最低档（避免省略走默认高档）
         let mut astra = openai_req("gpt-6.2-astra");
-        assert!(apply_utility_thinking_for_openai(&mut astra, "gpt-6.2-astra"));
+        assert!(apply_utility_thinking_for_openai(
+            &mut astra,
+            "gpt-6.2-astra"
+        ));
         assert_eq!(astra.reasoning_effort.as_deref(), Some("low"));
 
         let mut gpt54_pro = openai_req("gpt-5.4-pro");
-        assert!(apply_utility_thinking_for_openai(&mut gpt54_pro, "gpt-5.4-pro"));
+        assert!(apply_utility_thinking_for_openai(
+            &mut gpt54_pro,
+            "gpt-5.4-pro"
+        ));
         assert_eq!(gpt54_pro.reasoning_effort.as_deref(), Some("medium"));
 
         // 支持关闭思考的 OpenAI 出口模型：统一显式关闭且返回 false
@@ -986,14 +1004,20 @@ mod anthropic_thinking_tests {
             "glm-5.3-flash"
         ));
         assert_eq!(
-            glm_flash.thinking.as_ref().and_then(|t| t.r#type.as_deref()),
+            glm_flash
+                .thinking
+                .as_ref()
+                .and_then(|t| t.r#type.as_deref()),
             Some("disabled")
         );
         assert!(glm_flash.reasoning_effort.is_none());
 
         let mut qwen = openai_req("qwen4-max");
         assert!(!apply_utility_thinking_for_openai(&mut qwen, "qwen4-max"));
-        assert_eq!(qwen.extra_body, Some(serde_json::json!({ "enable_thinking": false })));
+        assert_eq!(
+            qwen.extra_body,
+            Some(serde_json::json!({ "enable_thinking": false }))
+        );
         assert!(qwen.reasoning_effort.is_none());
 
         let mut doubao = openai_req("doubao-seed-2-1-turbo");

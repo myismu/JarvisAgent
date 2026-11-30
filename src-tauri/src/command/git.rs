@@ -149,10 +149,7 @@ pub async fn git_discard_file(
 }
 
 #[tauri::command]
-pub async fn git_commit(
-    working_dir: String,
-    message: String,
-) -> Result<GitOpResult, CommandError> {
+pub async fn git_commit(working_dir: String, message: String) -> Result<GitOpResult, CommandError> {
     let dir = PathBuf::from(working_dir);
     run_blocking(move || git::commit(&dir, &message)).await
 }
