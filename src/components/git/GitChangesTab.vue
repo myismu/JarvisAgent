@@ -12,7 +12,7 @@ import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useGitStore } from '../../stores/git';
 import { showToast } from '../../composables/useToast';
-import { extractCommandErrorMessage } from '../../utils/commandError';
+import { extractCommandErrorCode, extractCommandErrorMessage } from '../../utils/commandError';
 import ConfirmModal from '../common/ConfirmModal.vue';
 import GitDiffViewer from './GitDiffViewer.vue';
 import type { GitDiffResponse, GitFileChange } from '../../types';
@@ -131,8 +131,8 @@ async function confirmDiscard() {
   }
 }
 
-/** 若尚无已暂存文件但用户点了提交，自动先暂存全部再提交，贴合日常直觉 */
-async function handleCommit() {
+/** 实际执行提交：若尚无已暂存文件则自动先暂存全部，随后提交并处理后端配置兜底 */
+async function executeCommit() {
   if (!canCommit.value) return;
   try {
     if (stagedFiles.value.length === 0) {
@@ -142,8 +142,24 @@ async function handleCommit() {
     commitMessage.value = '';
     showToast(res.message, 'info');
   } catch (err) {
+    // 兜底：若用户在外部清空了 Git 身份配置，后端返回 CONFIG_ERROR 时自动唤起配置弹窗并续接提交
+    if (extractCommandErrorCode(err) === 'CONFIG_ERROR') {
+      const latest = await git.refreshIdentity();
+      if (!latest?.configured) {
+        git.openIdentityModal('commit', executeCommit);
+        return;
+      }
+    }
     showToast(extractCommandErrorMessage(err), 'error');
   }
+}
+
+/** 点击提交：前置确认 Git 提交者身份已就绪，未配置时弹窗引导并在保存后自动续接 */
+async function handleCommit() {
+  if (!canCommit.value) return;
+  const ready = await git.ensureIdentityForAction('commit', executeCommit);
+  if (!ready) return;
+  await executeCommit();
 }
 
 function handleCommitKeydown(e: KeyboardEvent) {

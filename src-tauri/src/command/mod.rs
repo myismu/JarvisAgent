@@ -26,6 +26,7 @@ pub mod background;
 pub mod checkpoint;
 pub mod config;
 pub mod git;
+pub mod github;
 pub mod history;
 pub mod lsp;
 pub mod mcp;

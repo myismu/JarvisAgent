@@ -1322,9 +1322,21 @@ branch: string,
  */
 detached: boolean,
 /**
+ * 当前分支是否处于未诞生状态（空仓库尚未完成首次提交，或孤儿分支尚无提交）
+ */
+isUnborn: boolean,
+/**
  * 关联的远程上游分支名（如 `origin/master`，无上游时为 None）
  */
 upstream?: string | null,
+/**
+ * 当前仓库是否已配置至少一个远程仓库（用于判断是否展示「发布到 GitHub」入口）
+ */
+hasRemote: boolean,
+/**
+ * 主远程仓库 URL（优先 `origin`，否则首个远程；无远程时为 None）
+ */
+remoteUrl?: string | null,
 /**
  * 本地领先上游提交数
  */
@@ -1430,6 +1442,10 @@ isCurrent: boolean,
  */
 isRemote: boolean,
 /**
+ * 是否为尚未产生首次提交的未诞生初始分支（unborn branch）
+ */
+isUnborn: boolean,
+/**
  * 绑定的上游分支名（仅本地分支有效）
  */
 upstream?: string | null,
@@ -1500,7 +1516,179 @@ status: string, additions: number, deletions: number, };
 
 export type GitCommitDetail = { commit: GitLogCommit, files: Array<GitCommitFile>, };
 
+export type GitIdentityScope = "global" | "local";
+
+export type GitIdentity = {
+/**
+ * 当前生效的提交者姓名（未配置为空字符串）
+ */
+name: string,
+/**
+ * 当前生效的提交者邮箱（未配置为空字符串）
+ */
+email: string,
+/**
+ * `user.name` 的配置来源作用域（`"local"` / `"global"` / `"system"`，未配置时为 None）
+ */
+nameScope?: string | null,
+/**
+ * `user.email` 的配置来源作用域（`"local"` / `"global"` / `"system"`，未配置时为 None）
+ */
+emailScope?: string | null,
+/**
+ * 姓名与邮箱是否均已完整配置（仅两者都非空时为 true）
+ */
+configured: boolean, };
+
 export type GitOpResult = { message: string, summary: GitRepoSummary, };
+
+export type GitHubEmailItem = {
+/**
+ * 邮箱地址
+ */
+email: string,
+/**
+ * 是否为 GitHub 主邮箱
+ */
+primary: boolean,
+/**
+ * 是否已通过 GitHub 验证
+ */
+verified: boolean,
+/**
+ * 是否为 GitHub 官方防隐私泄露邮箱（`<id>+<login>@users.noreply.github.com`）
+ */
+isNoReply: boolean, };
+
+export type GitHubAccountProfile = {
+/**
+ * GitHub 数字用户 ID（转 number 供前端使用）
+ */
+id: number,
+/**
+ * GitHub 登录名（如 `myismu`）
+ */
+login: string,
+/**
+ * GitHub 显示名称（若未填写则回退为 `login`）
+ */
+name: string,
+/**
+ * 头像 URL
+ */
+avatarUrl: string,
+/**
+ * 个人主页 URL
+ */
+htmlUrl: string,
+/**
+ * 可用于 Git 提交的已验证邮箱与官方隐私邮箱列表
+ */
+emails: Array<GitHubEmailItem>,
+/**
+ * 推荐用于 Git `user.email` 的默认邮箱（自动适配 GitHub 邮箱隐私保护设置）
+ */
+recommendedEmail: string,
+/**
+ * 当前令牌已获授权的 OAuth Scope 列表（如 `["read:user", "user:email", "repo"]`）
+ */
+scopes: Array<string>,
+/**
+ * 最近一次同步时间戳（Unix 秒）
+ */
+updatedAt: number, };
+
+export type GitHubDeviceFlowView = {
+/**
+ * 8 位用户验证码（如 `WDJB-MJHT`），由用户在 GitHub 网页粘贴确认
+ */
+userCode: string,
+/**
+ * GitHub 设备验证页地址（通常为 `https://github.com/login/device`）
+ */
+verificationUri: string,
+/**
+ * 验证码过期时间戳（Unix 秒）
+ */
+expiresAt: number,
+/**
+ * 当前轮询间隔（秒）
+ */
+interval: bigint, };
+
+export type GitHubAuthState = {
+/**
+ * 是否已登录且系统凭据库中存在有效令牌
+ */
+loggedIn: boolean,
+/**
+ * 已登录账号公开资料
+ */
+profile?: GitHubAccountProfile | null,
+/**
+ * 若正在等待浏览器设备码确认，返回进行中的设备流视图
+ */
+pendingFlow?: GitHubDeviceFlowView | null,
+/**
+ * 当前生效的公开 OAuth Client ID
+ */
+clientId: string,
+/**
+ * 当前是否使用了用户自定义的 Client ID（false 表示使用内置默认值）
+ */
+customClientId: boolean,
+/**
+ * 是否具备 `repo` 仓库读写权限（决定能否一键发布仓库与 HTTPS 免密推送）
+ */
+hasRepoScope: boolean, };
+
+export type GitHubPublishResult = {
+/**
+ * 仓库全名（如 `myismu/test`）
+ */
+fullName: string,
+/**
+ * GitHub 网页主页地址
+ */
+htmlUrl: string,
+/**
+ * 绑定为 `origin` 的 HTTPS 克隆地址（不含令牌）
+ */
+cloneUrl: string,
+/**
+ * 是否为私有仓库
+ */
+isPrivate: boolean,
+/**
+ * 首次推送是否已成功（false 表示远程仓库已创建且已绑定 origin，可直接在弹窗内重试推送）
+ */
+pushed: boolean,
+/**
+ * 当 `pushed == false` 时携带的首次推送错误详情
+ */
+pushError?: string | null,
+/**
+ * 面向用户的状态提示
+ */
+message: string,
+/**
+ * 发布操作完成后的最新本地仓库摘要
+ */
+summary: GitRepoSummary, };
+
+export type GitHubAuthChangedEvent = {
+/**
+ * 状态类型：`"authorized"` | `"pending"` | `"cancelled"` | `"expired"` | `"denied"` | `"error"` | `"logged_out"`
+ */
+status: string,
+/**
+ * 可选提示或错误详情（如授权被拒、验证码已过期、网络超时）
+ */
+message?: string | null,
+/**
+ * 最新完整认证状态快照
+ */
+state: GitHubAuthState, };
 
 export type ResolveUserQuestionResult = { resolved: boolean, status: string, };
 

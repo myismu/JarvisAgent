@@ -19,6 +19,7 @@ pub mod llm;
 pub mod types;
 
 pub mod background;
+pub mod credentials;
 pub mod debug_logger;
 pub mod log_maintenance;
 pub mod shell_command;

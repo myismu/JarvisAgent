@@ -93,6 +93,17 @@
             </div>
             <div
               class="nav-item"
+              :class="{ active: activeTab === 'account' }"
+              @click="activeTab = 'account'"
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+                <circle cx="12" cy="7" r="4" />
+              </svg>
+              <span>{{ t('settings.tabs.account') }}</span>
+            </div>
+            <div
+              class="nav-item"
               :class="{ active: activeTab === 'about' }"
               @click="activeTab = 'about'"
             >
@@ -191,6 +202,10 @@
 
             <div v-else-if="activeTab === 'lsp'" class="tab-content">
               <LspTab />
+            </div>
+
+            <div v-else-if="activeTab === 'account'" class="tab-content">
+              <AccountTab />
             </div>
 
             <div v-else-if="activeTab === 'about'" class="tab-content">
@@ -466,6 +481,7 @@ import AppearanceTab from './AppearanceTab.vue'
 import PromptsTab from './PromptsTab.vue'
 import ToolsPanel from './ToolsPanel.vue'
 import LspTab from './LspTab.vue'
+import AccountTab from './AccountTab.vue'
 import AboutTab from './AboutTab.vue'
 
 const { t } = useI18n()
@@ -479,7 +495,7 @@ const emit = defineEmits<{
   (e: 'update:modelValue', value: boolean): void
 }>()
 
-const activeTab = ref<'general' | 'appearance' | 'presets' | 'prompts' | 'tools' | 'lsp' | 'about'>('general')
+const activeTab = ref<'general' | 'appearance' | 'presets' | 'prompts' | 'tools' | 'lsp' | 'account' | 'about'>('general')
 
 const {
   savedConfig,

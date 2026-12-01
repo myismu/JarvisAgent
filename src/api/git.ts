@@ -1,15 +1,18 @@
 /**
  * # git.ts — Git 可视化模块强类型 IPC API
  *
- * 封装与 Rust `command/git.rs` 对应的全部 18 个 Tauri 命令，供 `useGitStore` 与 Git 视图组件调用。
+ * 封装与 Rust `command/git.rs` 对应的全部 Git Tauri 命令，供 `useGitStore` 与 Git 视图组件调用。
  *
  * ## Key Exports
- * - `gitRepoSummary()` / `gitStatus()` / `gitWorkingDiff()`
+ * - `gitInitRepo()` / `gitRepoSummary()` / `gitStatus()` / `gitWorkingDiff()`
+ * - `gitGetIdentity()` / `gitSetIdentity()`
  * - `gitRefs()` / `gitLog()` / `gitCommitDetail()` / `gitCommitFileDiff()`
  * - `gitStageFiles()` / `gitUnstageFiles()` / `gitStageAll()` / `gitUnstageAll()`
- * - `gitDiscardFile()` / `gitCommit()` / `gitCheckoutBranch()` / `gitCreateBranch()`
+ * - `gitDiscardFile()` / `gitCommit()` / `gitCheckoutBranch()` / `gitCreateBranch()` / `gitRenameInitialBranch()`
+ * - `gitCreateTag()` / `gitPushTag()` / `gitDeleteTag()`
  * - `gitPush()` / `gitPull()` / `gitFetch()`
  */
+import type { GitIdentityScope } from "../types";
 import { invokeTyped } from "./commands";
 
 export const gitInitRepo = (workingDir: string) =>
@@ -17,6 +20,16 @@ export const gitInitRepo = (workingDir: string) =>
 
 export const gitRepoSummary = (workingDir: string) =>
   invokeTyped("git_repo_summary", { workingDir });
+
+export const gitGetIdentity = (workingDir: string) =>
+  invokeTyped("git_get_identity", { workingDir });
+
+export const gitSetIdentity = (
+  workingDir: string,
+  name: string,
+  email: string,
+  scope: GitIdentityScope,
+) => invokeTyped("git_set_identity", { workingDir, name, email, scope });
 
 export const gitStatus = (workingDir: string) =>
   invokeTyped("git_status", { workingDir });
@@ -81,6 +94,9 @@ export const gitCreateBranch = (
   startPoint: string | null,
   checkout: boolean,
 ) => invokeTyped("git_create_branch", { workingDir, name, startPoint, checkout });
+
+export const gitRenameInitialBranch = (workingDir: string, name: string) =>
+  invokeTyped("git_rename_initial_branch", { workingDir, name });
 
 export const gitCreateTag = (
   workingDir: string,

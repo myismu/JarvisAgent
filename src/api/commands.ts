@@ -34,6 +34,11 @@ import type {
   CustomWindowState,
   GitCommitDetail,
   GitDiffResponse,
+  GitHubAuthState,
+  GitHubDeviceFlowView,
+  GitHubPublishResult,
+  GitIdentity,
+  GitIdentityScope,
   GitLogResponse,
   GitOpResult,
   GitRefsResponse,
@@ -494,6 +499,11 @@ export interface CommandMap {
   // === Git 可视化管理 ===
   git_init_repo: { args: { workingDir: string }; result: GitOpResult };
   git_repo_summary: { args: { workingDir: string }; result: GitRepoSummary };
+  git_get_identity: { args: { workingDir: string }; result: GitIdentity };
+  git_set_identity: {
+    args: { workingDir: string; name: string; email: string; scope: GitIdentityScope };
+    result: GitIdentity;
+  };
   git_status: { args: { workingDir: string }; result: GitStatusResponse };
   git_working_diff: {
     args: { workingDir: string; path: string; staged: boolean; untracked: boolean };
@@ -537,6 +547,10 @@ export interface CommandMap {
     };
     result: GitOpResult;
   };
+  git_rename_initial_branch: {
+    args: { workingDir: string; name: string };
+    result: GitOpResult;
+  };
   git_create_tag: {
     args: {
       workingDir: string;
@@ -551,6 +565,24 @@ export interface CommandMap {
   git_push: { args: { workingDir: string }; result: GitOpResult };
   git_pull: { args: { workingDir: string }; result: GitOpResult };
   git_fetch: { args: { workingDir: string }; result: GitOpResult };
+
+  // === GitHub 账号认证与仓库发布 ===
+  github_get_auth_state: { args: undefined; result: GitHubAuthState };
+  github_set_client_id: { args: { clientId: string | null }; result: GitHubAuthState };
+  github_start_device_login: { args: undefined; result: GitHubDeviceFlowView };
+  github_cancel_device_login: { args: undefined; result: GitHubAuthState };
+  github_refresh_profile: { args: undefined; result: GitHubAuthState };
+  github_logout: { args: undefined; result: GitHubAuthState };
+  github_publish_repo: {
+    args: {
+      workingDir: string;
+      name: string;
+      description?: string | null;
+      isPrivate: boolean;
+    };
+    result: GitHubPublishResult;
+  };
+  github_open_url: { args: { url: string }; result: void };
 }
 
 export type CommandName = keyof CommandMap;

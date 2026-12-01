@@ -14,7 +14,7 @@ import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useGitStore } from '../../stores/git';
 import { showToast } from '../../composables/useToast';
-import { extractCommandErrorMessage } from '../../utils/commandError';
+import { extractCommandErrorCode, extractCommandErrorMessage } from '../../utils/commandError';
 import { computeGitGraphLayout } from './gitGraphLayout';
 import ConfirmModal from '../common/ConfirmModal.vue';
 import GitDiffViewer from './GitDiffViewer.vue';
@@ -24,8 +24,15 @@ const ROW_HEIGHT = 34;
 const LANE_WIDTH = 16;
 const GRAPH_PAD_X = 12;
 
+const emit = defineEmits<{
+  (e: 'go-changes'): void;
+}>();
+
 const { t } = useI18n();
 const git = useGitStore();
+
+/** 当前仓库是否处于尚无首次提交的空仓库状态（unborn HEAD） */
+const isUnbornRepo = computed(() => Boolean(git.summary?.isUnborn));
 
 const selectedHash = ref<string | null>(null);
 const selectedCommitFile = ref<GitCommitFile | null>(null);
@@ -34,6 +41,8 @@ const diffLoading = ref(false);
 const showCreateBranch = ref(false);
 const newBranchName = ref('');
 const newBranchCheckout = ref(true);
+const showRenameInitial = ref(false);
+const renameInitialName = ref('');
 const showCreateTag = ref(false);
 const newTagName = ref('');
 const newTagMessage = ref('');
@@ -106,9 +115,13 @@ watch(
   { immediate: true },
 );
 
-function selectBranchFilter(branch: string | null) {
+async function selectBranchFilter(branch: string | null) {
   git.filterBranch = branch;
-  void git.refreshLog(false);
+  try {
+    await git.refreshLog(false);
+  } catch (err) {
+    showToast(extractCommandErrorMessage(err), 'error');
+  }
 }
 
 function handleSearchInput(e: Event) {
@@ -143,12 +156,41 @@ async function handleCreateBranch() {
 }
 
 function openCreateBranch() {
+  if (isUnbornRepo.value) return;
   showCreateTag.value = false;
+  showRenameInitial.value = false;
   showCreateBranch.value = !showCreateBranch.value;
 }
 
-function openCreateTagForHead() {
+function openRenameInitialBranch(currentName: string) {
   showCreateBranch.value = false;
+  showCreateTag.value = false;
+  renameInitialName.value = currentName;
+  showRenameInitial.value = !showRenameInitial.value;
+}
+
+async function handleRenameInitialBranch() {
+  const name = renameInitialName.value.trim();
+  if (!name) return;
+  const previousBranch = git.summary?.branch ?? null;
+  try {
+    const res = await git.renameInitialBranch(name);
+    // 若历史筛选芯片仍指向旧初始分支名，同步清空以避免误筛
+    if (previousBranch && git.filterBranch === previousBranch) {
+      git.filterBranch = null;
+    }
+    showToast(res.message, 'info');
+    renameInitialName.value = '';
+    showRenameInitial.value = false;
+  } catch (err) {
+    showToast(extractCommandErrorMessage(err), 'error');
+  }
+}
+
+function openCreateTagForHead() {
+  if (isUnbornRepo.value) return;
+  showCreateBranch.value = false;
+  showRenameInitial.value = false;
   newTagTarget.value = null;
   showCreateTag.value = true;
   tagsExpanded.value = true;
@@ -156,6 +198,7 @@ function openCreateTagForHead() {
 
 function openCreateTagForCommit(hash: string, shortHash: string) {
   showCreateBranch.value = false;
+  showRenameInitial.value = false;
   newTagTarget.value = { hash, shortHash };
   showCreateTag.value = true;
   tagsExpanded.value = true;
@@ -166,15 +209,12 @@ function closeCreateTag() {
   newTagTarget.value = null;
 }
 
-async function handleCreateTag() {
+async function executeCreateTag() {
   const name = newTagName.value.trim();
   if (!name) return;
+  const msg = newTagMessage.value.trim() || null;
   try {
-    const res = await git.createTag(
-      name,
-      newTagTarget.value?.hash ?? null,
-      newTagMessage.value.trim() || null,
-    );
+    const res = await git.createTag(name, newTagTarget.value?.hash ?? null, msg);
     showToast(res.message, 'info');
     newTagName.value = '';
     newTagMessage.value = '';
@@ -182,8 +222,26 @@ async function handleCreateTag() {
     showCreateTag.value = false;
     tagsExpanded.value = true;
   } catch (err) {
+    if (msg && extractCommandErrorCode(err) === 'CONFIG_ERROR') {
+      const latest = await git.refreshIdentity();
+      if (!latest?.configured) {
+        git.openIdentityModal('tag', executeCreateTag);
+        return;
+      }
+    }
     showToast(extractCommandErrorMessage(err), 'error');
   }
+}
+
+async function handleCreateTag() {
+  const name = newTagName.value.trim();
+  if (!name) return;
+  // 附注标签（填写了说明）会写入 tagger 身份，前置检查并在未配置时弹窗引导
+  if (newTagMessage.value.trim().length > 0) {
+    const ready = await git.ensureIdentityForAction('tag', executeCreateTag);
+    if (!ready) return;
+  }
+  await executeCreateTag();
 }
 
 async function confirmPushTag() {
@@ -257,8 +315,34 @@ function refBadgeText(raw: string): string {
         <span class="refs-title">{{ t('git.branchesTitle') }}</span>
       </div>
 
+      <!-- 内联重命名初始分支表单（仅用于 0 提交空仓库调整初始分支名） -->
+      <div v-if="showRenameInitial && isUnbornRepo" class="new-branch-box kind-rename">
+        <div class="inline-form-title rename">{{ t('git.renameInitialBranchTitle') }}</div>
+        <div class="inline-form-hint">{{ t('git.renameInitialBranchHint') }}</div>
+        <input
+          v-model="renameInitialName"
+          type="text"
+          class="new-branch-input"
+          :placeholder="t('git.renameInitialBranchPlaceholder')"
+          @keydown.enter.prevent="handleRenameInitialBranch"
+        />
+        <div class="new-branch-actions">
+          <button type="button" class="mini-btn" @click="showRenameInitial = false">
+            {{ t('settings.actions.cancel') }}
+          </button>
+          <button
+            type="button"
+            class="mini-btn primary"
+            :disabled="!renameInitialName.trim() || !!git.busyAction"
+            @click="handleRenameInitialBranch"
+          >
+            {{ t('git.save') }}
+          </button>
+        </div>
+      </div>
+
       <!-- 内联新建分支表单 -->
-      <div v-if="showCreateBranch" class="new-branch-box kind-branch">
+      <div v-if="showCreateBranch && !isUnbornRepo" class="new-branch-box kind-branch">
         <div class="inline-form-title branch">{{ t('git.createBranchTitle') }}</div>
         <input
           v-model="newBranchName"
@@ -344,13 +428,14 @@ function refBadgeText(raw: string): string {
           <span class="ref-name">{{ t('git.allBranches') }}</span>
         </div>
 
-        <!-- 本地分支（新建分支入口与下方 Tags 的「+ 标签」保持对称，杜绝误点） -->
+        <!-- 本地分支（新建分支入口与下方 Tags 的「+ 标签」保持对称；空仓库下禁用分叉并支持直接改名初始分支） -->
         <div class="ref-section-label">
           <span>{{ t('git.localBranches') }}</span>
           <button
             type="button"
             class="section-add-btn"
-            :title="t('git.newBranch')"
+            :disabled="isUnbornRepo || !!git.busyAction"
+            :title="isUnbornRepo ? t('git.newBranchDisabledUnborn') : t('git.newBranch')"
             @click="openCreateBranch"
           >
             + {{ t('git.newBranchShort') }}
@@ -360,15 +445,33 @@ function refBadgeText(raw: string): string {
           v-for="br in git.refs.localBranches"
           :key="`local:${br.name}`"
           class="ref-row"
-          :class="{ active: git.filterBranch === br.name, current: br.isCurrent }"
+          :class="{ active: git.filterBranch === br.name, current: br.isCurrent, unborn: br.isUnborn }"
           @click="selectBranchFilter(br.name)"
         >
-          <span class="branch-dot" :class="{ current: br.isCurrent }"></span>
-          <span class="ref-name" :title="br.name">{{ br.name }}</span>
+          <span class="branch-dot" :class="{ current: br.isCurrent && !br.isUnborn, unborn: br.isUnborn }"></span>
+          <span
+            class="ref-name"
+            :title="br.isUnborn ? `${br.name} - ${t('git.unbornBranchHint')}` : br.name"
+          >
+            {{ br.name }}
+          </span>
+          <span v-if="br.isUnborn" class="unborn-pill" :title="t('git.unbornBranchHint')">
+            {{ t('git.unbornBadge') }}
+          </span>
           <span v-if="br.ahead > 0" class="sync-tag up">↑{{ br.ahead }}</span>
           <span v-if="br.behind > 0" class="sync-tag down">↓{{ br.behind }}</span>
           <button
-            v-if="!br.isCurrent"
+            v-if="br.isUnborn"
+            type="button"
+            class="checkout-mini-btn rename-initial-btn"
+            :disabled="!!git.busyAction"
+            :title="t('git.renameInitialBranchTooltip')"
+            @click.stop="openRenameInitialBranch(br.name)"
+          >
+            {{ t('git.renameInitialBranchShort') }}
+          </button>
+          <button
+            v-else-if="!br.isCurrent"
             type="button"
             class="checkout-mini-btn"
             :disabled="!!git.busyAction"
@@ -419,7 +522,8 @@ function refBadgeText(raw: string): string {
             <button
               type="button"
               class="section-add-btn"
-              :title="t('git.newTagTooltip')"
+              :disabled="isUnbornRepo || !!git.busyAction"
+              :title="isUnbornRepo ? t('git.newTagDisabledUnborn') : t('git.newTagTooltip')"
               @click.stop="openCreateTagForHead"
             >
               + {{ t('git.newTagShort') }}
@@ -487,6 +591,12 @@ function refBadgeText(raw: string): string {
       <div class="commits-list">
         <div v-if="git.loadingLog && git.commits.length === 0" class="pane-empty">
           {{ t('git.loadingLog') }}
+        </div>
+        <div v-else-if="git.commits.length === 0 && isUnbornRepo" class="pane-empty empty-repo-guide">
+          <p class="empty-guide-text">{{ t('git.emptyRepoLogHint') }}</p>
+          <button type="button" class="go-changes-btn" @click="emit('go-changes')">
+            {{ t('git.goToChanges') }}
+          </button>
         </div>
         <div v-else-if="git.commits.length === 0" class="pane-empty">
           {{ t('git.noCommits') }}
@@ -860,6 +970,27 @@ function refBadgeText(raw: string): string {
 
 .branch-dot.current {
   background: #16a34a;
+  opacity: 1;
+}
+
+.branch-dot.unborn {
+  background: transparent;
+  border: 1.5px solid #d97706;
+  opacity: 1;
+}
+
+.unborn-pill {
+  font-size: 0.64rem;
+  font-weight: 600;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(217, 119, 6, 0.14);
+  color: #b45309;
+  flex-shrink: 0;
+  line-height: 1.45;
+}
+
+.rename-initial-btn {
   opacity: 1;
 }
 
@@ -1259,6 +1390,10 @@ function refBadgeText(raw: string): string {
   border-left: 3px solid var(--accent-blue);
 }
 
+.new-branch-box.kind-rename {
+  border-left: 3px solid #d97706;
+}
+
 .new-branch-box.kind-tag {
   border-left: 3px solid #d97706;
 }
@@ -1272,8 +1407,18 @@ function refBadgeText(raw: string): string {
   color: var(--accent-blue);
 }
 
+.inline-form-title.rename {
+  color: #b45309;
+}
+
 .inline-form-title.tag {
   color: #b45309;
+}
+
+.inline-form-hint {
+  font-size: 0.7rem;
+  line-height: 1.45;
+  color: var(--text-muted);
 }
 
 .tag-target-bar {
@@ -1308,9 +1453,14 @@ function refBadgeText(raw: string): string {
   cursor: pointer;
 }
 
-.section-add-btn:hover {
+.section-add-btn:hover:not(:disabled) {
   border-color: var(--accent-blue);
   color: var(--accent-blue);
+}
+
+.section-add-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 
 .section-fold-sign {
@@ -1373,5 +1523,33 @@ function refBadgeText(raw: string): string {
   color: var(--text-muted);
   font-size: 0.82rem;
   padding: 20px;
+}
+
+.empty-repo-guide {
+  flex-direction: column;
+  gap: 10px;
+  text-align: center;
+}
+
+.empty-guide-text {
+  margin: 0;
+  max-width: 300px;
+  line-height: 1.55;
+}
+
+.go-changes-btn {
+  height: 30px;
+  padding: 0 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--accent-blue) 45%, transparent);
+  background: color-mix(in srgb, var(--accent-blue) 10%, transparent);
+  color: var(--accent-blue);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.go-changes-btn:hover {
+  background: color-mix(in srgb, var(--accent-blue) 18%, transparent);
 }
 </style>

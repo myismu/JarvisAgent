@@ -222,6 +222,8 @@ impl CommandError {
         } else if msg.contains("正在执行") || msg.contains("尚未结束") || msg.contains("锁")
         {
             Self::conflict(msg)
+        } else if msg.contains("未配置") {
+            Self::config(msg)
         } else if msg.contains("SQLite") || msg.contains("数据库") {
             Self::database(msg)
         } else {
@@ -360,6 +362,11 @@ mod tests {
         let conflict: CommandError = "当前任务尚未结束，请等待".into();
         assert_eq!(conflict.code, ErrorCode::Conflict);
         assert!(conflict.retryable);
+
+        let config_missing: CommandError =
+            "尚未配置 Git 提交者身份（user.name / user.email）".into();
+        assert_eq!(config_missing.code, ErrorCode::ConfigError);
+        assert!(!config_missing.retryable);
 
         let json = serde_json::to_value(&invalid).expect("CommandError 应可序列化");
         assert_eq!(json["code"], "INVALID_INPUT");

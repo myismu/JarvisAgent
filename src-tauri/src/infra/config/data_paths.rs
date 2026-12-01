@@ -51,6 +51,11 @@ pub fn app_config_path() -> PathBuf {
     data_root().join("app-config.json")
 }
 
+/// GitHub 账号公开资料缓存路径（`data/github-account.json`，仅存头像/用户名/邮箱等非敏感信息与可选自定义 Client ID）
+pub fn github_account_path() -> PathBuf {
+    data_root().join("github-account.json")
+}
+
 pub fn sqlite_db_path() -> PathBuf {
     data_root().join("jarvis.sqlite3")
 }

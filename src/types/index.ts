@@ -197,7 +197,15 @@ import type {
   GitLogResponse,
   GitCommitFile,
   GitCommitDetail,
+  GitIdentityScope,
+  GitIdentity,
   GitOpResult,
+  GitHubEmailItem,
+  GitHubAccountProfile,
+  GitHubDeviceFlowView,
+  GitHubAuthState,
+  GitHubPublishResult,
+  GitHubAuthChangedEvent,
 } from "./generated/contracts";
 
 export type UsageSourceBreakdown = UsageSourceView;
@@ -363,7 +371,15 @@ export type {
   GitLogResponse,
   GitCommitFile,
   GitCommitDetail,
+  GitIdentityScope,
+  GitIdentity,
   GitOpResult,
+  GitHubEmailItem,
+  GitHubAccountProfile,
+  GitHubDeviceFlowView,
+  GitHubAuthState,
+  GitHubPublishResult,
+  GitHubAuthChangedEvent,
 };
 
 /**

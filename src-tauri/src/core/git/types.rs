@@ -8,6 +8,7 @@
 //! - `GitDiffResponse`: 单文件 unified diff 与增删行统计
 //! - `GitBranchItem` / `GitRefsResponse`: 分支与标签列表数据结构
 //! - `GitLogCommit` / `GitLogResponse` / `GitCommitFile` / `GitCommitDetail`: 历史图与提交详情
+//! - `GitIdentity` / `GitIdentityScope`: Git 提交者身份配置与作用域
 //! - `GitOpResult`: 写操作（提交/切分支/推送等）统一返回体
 
 use serde::{Deserialize, Serialize};
@@ -26,9 +27,16 @@ pub struct GitRepoSummary {
     pub branch: String,
     /// 是否处于游离 HEAD（detached HEAD）状态
     pub detached: bool,
+    /// 当前分支是否处于未诞生状态（空仓库尚未完成首次提交，或孤儿分支尚无提交）
+    pub is_unborn: bool,
     /// 关联的远程上游分支名（如 `origin/master`，无上游时为 None）
     #[ts(optional = nullable)]
     pub upstream: Option<String>,
+    /// 当前仓库是否已配置至少一个远程仓库（用于判断是否展示「发布到 GitHub」入口）
+    pub has_remote: bool,
+    /// 主远程仓库 URL（优先 `origin`，否则首个远程；无远程时为 None）
+    #[ts(optional = nullable)]
+    pub remote_url: Option<String>,
     /// 本地领先上游提交数
     pub ahead: u32,
     /// 本地落后上游提交数
@@ -111,6 +119,8 @@ pub struct GitBranchItem {
     pub is_current: bool,
     /// 是否为远程跟踪分支
     pub is_remote: bool,
+    /// 是否为尚未产生首次提交的未诞生初始分支（unborn branch）
+    pub is_unborn: bool,
     /// 绑定的上游分支名（仅本地分支有效）
     #[ts(optional = nullable)]
     pub upstream: Option<String>,
@@ -190,6 +200,36 @@ pub struct GitCommitFile {
 pub struct GitCommitDetail {
     pub commit: GitLogCommit,
     pub files: Vec<GitCommitFile>,
+}
+
+/// Git 提交者身份写入作用域（全局默认或仅当前仓库）
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub enum GitIdentityScope {
+    /// 写入用户全局配置（`git config --global`，对本机所有仓库生效）
+    Global,
+    /// 写入当前仓库配置（`git config --local`，仅当前项目生效）
+    Local,
+}
+
+/// 当前仓库生效的 Git 提交者身份快照（`user.name` 与 `user.email`）
+#[derive(Serialize, Deserialize, Debug, Clone, Default, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitIdentity {
+    /// 当前生效的提交者姓名（未配置为空字符串）
+    pub name: String,
+    /// 当前生效的提交者邮箱（未配置为空字符串）
+    pub email: String,
+    /// `user.name` 的配置来源作用域（`"local"` / `"global"` / `"system"`，未配置时为 None）
+    #[ts(optional = nullable)]
+    pub name_scope: Option<String>,
+    /// `user.email` 的配置来源作用域（`"local"` / `"global"` / `"system"`，未配置时为 None）
+    #[ts(optional = nullable)]
+    pub email_scope: Option<String>,
+    /// 姓名与邮箱是否均已完整配置（仅两者都非空时为 true）
+    pub configured: bool,
 }
 
 /// Git 写操作统一回执（附带刷新后的最新仓库摘要）

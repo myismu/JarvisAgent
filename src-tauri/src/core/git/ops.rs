@@ -3,15 +3,17 @@
 //! 所有写操作均做路径越界与参数校验，中文提交信息统一通过 UTF-8 无 BOM 临时文件走 `git commit -F`。
 //!
 //! ## Key Exports
+//! - `init_repo()`: 初始化本地 Git 仓库
 //! - `stage_files()` / `unstage_files()` / `stage_all()` / `unstage_all()`: 暂存区操作
 //! - `discard_file()`: 丢弃单文件工作区修改或删除未跟踪文件
-//! - `commit()`: 通过临时文件执行 UTF-8 提交
-//! - `checkout_branch()` / `create_branch()`: 分支切换与新建
+//! - `commit()`: 校验提交者身份后通过临时文件执行 UTF-8 提交
+//! - `checkout_branch()` / `create_branch()` / `rename_initial_branch()`: 分支切换、新建与初始分支改名
 //! - `create_tag()` / `push_tag()` / `delete_tag()`: 标签创建、单标签精准推送与本地删除
 //! - `push()` / `pull()` / `fetch()`: 远程同步操作
 
 use std::path::Path;
 
+use super::identity::ensure_identity_configured;
 use super::runner::{resolve_repo_root, run_git, run_git_network};
 use super::status::get_repo_summary;
 use super::types::GitOpResult;
@@ -141,6 +143,8 @@ pub fn commit(dir: &Path, message: &str) -> Result<GitOpResult, String> {
     if trimmed.is_empty() {
         return Err("提交信息不能为空".to_string());
     }
+    // 提交前显式校验 user.name 与 user.email，避免透传底层英文报错与乱码主机名
+    ensure_identity_configured(&root)?;
 
     let tmp_name = format!(
         "jarvis_git_commit_{}_{}.txt",
@@ -203,7 +207,21 @@ pub fn checkout_branch(dir: &Path, branch: &str, is_remote: bool) -> Result<GitO
     })
 }
 
-/// 新建本地分支（先用 `git check-ref-format --branch` 校验合法性，杜绝非法字符）
+/// 校验分支名称合法性（防空串、防 `-` 开头参数注入、走 Git 原生 `check-ref-format --branch`）
+fn validate_branch_name(root: &Path, name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("分支名称不能为空".to_string());
+    }
+    if trimmed.starts_with('-') {
+        return Err(format!("非法的分支名称「{}」：不能以 - 开头", trimmed));
+    }
+    run_git(root, &["check-ref-format", "--branch", trimmed])
+        .map_err(|_| format!("非法的分支名称「{}」", trimmed))?;
+    Ok(trimmed.to_string())
+}
+
+/// 新建本地分支（先校验目标提交存在且名称合法；0 次提交的空仓库明确拦截，引导使用初始分支重命名）
 pub fn create_branch(
     dir: &Path,
     name: &str,
@@ -211,23 +229,36 @@ pub fn create_branch(
     checkout: bool,
 ) -> Result<GitOpResult, String> {
     let root = resolve_repo_root(dir).ok_or_else(|| "当前目录不是有效的 Git 仓库".to_string())?;
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return Err("新分支名称不能为空".to_string());
-    }
-    run_git(&root, &["check-ref-format", "--branch", trimmed])
-        .map_err(|_| format!("非法的分支名称「{}」", trimmed))?;
+    let trimmed = validate_branch_name(&root, name)?;
 
     let sp = start_point.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(base) = sp {
+        if base.starts_with('-') {
+            return Err("非法的分支起点引用".to_string());
+        }
+        run_git(
+            &root,
+            &["rev-parse", "--verify", &format!("{}^{{commit}}", base)],
+        )
+        .map_err(|_| format!("分支起点「{}」不存在或不是有效提交", base))?;
+    } else {
+        // 尚无首次提交（unborn HEAD）时，Git 无法分叉出第二条分支；
+        // 明确拦截，避免 `git switch -c` 误导用户或 `git branch` 抛出英文原错。
+        run_git(&root, &["rev-parse", "--verify", "HEAD^{commit}"]).map_err(|_| {
+            "当前仓库尚未完成首次提交，无法新建分支；如需修改默认分支名，请直接重命名初始分支"
+                .to_string()
+        })?;
+    }
+
     if checkout {
         match sp {
-            Some(base) => run_git(&root, &["switch", "-c", trimmed, base])?,
-            None => run_git(&root, &["switch", "-c", trimmed])?,
+            Some(base) => run_git(&root, &["switch", "-c", &trimmed, base])?,
+            None => run_git(&root, &["switch", "-c", &trimmed])?,
         };
     } else {
         match sp {
-            Some(base) => run_git(&root, &["branch", trimmed, base])?,
-            None => run_git(&root, &["branch", trimmed])?,
+            Some(base) => run_git(&root, &["branch", &trimmed, base])?,
+            None => run_git(&root, &["branch", &trimmed])?,
         };
     }
 
@@ -237,6 +268,27 @@ pub fn create_branch(
         } else {
             format!("已创建分支 {}", trimmed)
         },
+        summary: get_repo_summary(&root)?,
+    })
+}
+
+/// 重命名尚未完成首次提交的初始分支（`unborn HEAD`），直接更新 `HEAD` 符号引用而不影响工作区与暂存区
+pub fn rename_initial_branch(dir: &Path, name: &str) -> Result<GitOpResult, String> {
+    let root = resolve_repo_root(dir).ok_or_else(|| "当前目录不是有效的 Git 仓库".to_string())?;
+    let trimmed = validate_branch_name(&root, name)?;
+
+    // 仅允许在尚无首次提交的未诞生分支上执行，防止误修改已有提交历史的分支
+    if run_git(&root, &["rev-parse", "--verify", "HEAD"]).is_ok() {
+        return Err("当前分支已有提交记录，无法使用初始分支重命名功能".to_string());
+    }
+    run_git(&root, &["symbolic-ref", "--short", "HEAD"])
+        .map_err(|_| "当前不处于未提交的初始分支状态，无法重命名".to_string())?;
+
+    let target_ref = format!("refs/heads/{}", trimmed);
+    run_git(&root, &["symbolic-ref", "HEAD", &target_ref])?;
+
+    Ok(GitOpResult {
+        message: format!("已将初始分支重命名为 {}（首次提交后正式生效）", trimmed),
         summary: get_repo_summary(&root)?,
     })
 }
@@ -339,6 +391,8 @@ pub fn create_tag(
 
     let msg_trimmed = message.map(str::trim).filter(|s| !s.is_empty());
     if let Some(msg) = msg_trimmed {
+        // 附注标签（git tag -a）会在标签对象中写入 tagger 身份，前置校验避免透传英文原错
+        ensure_identity_configured(&root)?;
         // 附注标签：与 commit 一致走 UTF-8 无 BOM 临时文件，避免命令行多行中文编码问题
         let tmp_name = format!(
             "jarvis_git_tag_{}_{}.txt",

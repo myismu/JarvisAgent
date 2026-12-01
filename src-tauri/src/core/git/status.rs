@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use super::runner::{resolve_repo_root, run_git, run_git_raw};
+use super::runner::{resolve_primary_remote_url, resolve_repo_root, run_git, run_git_raw};
 use super::types::{GitDiffResponse, GitFileChange, GitRepoSummary, GitStatusResponse};
 
 /// 单个 Diff 返回的最大字节数（约 400KB），超过后截断保护防止前端渲染卡顿
@@ -82,7 +82,10 @@ pub fn parse_porcelain_v2_z(repo_root: &str, raw: &[u8]) -> GitStatusResponse {
 
         if let Some(rest) = line.strip_prefix("# branch.oid ") {
             let trimmed = rest.trim();
-            if trimmed != "(initial)" && trimmed.len() >= 7 {
+            if trimmed == "(initial)" {
+                // 空仓库（尚未有任何一次提交）时，porcelain v2 会输出 `# branch.oid (initial)`
+                summary.is_unborn = true;
+            } else if trimmed.len() >= 7 {
                 head_oid_short = trimmed[..7].to_string();
             }
             continue;
@@ -257,7 +260,11 @@ pub fn get_status(dir: &Path) -> Result<GitStatusResponse, String> {
             "-z",
         ],
     )?;
-    Ok(parse_porcelain_v2_z(&root.to_string_lossy(), &raw))
+    let mut res = parse_porcelain_v2_z(&root.to_string_lossy(), &raw);
+    let remote_url = resolve_primary_remote_url(&root);
+    res.summary.has_remote = remote_url.is_some();
+    res.summary.remote_url = remote_url;
+    Ok(res)
 }
 
 /// 获取指定目录所属 Git 仓库的轻量摘要（供标题栏微标使用）

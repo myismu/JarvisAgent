@@ -37,8 +37,13 @@ use crate::command::prompt::{PromptDetail, PromptMeta};
 use crate::command::session::SessionThinkingSnapshot;
 use crate::command::tool::ToolMeta;
 use crate::core::git::{
-    GitBranchItem, GitCommitDetail, GitCommitFile, GitDiffResponse, GitFileChange, GitLogCommit,
-    GitLogResponse, GitOpResult, GitRefsResponse, GitRepoSummary, GitStatusResponse,
+    GitBranchItem, GitCommitDetail, GitCommitFile, GitDiffResponse, GitFileChange, GitIdentity,
+    GitIdentityScope, GitLogCommit, GitLogResponse, GitOpResult, GitRefsResponse, GitRepoSummary,
+    GitStatusResponse,
+};
+use crate::core::github::{
+    GitHubAccountProfile, GitHubAuthChangedEvent, GitHubAuthState, GitHubDeviceFlowView,
+    GitHubEmailItem, GitHubPublishResult,
 };
 use crate::core::lsp::{ActiveLspInstanceView, LspInstallProgressEvent, LspPathValidation};
 use crate::core::mcp::{
@@ -271,7 +276,16 @@ fn render_contracts_ts() -> String {
         GitLogResponse::decl(),
         GitCommitFile::decl(),
         GitCommitDetail::decl(),
+        GitIdentityScope::decl(),
+        GitIdentity::decl(),
         GitOpResult::decl(),
+        // GitHub 账号登录与一键发布契约（core/github/types.rs）
+        GitHubEmailItem::decl(),
+        GitHubAccountProfile::decl(),
+        GitHubDeviceFlowView::decl(),
+        GitHubAuthState::decl(),
+        GitHubPublishResult::decl(),
+        GitHubAuthChangedEvent::decl(),
         ResolveUserQuestionResult::decl(),
         // 统一跨端命令错误契约（infra/types/error.rs）
         ErrorCode::decl(),

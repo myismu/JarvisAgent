@@ -76,6 +76,7 @@ pub fn get_refs(dir: &Path) -> Result<GitRefsResponse, String> {
             name: short_name,
             is_current,
             is_remote: full_ref.starts_with("refs/remotes/"),
+            is_unborn: false,
             upstream,
             ahead,
             behind,
@@ -89,6 +90,29 @@ pub fn get_refs(dir: &Path) -> Result<GitRefsResponse, String> {
             remote_branches.push(item);
         } else if full_ref.starts_with("refs/tags/") {
             tags.push(item);
+        }
+    }
+
+    // 兜底补全“未诞生分支（unborn branch）”：
+    // 刚 git init 尚未首次提交、或通过 git switch --orphan 处于无提交分支时，
+    // refs/heads 下尚未落盘该引用，git for-each-ref 不会列出它；
+    // 通过 symbolic-ref --short HEAD 读出占位分支名并补入本地分支列表，确保左栏与顶栏一致。
+    if !local_branches.iter().any(|b| b.is_current) {
+        if let Ok(sym) = run_git(&root, &["symbolic-ref", "--short", "HEAD"]) {
+            let unborn_name = sym.trim();
+            if !unborn_name.is_empty() && !local_branches.iter().any(|b| b.name == unborn_name) {
+                local_branches.push(GitBranchItem {
+                    name: unborn_name.to_string(),
+                    is_current: true,
+                    is_remote: false,
+                    is_unborn: true,
+                    upstream: None,
+                    ahead: 0,
+                    behind: 0,
+                    commit_hash: String::new(),
+                    subject: String::new(),
+                });
+            }
         }
     }
 
@@ -159,7 +183,13 @@ pub fn get_log(
     }
 
     if let Some(br) = branch.map(str::trim).filter(|s| !s.is_empty()) {
+        if br.starts_with('-') {
+            return Err(format!("非法的分支或标签筛选名称「{}」", br));
+        }
         args.push(br.to_string());
+        // 显式追加 `--` 分隔符：明确告知 Git 前方参数为引用（revision）而非文件路径，
+        // 彻底避免分支/标签名与工作区同名文件或子目录冲突时触发 ambiguous argument 报错。
+        args.push("--".to_string());
     } else {
         args.push("--all".to_string());
     }
@@ -228,16 +258,20 @@ pub fn parse_log_records(raw: &str, head_hash: &str) -> Vec<GitLogCommit> {
 /// 查询某次提交的详情与全部改动文件清单（含增删行数统计）
 pub fn get_commit_detail(dir: &Path, hash: &str) -> Result<GitCommitDetail, String> {
     let root = resolve_repo_root(dir).ok_or_else(|| "当前目录不是有效的 Git 仓库".to_string())?;
+    let clean_hash = hash.trim();
+    if clean_hash.is_empty() || clean_hash.starts_with('-') {
+        return Err("非法的提交哈希".to_string());
+    }
     let head_hash = run_git(&root, &["rev-parse", "HEAD"])
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
 
     let format_arg = "--format=%H%x1f%h%x1f%P%x1f%an%x1f%at%x1f%s%x1f%b%x1f%D%x1e";
-    let meta_raw = run_git(&root, &["show", "-s", format_arg, hash])?;
+    let meta_raw = run_git(&root, &["show", "-s", format_arg, clean_hash, "--"])?;
     let commit = parse_log_records(&meta_raw, &head_hash)
         .into_iter()
         .next()
-        .ok_or_else(|| format!("未找到提交 {}", hash))?;
+        .ok_or_else(|| format!("未找到提交 {}", clean_hash))?;
 
     // 1. 获取状态与重命名信息（-m --first-parent 确保合并提交也能展示相对主干的改动）
     let status_raw = run_git(
@@ -250,7 +284,8 @@ pub fn get_commit_detail(dir: &Path, hash: &str) -> Result<GitCommitDetail, Stri
             "--root",
             "-M",
             "--first-parent",
-            hash,
+            clean_hash,
+            "--",
         ],
     )?;
     // 2. 获取增删行数统计
@@ -264,7 +299,8 @@ pub fn get_commit_detail(dir: &Path, hash: &str) -> Result<GitCommitDetail, Stri
             "--root",
             "-M",
             "--first-parent",
-            hash,
+            clean_hash,
+            "--",
         ],
     )?;
 

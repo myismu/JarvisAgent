@@ -4,18 +4,19 @@
 //! 并转换统一 `CommandError`，具体解析与操作逻辑位于 `crate::core::git`。
 //!
 //! ## Key Exports
-//! - `git_repo_summary()` / `git_status()` / `git_working_diff()`
+//! - `git_init_repo()` / `git_repo_summary()` / `git_status()` / `git_working_diff()`
+//! - `git_get_identity()` / `git_set_identity()`
 //! - `git_refs()` / `git_log()` / `git_commit_detail()` / `git_commit_file_diff()`
 //! - `git_stage_files()` / `git_unstage_files()` / `git_stage_all()` / `git_unstage_all()`
-//! - `git_discard_file()` / `git_commit()` / `git_checkout_branch()` / `git_create_branch()`
+//! - `git_discard_file()` / `git_commit()` / `git_checkout_branch()` / `git_create_branch()` / `git_rename_initial_branch()`
 //! - `git_create_tag()` / `git_push_tag()` / `git_delete_tag()`
 //! - `git_push()` / `git_pull()` / `git_fetch()`
 
 use std::path::PathBuf;
 
 use crate::core::git::{
-    self, GitCommitDetail, GitDiffResponse, GitLogResponse, GitOpResult, GitRefsResponse,
-    GitRepoSummary, GitStatusResponse,
+    self, GitCommitDetail, GitDiffResponse, GitIdentity, GitIdentityScope, GitLogResponse,
+    GitOpResult, GitRefsResponse, GitRepoSummary, GitStatusResponse,
 };
 use crate::infra::types::error::CommandError;
 
@@ -41,6 +42,23 @@ pub async fn git_init_repo(working_dir: String) -> Result<GitOpResult, CommandEr
 pub async fn git_repo_summary(working_dir: String) -> Result<GitRepoSummary, CommandError> {
     let dir = PathBuf::from(working_dir);
     run_blocking(move || git::get_repo_summary(&dir)).await
+}
+
+#[tauri::command]
+pub async fn git_get_identity(working_dir: String) -> Result<GitIdentity, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::get_identity(&dir)).await
+}
+
+#[tauri::command]
+pub async fn git_set_identity(
+    working_dir: String,
+    name: String,
+    email: String,
+    scope: GitIdentityScope,
+) -> Result<GitIdentity, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::set_identity(&dir, &name, &email, scope)).await
 }
 
 #[tauri::command]
@@ -173,6 +191,15 @@ pub async fn git_create_branch(
 ) -> Result<GitOpResult, CommandError> {
     let dir = PathBuf::from(working_dir);
     run_blocking(move || git::create_branch(&dir, &name, start_point.as_deref(), checkout)).await
+}
+
+#[tauri::command]
+pub async fn git_rename_initial_branch(
+    working_dir: String,
+    name: String,
+) -> Result<GitOpResult, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::rename_initial_branch(&dir, &name)).await
 }
 
 #[tauri::command]

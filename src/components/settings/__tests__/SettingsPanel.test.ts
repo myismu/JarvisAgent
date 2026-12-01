@@ -87,8 +87,8 @@ describe("SettingsPanel.vue", () => {
 
     const wrapper = await mountSettings(true);
     expect(wrapper.find(".settings-overlay").exists()).toBe(true);
-    // 七页签：常规 / 外观 / 预设 / 提示词 / 工具 / 语言服务 / 关于
-    expect(wrapper.findAll(".sidebar-nav .nav-item")).toHaveLength(7);
+    // 八页签：常规 / 外观 / 预设 / 提示词 / 工具 / 语言服务 / 账号 / 关于
+    expect(wrapper.findAll(".sidebar-nav .nav-item")).toHaveLength(8);
 
     await wrapper.find(".close-btn").trigger("click");
     expect(wrapper.emitted("update:modelValue")).toEqual([[false]]);

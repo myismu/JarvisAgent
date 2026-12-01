@@ -6,6 +6,7 @@
  *
  * ## Key Exports
  * - `useGitStore`: Git 状态与操作 Store
+ * - `GitIdentityModalReason`: 身份配置弹窗唤起原因类型
  *
  * ## Dependencies
  * - Internal: `@/api`, `@/types`
@@ -23,13 +24,16 @@ import {
   gitDeleteTag,
   gitDiscardFile,
   gitFetch,
+  gitGetIdentity,
   gitInitRepo,
   gitLog,
   gitPull,
   gitPush,
   gitPushTag,
   gitRefs,
+  gitRenameInitialBranch,
   gitRepoSummary,
+  gitSetIdentity,
   gitStageAll,
   gitStageFiles,
   gitStatus,
@@ -41,11 +45,15 @@ import type {
   GitCommitDetail,
   GitDiffResponse,
   GitFileChange,
+  GitIdentity,
+  GitIdentityScope,
   GitLogCommit,
   GitOpResult,
   GitRefsResponse,
   GitRepoSummary,
 } from "../types";
+
+export type GitIdentityModalReason = "manage" | "commit" | "tag";
 
 const LOG_PAGE_SIZE = 100;
 
@@ -71,11 +79,19 @@ export const useGitStore = defineStore("git", () => {
   const searchQuery = ref("");
   /** 当前选中的历史提交详情 */
   const selectedCommitDetail = ref<GitCommitDetail | null>(null);
+  /** 当前仓库生效的 Git 提交者身份（user.name / user.email 及作用域） */
+  const identity = ref<GitIdentity | null>(null);
+
+  /** 身份配置弹窗状态（由 GitView 统一挂载，各分页按需唤起并支持保存后无缝续接） */
+  const identityModalOpen = ref(false);
+  const identityModalReason = ref<GitIdentityModalReason>("manage");
+  let pendingIdentityContinuation: (() => Promise<void> | void) | null = null;
 
   const loadingSummary = ref(false);
   const loadingStatus = ref(false);
   const loadingLog = ref(false);
   const loadingDetail = ref(false);
+  const loadingIdentity = ref(false);
   const busyAction = ref<string | null>(null);
 
   // 竞态序号：快速切换项目会话时，丢弃旧目录的晚到响应
@@ -83,6 +99,7 @@ export const useGitStore = defineStore("git", () => {
   let statusSeq = 0;
   let logSeq = 0;
   let detailSeq = 0;
+  let identitySeq = 0;
 
   function resetAll() {
     summary.value = null;
@@ -93,6 +110,10 @@ export const useGitStore = defineStore("git", () => {
     filterBranch.value = null;
     searchQuery.value = "";
     selectedCommitDetail.value = null;
+    identity.value = null;
+    identityModalOpen.value = false;
+    identityModalReason.value = "manage";
+    pendingIdentityContinuation = null;
   }
 
   /** 绑定当前项目目录并轻量探测是否为 Git 仓库（用于标题栏微标） */
@@ -181,9 +202,103 @@ export const useGitStore = defineStore("git", () => {
     }
   }
 
+  async function refreshIdentity(): Promise<GitIdentity | null> {
+    const dir = workingDir.value;
+    if (!dir) {
+      identity.value = null;
+      return null;
+    }
+    const seq = ++identitySeq;
+    loadingIdentity.value = true;
+    try {
+      const res = await gitGetIdentity(dir);
+      if (seq === identitySeq && workingDir.value === dir) {
+        identity.value = res;
+        return res;
+      }
+      return null;
+    } catch {
+      if (seq === identitySeq && workingDir.value === dir) {
+        identity.value = null;
+      }
+      return null;
+    } finally {
+      if (seq === identitySeq) {
+        loadingIdentity.value = false;
+      }
+    }
+  }
+
   async function refreshAll() {
     if (!workingDir.value) return;
-    await Promise.all([refreshStatus(), refreshRefs(), refreshLog(false)]);
+    await Promise.all([refreshStatus(), refreshRefs(), refreshLog(false), refreshIdentity()]);
+  }
+
+  /** 打开 Git 提交者身份配置弹窗（可附带保存后自动续接的回调） */
+  function openIdentityModal(
+    reason: GitIdentityModalReason = "manage",
+    onConfigured?: () => Promise<void> | void,
+  ) {
+    identityModalReason.value = reason;
+    pendingIdentityContinuation = onConfigured ?? null;
+    identityModalOpen.value = true;
+    void refreshIdentity();
+  }
+
+  function closeIdentityModal() {
+    identityModalOpen.value = false;
+    identityModalReason.value = "manage";
+    pendingIdentityContinuation = null;
+  }
+
+  /**
+   * 执行需要作者签名的写操作前（commit / 附注 tag）确保身份已配置：
+   * - 已配置直接返回 true；
+   * - 未配置则实时复检一次（兼容用户在外部命令行刚配置的情况），仍未配置时唤起弹窗并登记续接动作返回 false。
+   */
+  async function ensureIdentityForAction(
+    reason: Exclude<GitIdentityModalReason, "manage">,
+    onConfigured: () => Promise<void> | void,
+  ): Promise<boolean> {
+    if (identity.value?.configured) {
+      return true;
+    }
+    const latest = await refreshIdentity();
+    if (latest?.configured) {
+      return true;
+    }
+    openIdentityModal(reason, onConfigured);
+    return false;
+  }
+
+  /** 保存身份配置；若由提交/打标签拦截唤起，保存后自动续接原操作 */
+  async function saveIdentity(
+    name: string,
+    email: string,
+    scope: GitIdentityScope,
+  ): Promise<GitIdentity> {
+    const dir = workingDir.value;
+    if (!dir) {
+      throw new Error("未绑定项目目录");
+    }
+    busyAction.value = "setIdentity";
+    let continuation: (() => Promise<void> | void) | null = null;
+    try {
+      const saved = await gitSetIdentity(dir, name, email, scope);
+      if (workingDir.value === dir) {
+        identity.value = saved;
+        continuation = pendingIdentityContinuation;
+        identityModalOpen.value = false;
+        identityModalReason.value = "manage";
+        pendingIdentityContinuation = null;
+      }
+      return saved;
+    } finally {
+      busyAction.value = null;
+      if (continuation) {
+        await continuation();
+      }
+    }
   }
 
   async function loadCommitDetail(hash: string) {
@@ -258,6 +373,8 @@ export const useGitStore = defineStore("git", () => {
     runWriteOp("checkout", (dir) => gitCheckoutBranch(dir, branch, isRemote), true);
   const createBranch = (name: string, startPoint: string | null, checkout: boolean) =>
     runWriteOp("createBranch", (dir) => gitCreateBranch(dir, name, startPoint, checkout), true);
+  const renameInitialBranch = (name: string) =>
+    runWriteOp("renameInitialBranch", (dir) => gitRenameInitialBranch(dir, name), true);
   const createTag = (name: string, target: string | null, message: string | null) =>
     runWriteOp("createTag", (dir) => gitCreateTag(dir, name, target, message), true);
   const pushTag = (name: string) => runWriteOp("pushTag", (dir) => gitPushTag(dir, name), true);
@@ -277,17 +394,26 @@ export const useGitStore = defineStore("git", () => {
     filterBranch,
     searchQuery,
     selectedCommitDetail,
+    identity,
+    identityModalOpen,
+    identityModalReason,
     loadingSummary,
     loadingStatus,
     loadingLog,
     loadingDetail,
+    loadingIdentity,
     busyAction,
     syncWorkingDir,
     refreshSummary,
     refreshStatus,
     refreshRefs,
     refreshLog,
+    refreshIdentity,
     refreshAll,
+    openIdentityModal,
+    closeIdentityModal,
+    ensureIdentityForAction,
+    saveIdentity,
     loadCommitDetail,
     fetchWorkingDiff,
     fetchCommitFileDiff,
@@ -300,6 +426,7 @@ export const useGitStore = defineStore("git", () => {
     commit,
     checkoutBranch,
     createBranch,
+    renameInitialBranch,
     createTag,
     pushTag,
     deleteTag,

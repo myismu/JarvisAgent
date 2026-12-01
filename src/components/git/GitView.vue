@@ -16,7 +16,9 @@ import { showToast } from '../../composables/useToast';
 import { extractCommandErrorMessage } from '../../utils/commandError';
 import ConfirmModal from '../common/ConfirmModal.vue';
 import GitChangesTab from './GitChangesTab.vue';
+import GitIdentityModal from './GitIdentityModal.vue';
 import GitLogTab from './GitLogTab.vue';
+import GitPublishModal from './GitPublishModal.vue';
 
 const { t } = useI18n();
 const appView = useAppViewStore();
@@ -26,6 +28,41 @@ type GitTab = 'changes' | 'log';
 // 有未提交改动时默认落在「变更」页，工作区干净时默认落在「历史」页
 const activeTab = ref<GitTab>((git.summary?.totalChanges ?? 0) > 0 ? 'changes' : 'log');
 const showPushConfirm = ref(false);
+const showPublishModal = ref(false);
+
+/** 纯本地仓库尚未配置任何远程时展示「发布到 GitHub」入口 */
+const canPublishToGitHub = computed(
+  () =>
+    Boolean(git.summary?.isRepo) &&
+    !git.summary?.hasRemote &&
+    !git.summary?.isUnborn &&
+    !git.summary?.detached &&
+    !git.busyAction,
+);
+
+/** 格式化当前生效身份的作用域标签（用于顶栏身份按钮悬停提示） */
+const identityScopeText = computed(() => {
+  const id = git.identity;
+  if (!id?.configured) return '';
+  if (id.nameScope && id.nameScope === id.emailScope) {
+    if (id.nameScope === 'local') return t('git.identityScopeLocalShort');
+    if (id.nameScope === 'global') return t('git.identityScopeGlobalShort');
+    if (id.nameScope === 'system') return t('git.identityScopeSystemShort');
+  }
+  return t('git.identityScopeMixedShort');
+});
+
+const identityTooltip = computed(() => {
+  const id = git.identity;
+  if (id?.configured) {
+    return t('git.identityBtnTooltipConfigured', {
+      name: id.name,
+      email: id.email,
+      scope: identityScopeText.value,
+    });
+  }
+  return t('git.identityBtnTooltipUnconfigured');
+});
 
 /** 已绑定上游且本地领先 0 条时禁推防误触；尚未绑定上游的新分支且有提交时允许首次推送 */
 const canPush = computed(() => {
@@ -118,14 +155,24 @@ async function confirmPush() {
           <span>{{ t('skillManager.backToChat') }}</span>
         </button>
 
-        <span v-if="git.summary?.branch" class="current-branch-chip" :title="git.summary.repoRoot">
+        <span
+          v-if="git.summary?.branch"
+          class="current-branch-chip"
+          :class="{ unborn: git.summary.isUnborn }"
+          :title="
+            git.summary.isUnborn
+              ? t('git.unbornBranchChipTooltip', { root: git.summary.repoRoot })
+              : git.summary.repoRoot
+          "
+        >
           <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round">
             <line x1="6" y1="3" x2="6" y2="15"></line>
             <circle cx="18" cy="6" r="3"></circle>
             <circle cx="6" cy="18" r="3"></circle>
             <path d="M18 9a9 9 0 0 1-9 9"></path>
           </svg>
-          <span>{{ git.summary.branch }}</span>
+          <span class="chip-branch-name">{{ git.summary.branch }}</span>
+          <span v-if="git.summary.isUnborn" class="chip-unborn-tag">{{ t('git.unbornBadge') }}</span>
         </span>
       </div>
 
@@ -159,34 +206,79 @@ async function confirmPush() {
 
       <div class="header-right">
         <button
+          v-if="git.summary?.isRepo"
           type="button"
-          class="sync-btn"
-          :disabled="!!git.busyAction || !git.summary?.isRepo"
-          :title="t('git.fetchTooltip')"
-          @click="handleFetch"
+          class="sync-btn identity-btn"
+          :class="{ warn: git.identity !== null && !git.identity.configured }"
+          :disabled="!!git.busyAction"
+          :title="identityTooltip"
+          @click="git.openIdentityModal('manage')"
         >
-          {{ git.busyAction === 'fetch' ? t('git.syncing') : t('git.fetch') }}
+          <span
+            v-if="git.identity !== null && !git.identity.configured"
+            class="identity-status-dot"
+            aria-hidden="true"
+          ></span>
+          <svg v-else viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+            <circle cx="12" cy="7" r="4"></circle>
+          </svg>
+          <span class="identity-btn-label">
+            {{
+              git.identity?.configured
+                ? git.identity.name
+                : t('git.identityBtnUnconfigured')
+            }}
+          </span>
         </button>
         <button
+          v-if="git.summary?.isRepo && !git.summary.hasRemote"
           type="button"
-          class="sync-btn"
-          :disabled="!!git.busyAction || !git.summary?.isRepo"
-          :title="t('git.pullTooltip')"
-          @click="handlePull"
+          class="sync-btn primary publish-gh-btn"
+          :disabled="!canPublishToGitHub"
+          :title="
+            git.summary.isUnborn
+              ? t('github.publishDisabledUnborn')
+              : t('github.publishBtnTooltip')
+          "
+          @click="showPublishModal = true"
         >
-          <span>{{ git.busyAction === 'pull' ? t('git.pulling') : t('git.pull') }}</span>
-          <span v-if="(git.summary?.behind ?? 0) > 0" class="sync-count down">↓{{ git.summary?.behind }}</span>
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true">
+            <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+          </svg>
+          <span>{{ t('github.publishBtnShort') }}</span>
         </button>
-        <button
-          type="button"
-          class="sync-btn primary"
-          :disabled="!canPush"
-          :title="canPush ? t('git.pushTooltip') : t('git.nothingToPush')"
-          @click="showPushConfirm = true"
-        >
-          <span>{{ git.busyAction === 'push' ? t('git.pushing') : t('git.push') }}</span>
-          <span v-if="(git.summary?.ahead ?? 0) > 0" class="sync-count up">↑{{ git.summary?.ahead }}</span>
-        </button>
+        <template v-else>
+          <button
+            type="button"
+            class="sync-btn"
+            :disabled="!!git.busyAction || !git.summary?.isRepo"
+            :title="t('git.fetchTooltip')"
+            @click="handleFetch"
+          >
+            {{ git.busyAction === 'fetch' ? t('git.syncing') : t('git.fetch') }}
+          </button>
+          <button
+            type="button"
+            class="sync-btn"
+            :disabled="!!git.busyAction || !git.summary?.isRepo"
+            :title="t('git.pullTooltip')"
+            @click="handlePull"
+          >
+            <span>{{ git.busyAction === 'pull' ? t('git.pulling') : t('git.pull') }}</span>
+            <span v-if="(git.summary?.behind ?? 0) > 0" class="sync-count down">↓{{ git.summary?.behind }}</span>
+          </button>
+          <button
+            type="button"
+            class="sync-btn primary"
+            :disabled="!canPush"
+            :title="canPush ? t('git.pushTooltip') : t('git.nothingToPush')"
+            @click="showPushConfirm = true"
+          >
+            <span>{{ git.busyAction === 'push' ? t('git.pushing') : t('git.push') }}</span>
+            <span v-if="(git.summary?.ahead ?? 0) > 0" class="sync-count up">↑{{ git.summary?.ahead }}</span>
+          </button>
+        </template>
         <button
           type="button"
           class="icon-refresh-btn"
@@ -216,7 +308,7 @@ async function confirmPush() {
 
     <div v-else class="git-view-body">
       <GitChangesTab v-if="activeTab === 'changes'" />
-      <GitLogTab v-else />
+      <GitLogTab v-else @go-changes="activeTab = 'changes'" />
     </div>
 
     <ConfirmModal
@@ -230,6 +322,9 @@ async function confirmPush() {
       @cancel="showPushConfirm = false"
       @confirm="confirmPush"
     />
+
+    <GitIdentityModal />
+    <GitPublishModal :open="showPublishModal" @close="showPublishModal = false" />
   </div>
 </template>
 
@@ -290,10 +385,30 @@ async function confirmPush() {
   font-family: var(--font-mono);
   font-size: 0.75rem;
   font-weight: 600;
-  max-width: 180px;
+  max-width: 240px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.current-branch-chip.unborn {
+  border-style: dashed;
+  border-color: rgba(217, 119, 6, 0.45);
+}
+
+.chip-branch-name {
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.chip-unborn-tag {
+  font-family: inherit;
+  font-size: 0.65rem;
+  font-weight: 600;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(217, 119, 6, 0.14);
+  color: #b45309;
+  flex-shrink: 0;
 }
 
 .header-center {
@@ -371,6 +486,27 @@ async function confirmPush() {
 .sync-btn.primary {
   border-color: color-mix(in srgb, var(--accent-blue) 45%, transparent);
   color: var(--accent-blue);
+}
+
+.identity-btn.warn {
+  border-color: rgba(217, 119, 6, 0.45);
+  background: rgba(217, 119, 6, 0.08);
+  color: #b45309;
+}
+
+.identity-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #d97706;
+  flex-shrink: 0;
+}
+
+.identity-btn-label {
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sync-btn:disabled,

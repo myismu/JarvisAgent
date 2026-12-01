@@ -34,7 +34,9 @@ interface ModelLifecycle {
 
 interface ProfilesEditorOptions {
   open: () => boolean;
-  activeTab: Ref<"general" | "appearance" | "presets" | "prompts" | "tools" | "lsp" | "about">;
+  activeTab: Ref<
+    "general" | "appearance" | "presets" | "prompts" | "tools" | "lsp" | "account" | "about"
+  >;
   onClose: () => void;
 }
 
