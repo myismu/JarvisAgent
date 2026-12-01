@@ -174,12 +174,172 @@ describe("useGitStore 空仓库与提交者身份闭环", () => {
       return null;
     });
 
-    await git.syncWorkingDir("E:/demo/repo-a");
+    await git.syncWorkingDir("E:/demo/repo-a", "项目甲");
+    expect(git.workingDirLabel).toBe("项目甲");
     git.openIdentityModal("commit", vi.fn());
     expect(git.identityModalOpen).toBe(true);
 
+    // 切换到新目录但不传 label 时，应清空旧项目名称，避免跨项目残留旧标题
     await git.syncWorkingDir("E:/demo/repo-b");
     expect(git.identityModalOpen).toBe(false);
     expect(git.identity).toBeNull();
+    expect(git.workingDirLabel).toBeNull();
+
+    // 单独刷新当前项目显示名（兼容侧边栏重命名项目）及清空目录时自动重置
+    git.setWorkingDirLabel("  项目乙  ");
+    expect(git.workingDirLabel).toBe("项目乙");
+    await git.syncWorkingDir(null);
+    expect(git.workingDir).toBeNull();
+    expect(git.workingDirLabel).toBeNull();
+  });
+
+  it("支持分支重命名、删除、结构化合并冲突、Stash 储藏与 AI 提交说明起草", async () => {
+    const git = useGitStore();
+    const baseSummary = makeSummary({ branch: "main", isUnborn: false, totalChanges: 2 });
+    const conflictSummary = makeSummary({
+      branch: "main",
+      isUnborn: false,
+      conflictCount: 1,
+      totalChanges: 1,
+    });
+    const stashesData = [
+      {
+        index: 0,
+        refName: "stash@{0}",
+        branch: "main",
+        message: "WIP: 调试表单",
+        timestamp: 1700000100,
+        fileCount: 2,
+        additions: 12,
+        deletions: 3,
+        sampleFiles: ["src/App.vue", "draft.txt"],
+      },
+    ];
+    const stashDetailData = {
+      stash: stashesData[0],
+      files: [
+        { path: "src/App.vue", origPath: null, status: "M", additions: 10, deletions: 3 },
+        { path: "draft.txt", origPath: null, status: "A", additions: 2, deletions: 0 },
+      ],
+    };
+
+    mockedInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "git_repo_summary") return baseSummary;
+      if (cmd === "git_status") return { summary: baseSummary, files: [] };
+      if (cmd === "git_refs") {
+        return { localBranches: [], remoteBranches: [], tags: [] };
+      }
+      if (cmd === "git_log") return { commits: [], hasMore: false };
+      if (cmd === "git_get_identity") return makeIdentity({ configured: true, name: "mufeng", email: "m@example.com" });
+      if (cmd === "git_stash_list") return stashesData;
+      if (cmd === "git_stash_detail") return stashDetailData;
+      if (cmd === "git_stash_file_diff") {
+        return {
+          path: "draft.txt",
+          diff: "+hello stash\n",
+          additions: 1,
+          deletions: 0,
+          isBinary: false,
+          truncated: false,
+        };
+      }
+      if (cmd === "git_stash_push") return { message: "已储藏当前工作区更改", summary: baseSummary };
+      if (cmd === "git_stash_apply") return { message: "已弹出恢复 stash@{0}", summary: baseSummary };
+      if (cmd === "git_stash_drop") return { message: "已丢弃储藏 stash@{0}", summary: baseSummary };
+      if (cmd === "git_rename_branch") return { message: "已将分支重命名", summary: baseSummary };
+      if (cmd === "git_delete_branch") return { message: "已删除本地分支 feat/a", summary: baseSummary };
+      if (cmd === "git_abort_merge") return { message: "已放弃合并", summary: baseSummary };
+      if (cmd === "git_merge_branch") {
+        return {
+          status: "conflicted",
+          message: "合并分支 feat/a 时发现 1 个冲突文件",
+          conflictedFiles: ["README.md"],
+          summary: conflictSummary,
+        };
+      }
+      if (cmd === "git_generate_commit_message") {
+        return {
+          message: "feat(git): 新增分支删除与储藏支持",
+          model: "gpt-4o-mini",
+          stagedOnly: true,
+        };
+      }
+      return null;
+    });
+
+    await git.syncWorkingDir("E:/demo/test-repo");
+
+    const draft = await git.generateCommitMessage();
+    expect(draft.message).toBe("feat(git): 新增分支删除与储藏支持");
+    expect(draft.stagedOnly).toBe(true);
+    expect(git.generatingCommit).toBe(false);
+
+    await git.stashPush("WIP: 调试表单", true);
+    expect(mockedInvoke).toHaveBeenCalledWith("git_stash_push", {
+      workingDir: "E:/demo/test-repo",
+      message: "WIP: 调试表单",
+      includeUntracked: true,
+    });
+    expect(git.stashes).toHaveLength(1);
+    expect(git.stashes[0].refName).toBe("stash@{0}");
+    expect(git.stashes[0].fileCount).toBe(2);
+    expect(git.stashes[0].sampleFiles).toEqual(["src/App.vue", "draft.txt"]);
+
+    const stashDetail = await git.fetchStashDetail(0);
+    expect(stashDetail?.files).toHaveLength(2);
+    expect(mockedInvoke).toHaveBeenCalledWith("git_stash_detail", {
+      workingDir: "E:/demo/test-repo",
+      index: 0,
+    });
+
+    const stashDiff = await git.fetchStashFileDiff(0, "draft.txt");
+    expect(stashDiff?.diff).toContain("+hello stash");
+    expect(mockedInvoke).toHaveBeenCalledWith("git_stash_file_diff", {
+      workingDir: "E:/demo/test-repo",
+      index: 0,
+      path: "draft.txt",
+    });
+
+    await git.stashApply(0, true);
+    expect(mockedInvoke).toHaveBeenCalledWith("git_stash_apply", {
+      workingDir: "E:/demo/test-repo",
+      index: 0,
+      dropAfter: true,
+    });
+
+    await git.stashDrop(0);
+    expect(mockedInvoke).toHaveBeenCalledWith("git_stash_drop", {
+      workingDir: "E:/demo/test-repo",
+      index: 0,
+    });
+
+    const mergeRes = await git.mergeBranch("feat/a", true);
+    expect(mergeRes.status).toBe("conflicted");
+    expect(mergeRes.conflictedFiles).toEqual(["README.md"]);
+    expect(mockedInvoke).toHaveBeenCalledWith("git_merge_branch", {
+      workingDir: "E:/demo/test-repo",
+      sourceBranch: "feat/a",
+      noFf: true,
+    });
+
+    await git.abortMerge();
+    expect(mockedInvoke).toHaveBeenCalledWith("git_abort_merge", {
+      workingDir: "E:/demo/test-repo",
+    });
+
+    await git.renameBranch("feat/a", "feat/b");
+    expect(mockedInvoke).toHaveBeenCalledWith("git_rename_branch", {
+      workingDir: "E:/demo/test-repo",
+      oldName: "feat/a",
+      newName: "feat/b",
+    });
+
+    await git.deleteBranch("feat/b", true, false);
+    expect(mockedInvoke).toHaveBeenCalledWith("git_delete_branch", {
+      workingDir: "E:/demo/test-repo",
+      name: "feat/b",
+      force: true,
+      deleteRemote: false,
+    });
   });
 });

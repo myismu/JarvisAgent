@@ -10,6 +10,7 @@ import { useMcpStore } from '../../stores/mcp';
 import { showToast } from '../../composables/useToast';
 import { extractCommandErrorMessage } from '../../utils/commandError';
 import type {
+  McpAuthBridge,
   McpImportItemResult,
   McpServerConfig,
   McpServerSummary,
@@ -50,6 +51,7 @@ const callTimeoutSec = ref(60);
 const idleTimeoutMin = ref(30);
 const autoStart = ref(false);
 const trusted = ref(false);
+const authBridge = ref<'' | McpAuthBridge>('');
 
 const testing = ref(false);
 const testResult = ref<McpTestConfigResult | null>(null);
@@ -86,6 +88,7 @@ const resetForm = () => {
     idleTimeoutMin.value = c.idleTimeoutMin ?? 30;
     autoStart.value = c.autoStart;
     trusted.value = c.trusted;
+    authBridge.value = c.authBridge ?? '';
   } else {
     name.value = '';
     transport.value = 'stdio';
@@ -100,6 +103,7 @@ const resetForm = () => {
     idleTimeoutMin.value = 30;
     autoStart.value = false;
     trusted.value = false;
+    authBridge.value = '';
     rawJson.value = '';
   }
 };
@@ -142,6 +146,7 @@ const buildConfig = (): McpServerConfig => {
     callTimeoutSec: Number(callTimeoutSec.value) || 60,
     idleTimeoutMin: Math.max(0, Number(idleTimeoutMin.value) || 0),
     disabledTools: props.editing ? props.editing.config.disabledTools : [],
+    authBridge: authBridge.value || undefined,
   };
 };
 
@@ -304,6 +309,14 @@ const close = () => emit('update:modelValue', false);
             <label>{{ t('extensions.mcp.editor.callTimeout') }}</label>
             <input v-model.number="callTimeoutSec" type="number" min="1" max="600" />
           </div>
+        </div>
+
+        <div class="field">
+          <label>{{ t('extensions.mcp.editor.authBridge') }}</label>
+          <select v-model="authBridge">
+            <option value="">{{ t('extensions.mcp.editor.authBridgeNone') }}</option>
+            <option value="github">{{ t('extensions.mcp.editor.authBridgeGithub') }}</option>
+          </select>
         </div>
 
         <div class="field">

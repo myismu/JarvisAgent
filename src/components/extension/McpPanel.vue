@@ -5,9 +5,10 @@
 挂载编辑弹窗（McpServerEditor）和详情抽屉（McpServerDetail）。
 -->
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useMcpStore } from '../../stores/mcp';
+import { useGitHubStore } from '../../stores/github';
 import { showToast } from '../../composables/useToast';
 import { extractCommandErrorMessage } from '../../utils/commandError';
 import type { McpServerSummary } from '../../types/generated/contracts';
@@ -18,6 +19,49 @@ import ConfirmModal from '../common/ConfirmModal.vue';
 
 const { t } = useI18n();
 const mcpStore = useMcpStore();
+const githubStore = useGitHubStore();
+
+const installingGitHubMcp = ref(false);
+const hasGitHubBridgeServer = computed(() =>
+  mcpStore.servers.some((s) => s.name === 'github' || s.config.authBridge === 'github'),
+);
+
+onMounted(() => {
+  void githubStore.loadAuthState().catch(() => {});
+});
+
+/** 一键添加 GitHub 官方远程 MCP 服务（免手工复制 PAT，运行期动态桥接当前 GitHub 登录态令牌） */
+const handleAddGitHubMcpTemplate = async () => {
+  if (installingGitHubMcp.value) return;
+  installingGitHubMcp.value = true;
+  try {
+    await mcpStore.saveServer('github', {
+      args: [],
+      env: {},
+      url: 'https://api.githubcopilot.com/mcp/',
+      headers: {},
+      enabled: true,
+      trusted: false,
+      autoStart: false,
+      isolation: 'global',
+      startupTimeoutSec: 60,
+      callTimeoutSec: 60,
+      idleTimeoutMin: 30,
+      disabledTools: [],
+      authBridge: 'github',
+    });
+    showToast(
+      githubStore.loggedIn
+        ? t('extensions.mcp.githubTemplateAdded')
+        : t('extensions.mcp.githubTemplateAddedNeedLogin'),
+      'info',
+    );
+  } catch (err) {
+    showToast(extractCommandErrorMessage(err), 'error');
+  } finally {
+    installingGitHubMcp.value = false;
+  }
+};
 
 const showEditor = ref(false);
 const editorInitialTab = ref<'form' | 'json'>('form');
@@ -146,6 +190,26 @@ const confirmDelete = async () => {
       </div>
     </div>
 
+    <!-- GitHub 官方 MCP 一键免密桥接快捷模板卡片 -->
+    <div v-if="!hasGitHubBridgeServer" class="github-mcp-template-bar">
+      <div class="template-info">
+        <div class="template-title">{{ t('extensions.mcp.githubTemplateTitle') }}</div>
+        <div class="template-desc">{{ t('extensions.mcp.githubTemplateDesc') }}</div>
+      </div>
+      <button
+        type="button"
+        class="toolbar-btn primary"
+        :disabled="installingGitHubMcp"
+        @click="handleAddGitHubMcpTemplate"
+      >
+        {{
+          installingGitHubMcp
+            ? t('common.processing')
+            : t('extensions.mcp.githubTemplateBtn')
+        }}
+      </button>
+    </div>
+
     <div v-if="mcpStore.loading && mcpStore.servers.length === 0" class="mcp-state">
       <span>{{ t('skillManager.loading') }}</span>
     </div>
@@ -210,6 +274,38 @@ const confirmDelete = async () => {
   display: flex;
   flex-direction: column;
   gap: 18px;
+}
+
+.github-mcp-template-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--accent-blue) 6%, var(--glass-bg));
+  border: 1px solid color-mix(in srgb, var(--accent-blue) 28%, var(--glass-border));
+}
+
+.template-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 220px;
+  flex: 1;
+}
+
+.template-title {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.template-desc {
+  font-size: 0.77rem;
+  color: var(--text-muted);
+  line-height: 1.45;
 }
 
 .mcp-toolbar {

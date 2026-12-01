@@ -8,15 +8,18 @@
 //! - `git_get_identity()` / `git_set_identity()`
 //! - `git_refs()` / `git_log()` / `git_commit_detail()` / `git_commit_file_diff()`
 //! - `git_stage_files()` / `git_unstage_files()` / `git_stage_all()` / `git_unstage_all()`
-//! - `git_discard_file()` / `git_commit()` / `git_checkout_branch()` / `git_create_branch()` / `git_rename_initial_branch()`
+//! - `git_discard_file()` / `git_commit()` / `git_generate_commit_message()`
+//! - `git_checkout_branch()` / `git_create_branch()` / `git_rename_initial_branch()` / `git_rename_branch()` / `git_delete_branch()` / `git_merge_branch()` / `git_abort_merge()`
+//! - `git_stash_list()` / `git_stash_detail()` / `git_stash_file_diff()` / `git_stash_push()` / `git_stash_apply()` / `git_stash_drop()`
 //! - `git_create_tag()` / `git_push_tag()` / `git_delete_tag()`
 //! - `git_push()` / `git_pull()` / `git_fetch()`
 
 use std::path::PathBuf;
 
 use crate::core::git::{
-    self, GitCommitDetail, GitDiffResponse, GitIdentity, GitIdentityScope, GitLogResponse,
-    GitOpResult, GitRefsResponse, GitRepoSummary, GitStatusResponse,
+    self, GitCommitDetail, GitCommitMessageDraft, GitDiffResponse, GitIdentity, GitIdentityScope,
+    GitLogResponse, GitMergeResult, GitOpResult, GitRefsResponse, GitRepoSummary, GitStashDetail,
+    GitStashItem, GitStatusResponse,
 };
 use crate::infra::types::error::CommandError;
 
@@ -173,6 +176,16 @@ pub async fn git_commit(working_dir: String, message: String) -> Result<GitOpRes
 }
 
 #[tauri::command]
+pub async fn git_generate_commit_message(
+    working_dir: String,
+) -> Result<GitCommitMessageDraft, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    git::generate_commit_message(&dir)
+        .await
+        .map_err(CommandError::from)
+}
+
+#[tauri::command]
 pub async fn git_checkout_branch(
     working_dir: String,
     branch: String,
@@ -200,6 +213,94 @@ pub async fn git_rename_initial_branch(
 ) -> Result<GitOpResult, CommandError> {
     let dir = PathBuf::from(working_dir);
     run_blocking(move || git::rename_initial_branch(&dir, &name)).await
+}
+
+#[tauri::command]
+pub async fn git_rename_branch(
+    working_dir: String,
+    old_name: String,
+    new_name: String,
+) -> Result<GitOpResult, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::rename_branch(&dir, &old_name, &new_name)).await
+}
+
+#[tauri::command]
+pub async fn git_delete_branch(
+    working_dir: String,
+    name: String,
+    force: bool,
+    delete_remote: bool,
+) -> Result<GitOpResult, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::delete_branch(&dir, &name, force, delete_remote)).await
+}
+
+#[tauri::command]
+pub async fn git_merge_branch(
+    working_dir: String,
+    source_branch: String,
+    no_ff: bool,
+) -> Result<GitMergeResult, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::merge_branch(&dir, &source_branch, no_ff)).await
+}
+
+#[tauri::command]
+pub async fn git_abort_merge(working_dir: String) -> Result<GitOpResult, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::abort_merge(&dir)).await
+}
+
+#[tauri::command]
+pub async fn git_stash_list(working_dir: String) -> Result<Vec<GitStashItem>, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::list_stashes(&dir)).await
+}
+
+#[tauri::command]
+pub async fn git_stash_detail(
+    working_dir: String,
+    index: u32,
+) -> Result<GitStashDetail, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::get_stash_detail(&dir, index)).await
+}
+
+#[tauri::command]
+pub async fn git_stash_file_diff(
+    working_dir: String,
+    index: u32,
+    path: String,
+) -> Result<GitDiffResponse, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::get_stash_file_diff(&dir, index, &path)).await
+}
+
+#[tauri::command]
+pub async fn git_stash_push(
+    working_dir: String,
+    message: Option<String>,
+    include_untracked: bool,
+) -> Result<GitOpResult, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::push_stash(&dir, message.as_deref(), include_untracked)).await
+}
+
+#[tauri::command]
+pub async fn git_stash_apply(
+    working_dir: String,
+    index: u32,
+    drop_after: bool,
+) -> Result<GitOpResult, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::apply_stash(&dir, index, drop_after)).await
+}
+
+#[tauri::command]
+pub async fn git_stash_drop(working_dir: String, index: u32) -> Result<GitOpResult, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::drop_stash(&dir, index)).await
 }
 
 #[tauri::command]

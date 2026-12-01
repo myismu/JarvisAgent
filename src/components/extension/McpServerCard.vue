@@ -67,6 +67,9 @@ const endpointPreview = computed(() => {
         <div class="sub-badges">
           <span class="meta-chip">{{ transportLabel }}</span>
           <span v-if="server.autoStart" class="meta-chip accent">{{ t('extensions.mcp.autoStartTag') }}</span>
+          <span v-if="server.config.authBridge === 'github'" class="meta-chip accent">
+            {{ t('extensions.mcp.githubBridgeTag') }}
+          </span>
         </div>
       </div>
 

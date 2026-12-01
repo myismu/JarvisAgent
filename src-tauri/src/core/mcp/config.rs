@@ -44,6 +44,15 @@ pub enum McpIsolation {
     Session,
 }
 
+/// MCP 语义化凭据自动桥接来源（运行期实时从系统凭据库注入，绝不在配置文件中落盘明文令牌）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(rename_all = "lowercase")]
+pub enum McpAuthBridge {
+    /// 复用当前已登录 GitHub 账号的短期安全令牌（stdio 注入 `GITHUB_PERSONAL_ACCESS_TOKEN`，HTTP 注入 `Authorization: Bearer`）
+    Github,
+}
+
 /// 单个 MCP 服务的传输配置（stdio 本地子进程 或 Streamable HTTP 远程端点）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -100,6 +109,10 @@ pub struct McpServerConfig {
     /// 被用户单独关闭的原始工具名列表
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_tools: Vec<String>,
+    /// 可选凭据自动桥接来源（如 `"github"`），避免在 `data/mcp-servers.json` 中明文存放个人访问令牌
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub auth_bridge: Option<McpAuthBridge>,
 }
 
 fn default_true() -> bool {
@@ -514,6 +527,7 @@ mod tests {
                 call_timeout_sec: 60,
                 idle_timeout_min: DEFAULT_IDLE_TIMEOUT_MIN,
                 disabled_tools: vec!["dangerous_tool".to_string()],
+                auth_bridge: None,
             },
         );
 
@@ -522,5 +536,19 @@ mod tests {
         assert_eq!(loaded.mcp_servers.len(), 1);
         assert!(!loaded.mcp_servers["demo"].is_tool_enabled("dangerous_tool"));
         assert!(loaded.mcp_servers["demo"].is_tool_enabled("read_only"));
+
+        // 验证 GitHub 语义化凭据桥接序列化与反序列化且不落盘任何明文令牌
+        let bridged_json = r#"{
+            "mcpServers": {
+                "github": {
+                    "url": "https://api.githubcopilot.com/mcp/",
+                    "authBridge": "github"
+                }
+            }
+        }"#;
+        let (valid, _) = parse_import_json(bridged_json).expect("应能解析带 authBridge 的配置");
+        assert_eq!(valid.len(), 1);
+        assert_eq!(valid[0].1.auth_bridge, Some(McpAuthBridge::Github));
+        assert!(valid[0].1.headers.is_empty());
     }
 }

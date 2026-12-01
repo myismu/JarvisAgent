@@ -22,8 +22,8 @@ pub use catalog::{
 };
 pub use config::{
     CachedPromptArgument, CachedPromptInfo, CachedResourceInfo, CachedServerCapabilities,
-    CachedToolInfo, McpImportItemResult, McpIsolation, McpServerConfig, McpServersFile,
-    McpToolHints, McpTransportKind,
+    CachedToolInfo, McpAuthBridge, McpImportItemResult, McpIsolation, McpServerConfig,
+    McpServersFile, McpToolHints, McpTransportKind,
 };
 pub use manager::{
     McpManager, McpManagerState, McpPromptMessageView, McpPromptRenderResult,

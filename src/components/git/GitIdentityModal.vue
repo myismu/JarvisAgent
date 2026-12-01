@@ -107,6 +107,7 @@ function emailOptionLabel(addr: string, primary: boolean, isNoReply: boolean): s
 const reasonMessage = computed(() => {
   if (git.identityModalReason === 'commit') return t('git.identityModalReasonCommit');
   if (git.identityModalReason === 'tag') return t('git.identityModalReasonTag');
+  if (git.identityModalReason === 'merge') return t('git.identityModalReasonMerge');
   return t('git.identityModalReasonManage');
 });
 

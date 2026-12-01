@@ -7,7 +7,14 @@
 //! - `GitHubEmailItem` / `GitHubAccountProfile`: GitHub 公开账号与邮箱清单
 //! - `GitHubDeviceFlowView`: Device Flow（设备流）进行中视图（不含敏感 `device_code`）
 //! - `GitHubAuthState`: 前端展示所需的完整登录态快照
+//! - `GitHubRepoItem`: GitHub 仓库列表单条摘要（供一键克隆选择）
 //! - `GitHubPublishResult`: 一键发布本地仓库到 GitHub 的回执
+//! - `GitHubRepoRef`: 从本地 Git 远程地址解析出的所属 GitHub 仓库定位信息
+//! - `GitHubPrDraft` / `GitHubPrSummary` / `GitHubPrFile` / `GitHubPrComment` / `GitHubPrDetail`: Pull Request 全流程视图
+//! - `AiReviewSeverity` / `AiReviewFinding` / `AiPrReviewResult` / `GitHubInlineReviewComment`: AI 代码审查与行级评论回写结构
+//! - `GitHubIssueLabel` / `GitHubIssueSummary` / `GitHubIssueDetail` / `GitHubIssueDraft`: GitHub Issue 列表、详情与 AI 起草结构
+//! - `GitHubWorkflowRun` / `GitHubWorkflowJobStep` / `GitHubWorkflowJob` / `GitHubFailedJobLog`: GitHub Actions CI 状态与失败日志
+//! - `GitHubReleaseNotesDraft` / `GitHubReleaseResult`: AI 发版日志草稿与 Release 发布回执
 //! - `GitHubAuthChangedEvent`: Tauri 事件 `github-auth-changed` 载荷
 
 use serde::{Deserialize, Serialize};
@@ -94,6 +101,34 @@ pub struct GitHubAuthState {
     pub has_repo_scope: bool,
 }
 
+/// GitHub 账号下可克隆的单个远程仓库摘要
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitHubRepoItem {
+    #[ts(type = "number")]
+    pub id: u64,
+    /// 仓库短名（如 `JarvisAgent`）
+    pub name: String,
+    /// 仓库全名（如 `myismu/JarvisAgent`）
+    pub full_name: String,
+    /// 仓库简介
+    pub description: String,
+    /// 是否为私有仓库
+    pub is_private: bool,
+    /// 默认分支名（如 `master` / `main`）
+    pub default_branch: String,
+    /// HTTPS 克隆地址（不含令牌）
+    pub clone_url: String,
+    /// GitHub 网页主页地址
+    pub html_url: String,
+    /// 主要编程语言（可选）
+    #[ts(optional = nullable)]
+    pub language: Option<String>,
+    /// 最近推送/更新时间（ISO 8601 字符串）
+    pub updated_at: String,
+}
+
 /// 一键发布本地仓库到 GitHub 的回执（显式区分“全部完成”与“已建库绑定但首次推送失败”两种状态）
 #[derive(Serialize, Deserialize, Debug, Clone, TS)]
 #[serde(rename_all = "camelCase")]
@@ -130,4 +165,322 @@ pub struct GitHubAuthChangedEvent {
     pub message: Option<String>,
     /// 最新完整认证状态快照
     pub state: GitHubAuthState,
+}
+
+/// 从本地 Git 仓库 `origin` 远程地址解析出的 GitHub 仓库定位信息
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitHubRepoRef {
+    /// 仓库所有者（用户名或组织名，如 `myismu`）
+    pub owner: String,
+    /// 仓库名称（如 `JarvisAgent`）
+    pub repo: String,
+    /// 仓库全名（`owner/repo`）
+    pub full_name: String,
+    /// 检测到的默认主分支名（如 `main` 或 `master`）
+    pub default_branch: String,
+    /// 原始远程 URL
+    pub remote_url: String,
+}
+
+/// AI 生成的 Pull Request 标题与描述草稿
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitHubPrDraft {
+    /// 推荐 PR 标题
+    pub title: String,
+    /// 推荐 PR 正文描述（Markdown 格式）
+    pub body: String,
+    /// 实际调用的模型标识
+    pub model: String,
+}
+
+/// Pull Request 列表项与摘要信息
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitHubPrSummary {
+    /// PR 编号（如 42）
+    #[ts(type = "number")]
+    pub number: u64,
+    /// PR 标题
+    pub title: String,
+    /// 状态（`"open"` / `"closed"`）
+    pub state: String,
+    /// 是否为草稿 PR
+    pub draft: bool,
+    /// 是否已合并
+    pub merged: bool,
+    /// 发起者登录名
+    pub author_login: String,
+    /// 发起者头像 URL
+    pub author_avatar: String,
+    /// 所属仓库全名（`owner/repo`）
+    pub repo_full_name: String,
+    /// 源分支名（head）
+    pub head_branch: String,
+    /// 目标分支名（base）
+    pub base_branch: String,
+    /// GitHub 网页地址
+    pub html_url: String,
+    /// 最近更新时间（ISO 8601）
+    pub updated_at: String,
+    /// 新增行数
+    pub additions: u32,
+    /// 删除行数
+    pub deletions: u32,
+    /// 变更文件数
+    pub changed_files: u32,
+}
+
+/// PR 中的单个改动文件及 Unified Diff 补丁
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitHubPrFile {
+    /// 相对仓库根目录的文件路径
+    pub filename: String,
+    /// 变更类型（`"added"` / `"modified"` / `"removed"` / `"renamed"` 等）
+    pub status: String,
+    /// 新增行数
+    pub additions: u32,
+    /// 删除行数
+    pub deletions: u32,
+    /// GitHub 返回的单文件 unified diff 补丁片段（二进制或超大文件为空）
+    pub patch: String,
+}
+
+/// PR 讨论区普通评论或行级代码评审评论
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitHubPrComment {
+    #[ts(type = "number")]
+    pub id: u64,
+    pub author_login: String,
+    pub author_avatar: String,
+    pub body: String,
+    pub created_at: String,
+    /// 行级评审评论关联的文件路径（普通评论为 None）
+    #[ts(optional = nullable)]
+    pub path: Option<String>,
+    /// 行级评审评论关联的新文件行号（普通评论为 None）
+    #[ts(optional = nullable)]
+    pub line: Option<u32>,
+}
+
+/// 完整 Pull Request 详情（元数据、正文、文件 Diff 清单与评论）
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitHubPrDetail {
+    pub summary: GitHubPrSummary,
+    pub body: String,
+    pub files: Vec<GitHubPrFile>,
+    pub comments: Vec<GitHubPrComment>,
+    pub review_comments: Vec<GitHubPrComment>,
+}
+
+/// AI 代码审查问题严重等级
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(rename_all = "lowercase")]
+pub enum AiReviewSeverity {
+    /// 严重缺陷（安全漏洞、崩溃、数据损坏、核心逻辑错误）
+    Critical,
+    /// 潜在风险（边界条件、并发隐患、性能退化、错误处理缺失）
+    Warning,
+    /// 改进建议（可读性、架构解耦、测试补充）
+    Suggestion,
+}
+
+/// 单条 AI 代码审查发现项
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct AiReviewFinding {
+    pub severity: AiReviewSeverity,
+    /// 问题所在文件路径
+    pub file: String,
+    /// 问题所在新文件行号（可选）
+    #[ts(optional = nullable)]
+    pub line: Option<u32>,
+    /// 简短问题标题
+    pub title: String,
+    /// 详细原因与风险说明
+    pub explanation: String,
+    /// 具体修复建议或示例思路
+    pub suggested_fix: String,
+}
+
+/// AI PR 代码审查整体返回结果
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct AiPrReviewResult {
+    /// 整体审查结论概述
+    pub summary: String,
+    /// 按严重级别排序的问题清单
+    pub findings: Vec<AiReviewFinding>,
+    /// 本次执行审查的主模型标识
+    pub model: String,
+}
+
+/// 前端提交 GitHub PR Review 时携带的单条行级评论载荷
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitHubInlineReviewComment {
+    pub path: String,
+    pub line: u32,
+    pub body: String,
+}
+
+/// GitHub Issue 标签
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitHubIssueLabel {
+    pub name: String,
+    /// 6 位十六进制颜色码（不含 `#`）
+    pub color: String,
+    /// 标签用途说明（由 GitHub 仓库标签配置返回，可选）
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub description: Option<String>,
+}
+
+/// GitHub Issue 列表项摘要（已过滤 PR 条目）
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitHubIssueSummary {
+    #[ts(type = "number")]
+    pub number: u64,
+    pub title: String,
+    pub state: String,
+    pub author_login: String,
+    pub author_avatar: String,
+    pub assignees: Vec<String>,
+    pub labels: Vec<GitHubIssueLabel>,
+    pub comments_count: u32,
+    pub html_url: String,
+    pub updated_at: String,
+    /// 根据编号与标签自动推荐的规范本地分支名（如 `fix/issue-42`）
+    pub suggested_branch: String,
+}
+
+/// GitHub Issue 完整详情（含正文与全部讨论评论）
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitHubIssueDetail {
+    pub summary: GitHubIssueSummary,
+    pub body: String,
+    pub comments: Vec<GitHubPrComment>,
+}
+
+/// AI 根据用户简短想法起草的结构化 GitHub Issue 草稿
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitHubIssueDraft {
+    pub title: String,
+    pub body: String,
+    /// AI 推荐的标签列表（小写标准标签名，如 `bug` / `enhancement`）
+    pub suggested_labels: Vec<String>,
+    /// 本次执行起草的模型标识
+    pub model: String,
+}
+
+/// GitHub Actions 流水线单次运行摘要
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitHubWorkflowRun {
+    #[ts(type = "number")]
+    pub id: u64,
+    pub name: String,
+    pub display_title: String,
+    pub head_branch: String,
+    /// 运行态：`"queued"` / `"in_progress"` / `"completed"`
+    pub status: String,
+    /// 完成结论：`"success"` / `"failure"` / `"cancelled"` / `"skipped"` 等
+    #[ts(optional = nullable)]
+    pub conclusion: Option<String>,
+    pub html_url: String,
+    pub created_at: String,
+    pub updated_at: String,
+    #[ts(type = "number")]
+    pub run_number: u64,
+}
+
+/// GitHub Actions 单个作业内的步骤状态
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitHubWorkflowJobStep {
+    pub name: String,
+    pub status: String,
+    #[ts(optional = nullable)]
+    pub conclusion: Option<String>,
+    pub number: u32,
+}
+
+/// GitHub Actions 单个作业详情
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitHubWorkflowJob {
+    #[ts(type = "number")]
+    pub id: u64,
+    pub name: String,
+    pub status: String,
+    #[ts(optional = nullable)]
+    pub conclusion: Option<String>,
+    pub html_url: String,
+    pub steps: Vec<GitHubWorkflowJobStep>,
+}
+
+/// 定位到的失败 Actions 作业尾部关键日志（供一键交给 Jarvis 排错）
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitHubFailedJobLog {
+    #[ts(type = "number")]
+    pub run_id: u64,
+    #[ts(type = "number")]
+    pub job_id: u64,
+    pub job_name: String,
+    pub failed_steps: Vec<String>,
+    pub log_excerpt: String,
+    pub html_url: String,
+}
+
+/// AI 基于两个 Tag 之间提交历史起草的 Release 发版日志
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitHubReleaseNotesDraft {
+    pub title: String,
+    pub body: String,
+    #[ts(optional = nullable)]
+    pub previous_tag: Option<String>,
+    pub model: String,
+}
+
+/// GitHub Release 发布成功回执
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitHubReleaseResult {
+    #[ts(type = "number")]
+    pub id: u64,
+    pub tag_name: String,
+    pub name: String,
+    pub html_url: String,
+    pub draft: bool,
+    pub prerelease: bool,
 }

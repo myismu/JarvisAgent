@@ -1,12 +1,13 @@
 //! # github/client.rs — GitHub REST API 客户端封装
 //!
-//! 负责向 GitHub API 发起账号资料读取（`/user`）、已验证邮箱查询（`/user/emails`）
-//! 及远程仓库创建（`POST /user/repos`），统一处理必填请求头、隐私邮箱合成与中文错误翻译。
+//! 负责向 GitHub API 发起账号资料读取（`/user`）、已验证邮箱查询（`/user/emails`）、
+//! 仓库列表查询（`GET /user/repos`）及远程仓库创建（`POST /user/repos`），统一处理必填请求头、隐私邮箱合成与中文错误翻译。
 //!
 //! ## Key Exports
 //! - `build_github_http_client()`: 构建带超时与规范 `User-Agent` 的共享 HTTP 客户端
 //! - `fetch_account_profile()`: 拉取当前令牌对应的 GitHub 用户资料与已验证邮箱列表
 //! - `create_repository()`: 在当前登录账号下创建新的 GitHub 公开或私有仓库
+//! - `list_repositories()`: 拉取当前账号有权限访问的 GitHub 仓库列表（按最近更新时间倒序）
 //! - `validate_repo_name()`: 校验 GitHub 仓库名称合法性
 //! - `build_email_list_and_recommended()`: 纯函数组装已验证邮箱与隐私邮箱列表（供单测验证）
 //!
@@ -20,10 +21,10 @@ use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, USER_AGENT}
 use reqwest::StatusCode;
 use serde::Deserialize;
 
-use super::types::{GitHubAccountProfile, GitHubEmailItem};
+use super::types::{GitHubAccountProfile, GitHubEmailItem, GitHubRepoItem};
 
-const GITHUB_API_BASE: &str = "https://api.github.com";
-const GITHUB_API_VERSION: &str = "2022-11-28";
+pub(super) const GITHUB_API_BASE: &str = "https://api.github.com";
+pub(super) const GITHUB_API_VERSION: &str = "2022-11-28";
 
 /// 构造统一 HTTP 客户端（自动遵守系统 `HTTP_PROXY` / `HTTPS_PROXY` 环境变量并附加规范请求头）
 pub fn build_github_http_client() -> Result<reqwest::Client, String> {
@@ -61,7 +62,15 @@ pub(super) struct RawGitHubEmail {
 #[derive(Debug, Deserialize)]
 struct RawGitHubErrorBody {
     message: Option<String>,
-    errors: Option<Vec<RawGitHubErrorItem>>,
+    errors: Option<Vec<RawGitHubErrorEntry>>,
+}
+
+/// GitHub REST API 错误列表项：部分接口返回结构化对象，PR Review 等接口返回纯字符串数组
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RawGitHubErrorEntry {
+    Text(String),
+    Obj(RawGitHubErrorItem),
 }
 
 #[derive(Debug, Deserialize)]
@@ -149,19 +158,35 @@ pub(super) fn build_email_list_and_recommended(
 }
 
 /// 将 GitHub HTTP 响应错误转换为清晰可读的中文错误信息
-fn format_github_api_error(status: StatusCode, body: &str, action: &str) -> String {
+pub(super) fn format_github_api_error(status: StatusCode, body: &str, action: &str) -> String {
     if status == StatusCode::UNAUTHORIZED {
         return "GitHub 登录令牌已失效或被撤销，请重新登录 GitHub".to_string();
     }
     if let Ok(parsed) = serde_json::from_str::<RawGitHubErrorBody>(body) {
         if let Some(errs) = parsed.errors {
-            for item in errs {
-                if let Some(msg) = item.message {
-                    if msg.to_ascii_lowercase().contains("name already exists") {
+            for entry in errs {
+                let (msg_opt, field_opt) = match entry {
+                    RawGitHubErrorEntry::Text(text) => (Some(text), None),
+                    RawGitHubErrorEntry::Obj(item) => (item.message, item.field),
+                };
+                if let Some(msg) = msg_opt
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                {
+                    let lower = msg.to_ascii_lowercase();
+                    if lower.contains("name already exists") {
                         return "你的 GitHub 账号下已存在同名仓库，请更换仓库名称后重试"
                             .to_string();
                     }
-                    let field = item.field.unwrap_or_default();
+                    if lower.contains("approve your own pull request") {
+                        return "GitHub 不允许批准自己创建的 PR，请切换为「仅发表评论（Comment）」"
+                            .to_string();
+                    }
+                    if lower.contains("request changes on your own pull request") {
+                        return "GitHub 不允许对自己创建的 PR 发起「请求修改」，请切换为「仅发表评论（Comment）」"
+                            .to_string();
+                    }
+                    let field = field_opt.unwrap_or_default();
                     if field.is_empty() {
                         return format!("{}失败：{}", action, msg);
                     }
@@ -348,4 +373,108 @@ pub async fn create_repository(
 
     serde_json::from_str::<CreatedGitHubRepo>(&body)
         .map_err(|e| format!("解析 GitHub 仓库创建结果失败：{}", e))
+}
+
+#[derive(Debug, Deserialize)]
+struct RawGitHubRepo {
+    id: u64,
+    name: String,
+    full_name: String,
+    description: Option<String>,
+    private: bool,
+    default_branch: Option<String>,
+    clone_url: String,
+    html_url: String,
+    language: Option<String>,
+    pushed_at: Option<String>,
+    updated_at: Option<String>,
+}
+
+/// 拉取当前登录账号可访问的 GitHub 仓库列表（按最近更新倒序，供一键克隆选择）
+pub async fn list_repositories(
+    access_token: &str,
+    page: u32,
+    per_page: u32,
+) -> Result<Vec<GitHubRepoItem>, String> {
+    let safe_page = page.max(1);
+    let safe_per_page = per_page.clamp(1, 100);
+    let client = build_github_http_client()?;
+    let url = format!(
+        "{}/user/repos?sort=updated&direction=desc&affiliation=owner,collaborator,organization_member&page={}&per_page={}",
+        GITHUB_API_BASE, safe_page, safe_per_page
+    );
+
+    let resp = client
+        .get(&url)
+        .header(ACCEPT, "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+        .header(AUTHORIZATION, format!("Bearer {}", access_token))
+        .send()
+        .await
+        .map_err(|e| format!("连接 GitHub 获取仓库列表失败，请检查网络或代理设置：{}", e))?;
+
+    let status = resp.status();
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| format!("读取 GitHub 仓库列表响应失败：{}", e))?;
+
+    if !status.is_success() {
+        return Err(format_github_api_error(
+            status,
+            &body,
+            "获取 GitHub 仓库列表",
+        ));
+    }
+
+    let raw_list: Vec<RawGitHubRepo> =
+        serde_json::from_str(&body).map_err(|e| format!("解析 GitHub 仓库列表失败：{}", e))?;
+
+    Ok(raw_list
+        .into_iter()
+        .map(|r| GitHubRepoItem {
+            id: r.id,
+            name: r.name,
+            full_name: r.full_name,
+            description: r.description.unwrap_or_default(),
+            is_private: r.private,
+            default_branch: r.default_branch.unwrap_or_else(|| "main".to_string()),
+            clone_url: r.clone_url,
+            html_url: r.html_url,
+            language: r.language,
+            updated_at: r.pushed_at.or(r.updated_at).unwrap_or_default(),
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_github_api_error_handles_string_array_and_own_pr_review() {
+        let body = r#"{"message":"Unprocessable Entity","errors":["Can not approve your own pull request"]}"#;
+        let msg = format_github_api_error(StatusCode::UNPROCESSABLE_ENTITY, body, "提交 PR 评审");
+        assert!(msg.contains("不允许批准自己创建的 PR"), "实际: {}", msg);
+
+        let body_rc = r#"{"message":"Unprocessable Entity","errors":["Can not request changes on your own pull request"]}"#;
+        let msg_rc =
+            format_github_api_error(StatusCode::UNPROCESSABLE_ENTITY, body_rc, "提交 PR 评审");
+        assert!(msg_rc.contains("请求修改"), "实际: {}", msg_rc);
+
+        let body_custom = r#"{"message":"Validation Failed","errors":["Review cannot be blank"]}"#;
+        let msg_custom = format_github_api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            body_custom,
+            "提交 PR 评审",
+        );
+        assert_eq!(msg_custom, "提交 PR 评审失败：Review cannot be blank");
+    }
+
+    #[test]
+    fn format_github_api_error_handles_object_array_errors() {
+        let body = r#"{"message":"Repository creation failed.","errors":[{"field":"name","message":"name already exists on this account"}]}"#;
+        let msg = format_github_api_error(StatusCode::UNPROCESSABLE_ENTITY, body, "创建仓库");
+        assert!(msg.contains("已存在同名仓库"), "实际: {}", msg);
+    }
 }

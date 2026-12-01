@@ -6,15 +6,19 @@
 //! ## Key Exports
 //! - `types::*`: 所有 GitHub 跨端 DTO 与事件结构
 //! - `get_auth_state()` / `set_client_id()` / `start_device_login()` / `cancel_device_login()`
-//! - `refresh_profile()` / `logout()` / `publish_repo()`
+//! - `refresh_profile()` / `logout()` / `publish_repo()` / `list_repos()` / `clone_repo()`
+//! - `pr::*`: PR 仓库解析、AI 起草描述、一键创建 PR、PR 列表/详情、AI 代码审查与评论回写
+//! - `automation::*`: Issues 列表/详情/创建与 AI 起草、Actions CI 状态与失败日志、AI Release 发版日志与发布
 //! - `get_valid_repo_access_token_sync()`: 供 `core::git::runner` 在 HTTPS 推拉 GitHub 仓库时获取有效令牌
 //!
 //! ## Dependencies
-//! - Internal: `crate::core::git`, `crate::infra::config::data_paths`, `crate::infra::credentials`
+//! - Internal: `crate::core::git`, `crate::core::mcp`, `crate::infra::config::data_paths`, `crate::infra::credentials`
 //! - External: `serde`, `tauri`, `tokio`, `tokio_util`
 
+pub mod automation;
 pub mod client;
 pub mod oauth;
+pub mod pr;
 pub mod types;
 
 use std::fs;
@@ -23,15 +27,20 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio_util::sync::CancellationToken;
 
 use crate::core::git;
 use crate::infra::config::data_paths;
 
 pub use types::{
-    GitHubAccountProfile, GitHubAuthChangedEvent, GitHubAuthState, GitHubDeviceFlowView,
-    GitHubEmailItem, GitHubPublishResult,
+    AiPrReviewResult, AiReviewFinding, AiReviewSeverity, GitHubAccountProfile,
+    GitHubAuthChangedEvent, GitHubAuthState, GitHubDeviceFlowView, GitHubEmailItem,
+    GitHubFailedJobLog, GitHubInlineReviewComment, GitHubIssueDetail, GitHubIssueDraft,
+    GitHubIssueLabel, GitHubIssueSummary, GitHubPrComment, GitHubPrDetail, GitHubPrDraft,
+    GitHubPrFile, GitHubPrSummary, GitHubPublishResult, GitHubReleaseNotesDraft,
+    GitHubReleaseResult, GitHubRepoItem, GitHubRepoRef, GitHubWorkflowJob, GitHubWorkflowJobStep,
+    GitHubWorkflowRun,
 };
 
 /// Tauri 事件名：GitHub 登录/轮询/登出状态变更通知
@@ -350,15 +359,34 @@ pub async fn refresh_profile(app: Option<&AppHandle>) -> Result<GitHubAuthState,
     get_auth_state()
 }
 
-/// 退出 GitHub 登录：取消进行中轮询、清空系统凭据管理器中的令牌并移除本地公开资料缓存
+/// 退出 GitHub 登录：取消进行中轮询、清空系统凭据管理器中的令牌、移除本地公开资料缓存，
+/// 并自动停止依赖 GitHub 令牌桥接的运行中 MCP 服务实例，确保权限回收即时生效。
 pub fn logout(app: &AppHandle) -> Result<GitHubAuthState, String> {
     cancel_active_flow_internal();
     oauth::clear_tokens()?;
     let mut meta = read_meta();
     meta.profile = None;
     write_meta(&meta)?;
+
+    if let Some(mcp_state) = app.try_state::<crate::core::mcp::McpManagerState>() {
+        let mgr = std::sync::Arc::clone(&mcp_state.0);
+        tauri::async_runtime::spawn(async move {
+            let _ = mgr
+                .stop_servers_by_auth_bridge(crate::core::mcp::McpAuthBridge::Github)
+                .await;
+        });
+    }
+
     emit_auth_changed(app, "logged_out", Some("已退出 GitHub 账号".to_string()));
     get_auth_state()
+}
+
+/// 读取本地缓存的当前登录 GitHub 用户名（供 PR 检索视角 `created` / `review_requested` 复用）
+pub(super) fn get_cached_login() -> Option<String> {
+    read_meta()
+        .profile
+        .map(|p| p.login.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 /// 供 `core::git::runner` 在同步 Git 网络命令中透明获取有效 GitHub Token（仅在已授 `repo` 权限时返回）
@@ -529,6 +557,146 @@ pub async fn publish_repo(
     })
 }
 
+/// 校验待克隆 Git 仓库地址合法性（拒绝 `-` 开头防参数注入，仅允许常见远程协议）
+pub fn validate_clone_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("克隆地址不能为空".to_string());
+    }
+    if trimmed.starts_with('-') || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("非法的 Git 克隆地址".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let allowed = lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("ssh://")
+        || trimmed.starts_with("git@");
+    if !allowed {
+        return Err("克隆地址仅支持 https://、http://、ssh:// 或 git@ 协议".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// 从克隆 URL 推导出默认目标文件夹名（如 `https://github.com/myismu/JarvisAgent.git` -> `JarvisAgent`）
+pub fn derive_repo_folder_name(clone_url: &str) -> String {
+    let trimmed = clone_url.trim().trim_end_matches('/');
+    let tail = trimmed.rsplit(['/', ':']).next().unwrap_or("cloned-repo");
+    let stripped = tail.strip_suffix(".git").unwrap_or(tail).trim();
+    if stripped.is_empty() || stripped == "." || stripped == ".." {
+        "cloned-repo".to_string()
+    } else {
+        stripped.to_string()
+    }
+}
+
+/// 校验目标文件夹名，防止路径穿越（禁止 `/`、`\`、`..` 及非法文件名字符）
+fn validate_folder_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return Err("目标文件夹名称不合法".to_string());
+    }
+    if trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains(':')
+        || trimmed.chars().any(|c| c.is_control())
+    {
+        return Err("目标文件夹名称不能包含路径分隔符或冒号".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// 拉取当前登录账号可访问的 GitHub 仓库列表（401 自动静默续期重试，支持关键词本地过滤）
+pub async fn list_repos(
+    query: Option<&str>,
+    page: u32,
+    per_page: u32,
+) -> Result<Vec<GitHubRepoItem>, String> {
+    let mut tokens = oauth::ensure_valid_access_token(false).await?;
+    let repos = match client::list_repositories(&tokens.access_token, page, per_page).await {
+        Ok(list) => list,
+        Err(err) if err.contains("已失效") => {
+            tokens = oauth::ensure_valid_access_token(true).await?;
+            client::list_repositories(&tokens.access_token, page, per_page).await?
+        }
+        Err(err) => return Err(err),
+    };
+
+    let keyword = query
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
+
+    if let Some(kw) = keyword {
+        Ok(repos
+            .into_iter()
+            .filter(|r| {
+                r.full_name.to_ascii_lowercase().contains(&kw)
+                    || r.description.to_ascii_lowercase().contains(&kw)
+                    || r.language
+                        .as_deref()
+                        .map(|l| l.to_ascii_lowercase().contains(&kw))
+                        .unwrap_or(false)
+            })
+            .collect())
+    } else {
+        Ok(repos)
+    }
+}
+
+/// 克隆远程仓库到指定父目录（对 GitHub HTTPS 私有/公开仓自动注入临时安全令牌），返回克隆完成后的本地目录路径
+pub async fn clone_repo(
+    clone_url: &str,
+    parent_dir: &Path,
+    folder_name: Option<&str>,
+) -> Result<std::path::PathBuf, String> {
+    let clean_url = validate_clone_url(clone_url)?;
+    if !parent_dir.exists() || !parent_dir.is_dir() {
+        return Err(format!(
+            "目标父目录不存在或不是文件夹：{}",
+            parent_dir.display()
+        ));
+    }
+
+    let chosen_folder = match folder_name.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(custom) => validate_folder_name(custom)?,
+        None => validate_folder_name(&derive_repo_folder_name(&clean_url))?,
+    };
+
+    let target_dir = parent_dir.join(&chosen_folder);
+    if target_dir.exists() {
+        return Err(format!(
+            "目标目录「{}」已存在，请更换文件夹名称或选择其他父目录",
+            target_dir.display()
+        ));
+    }
+
+    // 仅当目标地址为 https://github.com/... 且当前已登录并具备 repo 权限时注入短期访问令牌
+    let token = if git::runner::is_github_https_url(&clean_url) {
+        match oauth::ensure_valid_access_token(false).await {
+            Ok(t) if t.has_scope("repo") => Some(t.access_token),
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    let parent_buf = parent_dir.to_path_buf();
+    let url_clone = clean_url.clone();
+    let folder_clone = chosen_folder.clone();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        git::runner::run_git_network_with_token(
+            &parent_buf,
+            &["clone", "--", &url_clone, &folder_clone],
+            token.as_deref(),
+        )?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("克隆仓库后台任务异常：{}", e))??;
+
+    Ok(target_dir)
+}
+
 #[cfg(test)]
 mod tests {
     use super::client::{build_email_list_and_recommended, validate_repo_name, RawGitHubEmail};
@@ -681,5 +849,263 @@ mod tests {
         assert!(!is_transient_network_push_error(
             "! [rejected] main -> main (non-fast-forward)"
         ));
+    }
+
+    #[test]
+    fn clone_url_validation_and_folder_derivation() {
+        use super::{derive_repo_folder_name, validate_clone_url, validate_folder_name};
+
+        assert_eq!(
+            validate_clone_url("https://github.com/myismu/JarvisAgent.git").unwrap(),
+            "https://github.com/myismu/JarvisAgent.git"
+        );
+        assert_eq!(
+            validate_clone_url("git@github.com:myismu/JarvisAgent.git").unwrap(),
+            "git@github.com:myismu/JarvisAgent.git"
+        );
+        // 拒绝参数注入与不安全协议
+        assert!(validate_clone_url("--upload-pack=evil").is_err());
+        assert!(validate_clone_url("file:///etc/passwd").is_err());
+        assert!(validate_clone_url("https://github.com/a/b extra").is_err());
+
+        assert_eq!(
+            derive_repo_folder_name("https://github.com/myismu/JarvisAgent.git"),
+            "JarvisAgent"
+        );
+        assert_eq!(
+            derive_repo_folder_name("https://github.com/myismu/demo/"),
+            "demo"
+        );
+        assert_eq!(
+            derive_repo_folder_name("git@github.com:myismu/my-app.git"),
+            "my-app"
+        );
+
+        assert_eq!(validate_folder_name("my-app").unwrap(), "my-app");
+        assert!(validate_folder_name("..").is_err());
+        assert!(validate_folder_name("a/b").is_err());
+        assert!(validate_folder_name("a\\b").is_err());
+        assert!(validate_folder_name("C:evil").is_err());
+    }
+
+    #[test]
+    fn pr_remote_url_and_branch_issue_parsing() {
+        use super::pr::{
+            extract_issue_number_from_branch, parse_github_remote_url, parse_repo_from_dir,
+        };
+        use crate::core::git::{init_repo, rename_initial_branch, runner::run_git};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        assert_eq!(
+            parse_github_remote_url("https://github.com/myismu/JarvisAgent.git"),
+            Some(("myismu".to_string(), "JarvisAgent".to_string()))
+        );
+        assert_eq!(
+            parse_github_remote_url("https://user@github.com/org/app/"),
+            Some(("org".to_string(), "app".to_string()))
+        );
+        assert_eq!(
+            parse_github_remote_url("git@github.com:myismu/test-repo.git"),
+            Some(("myismu".to_string(), "test-repo".to_string()))
+        );
+        assert_eq!(
+            parse_github_remote_url("ssh://git@github.com/myismu/demo.git"),
+            Some(("myismu".to_string(), "demo".to_string()))
+        );
+        assert_eq!(
+            parse_github_remote_url("https://github.com.evil.com/a/b.git"),
+            None
+        );
+        assert_eq!(
+            parse_github_remote_url("https://gitee.com/myismu/demo.git"),
+            None
+        );
+
+        assert_eq!(extract_issue_number_from_branch("fix/issue-42"), Some(42));
+        assert_eq!(
+            extract_issue_number_from_branch("feat/108-login"),
+            Some(108)
+        );
+        assert_eq!(extract_issue_number_from_branch("issue/7"), Some(7));
+        assert_eq!(extract_issue_number_from_branch("main"), None);
+
+        // 真实临时 Git 仓库远程解析测试
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let work = std::env::temp_dir().join(format!(
+            "jarvis_gh_parse_repo_{}_{}",
+            std::process::id(),
+            stamp
+        ));
+        std::fs::create_dir_all(&work).unwrap();
+        init_repo(&work).unwrap();
+        rename_initial_branch(&work, "main").unwrap();
+        assert!(parse_repo_from_dir(&work).unwrap().is_none());
+
+        run_git(
+            &work,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "git@github.com:myismu/JarvisAgent.git",
+            ],
+        )
+        .unwrap();
+        let parsed = parse_repo_from_dir(&work).unwrap().unwrap();
+        assert_eq!(parsed.owner, "myismu");
+        assert_eq!(parsed.repo, "JarvisAgent");
+        assert_eq!(parsed.full_name, "myismu/JarvisAgent");
+        assert_eq!(parsed.default_branch, "main");
+
+        let _ = std::fs::remove_dir_all(&work);
+    }
+
+    #[test]
+    fn pr_draft_and_ai_review_json_parsing_and_diff_lines() {
+        use super::pr::{extract_diff_right_lines, parse_ai_review_json, parse_pr_draft_json};
+        use super::AiReviewSeverity;
+
+        let (title, body) = parse_pr_draft_json(
+            "```json\n{\"title\": \"feat(pr): 新增代码审查\", \"body\": \"## 背景\\n支持 AI 审查\"}\n```",
+            "fallback",
+        );
+        assert_eq!(title, "feat(pr): 新增代码审查");
+        assert!(body.contains("支持 AI 审查"));
+
+        let (summary, findings) = parse_ai_review_json(
+            r#"{
+              "summary": "整体清晰，但有一处越权风险。",
+              "findings": [
+                {"severity": "suggestion", "file": "a.ts", "line": 10, "title": "命名优化", "explanation": "可更语义化", "suggestedFix": "重命名"},
+                {"severity": "critical", "file": "b.rs", "line": 25, "title": "缺少权限校验", "explanation": "未检查 scope", "suggestedFix": "补加 has_scope"}
+              ]
+            }"#,
+        );
+        assert!(summary.contains("越权风险"));
+        assert_eq!(findings.len(), 2);
+        // 应按严重级别排序：Critical 排在 Suggestion 前面
+        assert_eq!(findings[0].severity, AiReviewSeverity::Critical);
+        assert_eq!(findings[0].file, "b.rs");
+        assert_eq!(findings[0].line, Some(25));
+        assert_eq!(findings[1].severity, AiReviewSeverity::Suggestion);
+
+        let patch = "@@ -10,4 +20,5 @@ fn demo() {\n ctx_line\n-old_line\n+new_line_1\n+new_line_2\n tail_ctx\n";
+        let right_lines = extract_diff_right_lines(patch);
+        assert!(right_lines.contains(&20));
+        assert!(right_lines.contains(&21));
+        assert!(right_lines.contains(&22));
+        assert!(right_lines.contains(&23));
+        assert!(!right_lines.contains(&19));
+    }
+
+    #[test]
+    fn automation_issue_branch_ci_tail_and_release_notes_helpers() {
+        use super::automation::{
+            parse_release_notes_json, suggest_issue_branch_name, tail_utf8_lines,
+        };
+        use super::GitHubIssueLabel;
+
+        let bug_labels = vec![GitHubIssueLabel {
+            name: "bug".to_string(),
+            color: "d73a4a".to_string(),
+            description: None,
+        }];
+        let feat_labels = vec![GitHubIssueLabel {
+            name: "enhancement".to_string(),
+            color: "a2eeef".to_string(),
+            description: None,
+        }];
+        let cn_bug_labels = vec![GitHubIssueLabel {
+            name: "严重缺陷".to_string(),
+            color: "ff0000".to_string(),
+            description: None,
+        }];
+        assert_eq!(suggest_issue_branch_name(42, &bug_labels), "fix/issue-42");
+        assert_eq!(suggest_issue_branch_name(99, &feat_labels), "feat/issue-99");
+        assert_eq!(suggest_issue_branch_name(5, &cn_bug_labels), "fix/issue-5");
+
+        let long_log = format!(
+            "{}\nERROR: 测试用例断言失败，位于核心模块第 88 行\n",
+            "line-prefix-info\n".repeat(40)
+        );
+        let tail = tail_utf8_lines(&long_log, 120);
+        assert!(tail.contains("最后关键输出"));
+        assert!(tail.contains("测试用例断言失败"));
+
+        let (title, body) = parse_release_notes_json(
+            "```json\n{\"title\": \"v0.9.2 发布\", \"body\": \"## 新增功能\\n- 支持一键发版\"}\n```",
+            "Release v0.9.2",
+        );
+        assert_eq!(title, "v0.9.2 发布");
+        assert!(body.contains("支持一键发版"));
+    }
+
+    #[test]
+    fn issue_draft_json_parser_and_label_cleaner() {
+        use super::automation::{clean_issue_labels, parse_issue_draft_json};
+
+        // 1. 正常带围栏 JSON 解析 + 标签去重与空白清洗
+        let (title, body, labels) = parse_issue_draft_json(
+            "```json\n{\"title\": \"fix: 修复审查面板讨论区无法滚动\", \"body\": \"## 问题描述\\n长评论被裁剪\", \"labels\": [\" bug \", \"UI\", \"bug\", \"\"]}\n```",
+            "兜底标题",
+            "bug",
+        );
+        assert_eq!(title, "fix: 修复审查面板讨论区无法滚动");
+        assert!(body.contains("长评论被裁剪"));
+        assert_eq!(labels, vec!["bug".to_string(), "UI".to_string()]);
+
+        // 2. JSON 中 labels 为空时按 Issue 类型回填默认标签
+        let (title2, _body2, labels2) = parse_issue_draft_json(
+            r###"{"title": "feat: 支持工作台直接新建 Issue", "body": "## 需求背景\n减少切网页", "labels": []}"###,
+            "兜底标题",
+            "feature",
+        );
+        assert_eq!(title2, "feat: 支持工作台直接新建 Issue");
+        assert_eq!(labels2, vec!["enhancement".to_string()]);
+
+        // 3. 模型返回非 JSON 纯文本时优雅退化为兜底标题 + 原文正文 + 类型默认标签
+        let (title3, body3, labels3) = parse_issue_draft_json(
+            "## 问题描述\n导出按钮点击后没有响应",
+            "导出按钮无响应",
+            "bug",
+        );
+        assert_eq!(title3, "导出按钮无响应");
+        assert!(body3.contains("导出按钮点击后没有响应"));
+        assert_eq!(labels3, vec!["bug".to_string()]);
+
+        // 4. 标签清洗函数限制上限且忽略大小写去重
+        let cleaned = clean_issue_labels(
+            vec![
+                "  Bug ".to_string(),
+                "bug".to_string(),
+                "".to_string(),
+                "enhancement".to_string(),
+                "docs".to_string(),
+            ],
+            2,
+        );
+        assert_eq!(cleaned, vec!["Bug".to_string(), "enhancement".to_string()]);
+
+        // 5. 仓库标签 JSON 解析：保留颜色与非空说明，过滤空白名称与纯空白说明
+        let parsed_labels = super::automation::parse_repo_labels_json(
+            r#"[
+              {"name": "bug", "color": "d73a4a", "description": "Something isn't working"},
+              {"name": "P0", "color": "b60205", "description": "   "},
+              {"name": "   ", "color": "ffffff", "description": null}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(parsed_labels.len(), 2);
+        assert_eq!(parsed_labels[0].name, "bug");
+        assert_eq!(parsed_labels[0].color, "d73a4a");
+        assert_eq!(
+            parsed_labels[0].description.as_deref(),
+            Some("Something isn't working")
+        );
+        assert_eq!(parsed_labels[1].name, "P0");
+        assert_eq!(parsed_labels[1].description, None);
     }
 }

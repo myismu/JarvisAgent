@@ -13,11 +13,13 @@
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useGitStore } from '../../stores/git';
+import { useGitHubStore } from '../../stores/github';
 import { showToast } from '../../composables/useToast';
 import { extractCommandErrorCode, extractCommandErrorMessage } from '../../utils/commandError';
 import { computeGitGraphLayout } from './gitGraphLayout';
 import ConfirmModal from '../common/ConfirmModal.vue';
 import GitDiffViewer from './GitDiffViewer.vue';
+import GitReleaseModal from './GitReleaseModal.vue';
 import type { GitBranchItem, GitCommitFile, GitDiffResponse } from '../../types';
 
 const ROW_HEIGHT = 34;
@@ -30,6 +32,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 const git = useGitStore();
+const github = useGitHubStore();
 
 /** 当前仓库是否处于尚无首次提交的空仓库状态（unborn HEAD） */
 const isUnbornRepo = computed(() => Boolean(git.summary?.isUnborn));
@@ -41,14 +44,20 @@ const diffLoading = ref(false);
 const showCreateBranch = ref(false);
 const newBranchName = ref('');
 const newBranchCheckout = ref(true);
-const showRenameInitial = ref(false);
-const renameInitialName = ref('');
+const renameTargetBranch = ref<GitBranchItem | null>(null);
+const renameBranchName = ref('');
+const pendingMergeBranch = ref<GitBranchItem | null>(null);
+const mergeNoFf = ref(false);
+const pendingDeleteBranch = ref<GitBranchItem | null>(null);
+const deleteRemoteBranch = ref(false);
+const forceDeletePending = ref(false);
 const showCreateTag = ref(false);
 const newTagName = ref('');
 const newTagMessage = ref('');
 const newTagTarget = ref<{ hash: string; shortHash: string } | null>(null);
 const pendingPushTag = ref<GitBranchItem | null>(null);
 const pendingDeleteTag = ref<GitBranchItem | null>(null);
+const releaseTagTarget = ref<string | null>(null);
 const tagsExpanded = ref(false);
 const remotesExpanded = ref(true);
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -158,39 +167,135 @@ async function handleCreateBranch() {
 function openCreateBranch() {
   if (isUnbornRepo.value) return;
   showCreateTag.value = false;
-  showRenameInitial.value = false;
+  renameTargetBranch.value = null;
   showCreateBranch.value = !showCreateBranch.value;
 }
 
-function openRenameInitialBranch(currentName: string) {
+function openRenameBranch(branch: GitBranchItem) {
   showCreateBranch.value = false;
   showCreateTag.value = false;
-  renameInitialName.value = currentName;
-  showRenameInitial.value = !showRenameInitial.value;
+  if (renameTargetBranch.value?.name === branch.name) {
+    renameTargetBranch.value = null;
+    renameBranchName.value = '';
+    return;
+  }
+  renameTargetBranch.value = branch;
+  renameBranchName.value = branch.name;
 }
 
-async function handleRenameInitialBranch() {
-  const name = renameInitialName.value.trim();
-  if (!name) return;
-  const previousBranch = git.summary?.branch ?? null;
+function closeRenameBranch() {
+  renameTargetBranch.value = null;
+  renameBranchName.value = '';
+}
+
+async function handleRenameBranch() {
+  const target = renameTargetBranch.value;
+  const nextName = renameBranchName.value.trim();
+  if (!target || !nextName) return;
+  if (nextName === target.name) {
+    closeRenameBranch();
+    return;
+  }
   try {
-    const res = await git.renameInitialBranch(name);
-    // 若历史筛选芯片仍指向旧初始分支名，同步清空以避免误筛
-    if (previousBranch && git.filterBranch === previousBranch) {
-      git.filterBranch = null;
+    const res = target.isUnborn
+      ? await git.renameInitialBranch(nextName)
+      : await git.renameBranch(target.name, nextName);
+    if (git.filterBranch === target.name) {
+      git.filterBranch = target.isUnborn ? null : nextName;
     }
     showToast(res.message, 'info');
-    renameInitialName.value = '';
-    showRenameInitial.value = false;
+    closeRenameBranch();
   } catch (err) {
     showToast(extractCommandErrorMessage(err), 'error');
+  }
+}
+
+function openMergeBranch(branch: GitBranchItem) {
+  if (branch.isCurrent || branch.isUnborn) return;
+  pendingMergeBranch.value = branch;
+  mergeNoFf.value = false;
+}
+
+function closeMergeBranch() {
+  pendingMergeBranch.value = null;
+  mergeNoFf.value = false;
+}
+
+async function executeMergeBranch() {
+  const target = pendingMergeBranch.value;
+  if (!target) return;
+  try {
+    const res = await git.mergeBranch(target.name, mergeNoFf.value);
+    closeMergeBranch();
+    if (res.status === 'conflicted') {
+      showToast(res.message, 'error');
+      emit('go-changes');
+    } else {
+      showToast(res.message, 'info');
+    }
+  } catch (err) {
+    if (extractCommandErrorCode(err) === 'CONFIG_ERROR') {
+      const latest = await git.refreshIdentity();
+      if (!latest?.configured) {
+        git.openIdentityModal('merge', executeMergeBranch);
+        return;
+      }
+    }
+    showToast(extractCommandErrorMessage(err), 'error');
+  }
+}
+
+async function confirmMergeBranch() {
+  if (!pendingMergeBranch.value) return;
+  const ready = await git.ensureIdentityForAction('merge', executeMergeBranch);
+  if (!ready) return;
+  await executeMergeBranch();
+}
+
+function openDeleteBranch(branch: GitBranchItem) {
+  if (branch.isCurrent || branch.isUnborn) return;
+  pendingDeleteBranch.value = branch;
+  deleteRemoteBranch.value = false;
+  forceDeletePending.value = false;
+}
+
+function closeDeleteBranch() {
+  pendingDeleteBranch.value = null;
+  deleteRemoteBranch.value = false;
+  forceDeletePending.value = false;
+}
+
+async function confirmDeleteBranch() {
+  const target = pendingDeleteBranch.value;
+  if (!target) return;
+  const previousFilter = git.filterBranch;
+  if (git.filterBranch === target.name) {
+    git.filterBranch = null;
+  }
+  try {
+    const res = await git.deleteBranch(
+      target.name,
+      forceDeletePending.value,
+      Boolean(target.upstream) && deleteRemoteBranch.value,
+    );
+    showToast(res.message, 'info');
+    closeDeleteBranch();
+  } catch (err) {
+    git.filterBranch = previousFilter;
+    const msg = extractCommandErrorMessage(err);
+    // 安全删除 `-d` 命中未合并提交时，在弹窗内升级为强制删除 `-D` 二次确认
+    if (!forceDeletePending.value && msg.includes('NOT_FULLY_MERGED')) {
+      forceDeletePending.value = true;
+      return;
+    }
+    showToast(msg, 'error');
   }
 }
 
 function openCreateTagForHead() {
   if (isUnbornRepo.value) return;
   showCreateBranch.value = false;
-  showRenameInitial.value = false;
+  renameTargetBranch.value = null;
   newTagTarget.value = null;
   showCreateTag.value = true;
   tagsExpanded.value = true;
@@ -198,7 +303,7 @@ function openCreateTagForHead() {
 
 function openCreateTagForCommit(hash: string, shortHash: string) {
   showCreateBranch.value = false;
-  showRenameInitial.value = false;
+  renameTargetBranch.value = null;
   newTagTarget.value = { hash, shortHash };
   showCreateTag.value = true;
   tagsExpanded.value = true;
@@ -315,26 +420,38 @@ function refBadgeText(raw: string): string {
         <span class="refs-title">{{ t('git.branchesTitle') }}</span>
       </div>
 
-      <!-- 内联重命名初始分支表单（仅用于 0 提交空仓库调整初始分支名） -->
-      <div v-if="showRenameInitial && isUnbornRepo" class="new-branch-box kind-rename">
-        <div class="inline-form-title rename">{{ t('git.renameInitialBranchTitle') }}</div>
-        <div class="inline-form-hint">{{ t('git.renameInitialBranchHint') }}</div>
+      <!-- 内联重命名本地分支表单（兼容未提交初始分支与常规本地分支） -->
+      <div v-if="renameTargetBranch" class="new-branch-box kind-rename">
+        <div class="inline-form-title rename">
+          {{
+            renameTargetBranch.isUnborn
+              ? t('git.renameInitialBranchTitle')
+              : t('git.renameBranchTitle', { branch: renameTargetBranch.name })
+          }}
+        </div>
+        <div v-if="renameTargetBranch.isUnborn" class="inline-form-hint">
+          {{ t('git.renameInitialBranchHint') }}
+        </div>
         <input
-          v-model="renameInitialName"
+          v-model="renameBranchName"
           type="text"
           class="new-branch-input"
-          :placeholder="t('git.renameInitialBranchPlaceholder')"
-          @keydown.enter.prevent="handleRenameInitialBranch"
+          :placeholder="
+            renameTargetBranch.isUnborn
+              ? t('git.renameInitialBranchPlaceholder')
+              : t('git.renameBranchPlaceholder')
+          "
+          @keydown.enter.prevent="handleRenameBranch"
         />
         <div class="new-branch-actions">
-          <button type="button" class="mini-btn" @click="showRenameInitial = false">
+          <button type="button" class="mini-btn" @click="closeRenameBranch">
             {{ t('settings.actions.cancel') }}
           </button>
           <button
             type="button"
             class="mini-btn primary"
-            :disabled="!renameInitialName.trim() || !!git.busyAction"
-            @click="handleRenameInitialBranch"
+            :disabled="!renameBranchName.trim() || !!git.busyAction"
+            @click="handleRenameBranch"
           >
             {{ t('git.save') }}
           </button>
@@ -460,26 +577,67 @@ function refBadgeText(raw: string): string {
           </span>
           <span v-if="br.ahead > 0" class="sync-tag up">↑{{ br.ahead }}</span>
           <span v-if="br.behind > 0" class="sync-tag down">↓{{ br.behind }}</span>
-          <button
-            v-if="br.isUnborn"
-            type="button"
-            class="checkout-mini-btn rename-initial-btn"
-            :disabled="!!git.busyAction"
-            :title="t('git.renameInitialBranchTooltip')"
-            @click.stop="openRenameInitialBranch(br.name)"
-          >
-            {{ t('git.renameInitialBranchShort') }}
-          </button>
-          <button
-            v-else-if="!br.isCurrent"
-            type="button"
-            class="checkout-mini-btn"
-            :disabled="!!git.busyAction"
-            :title="t('git.switchBranch')"
-            @click.stop="handleCheckout(br)"
-          >
-            {{ t('git.switchShort') }}
-          </button>
+          <div class="branch-row-actions" :class="{ always: br.isUnborn }" @click.stop>
+            <button
+              v-if="br.isUnborn"
+              type="button"
+              class="row-mini-btn"
+              :disabled="!!git.busyAction"
+              :title="t('git.renameInitialBranchTooltip')"
+              @click="openRenameBranch(br)"
+            >
+              {{ t('git.renameInitialBranchShort') }}
+            </button>
+            <template v-else-if="br.isCurrent">
+              <button
+                type="button"
+                class="row-mini-btn"
+                :disabled="!!git.busyAction"
+                :title="t('git.renameBranchTooltip', { branch: br.name })"
+                @click="openRenameBranch(br)"
+              >
+                {{ t('git.renameBranchShort') }}
+              </button>
+            </template>
+            <template v-else>
+              <button
+                type="button"
+                class="row-mini-btn"
+                :disabled="!!git.busyAction"
+                :title="t('git.switchBranch')"
+                @click="handleCheckout(br)"
+              >
+                {{ t('git.switchShort') }}
+              </button>
+              <button
+                type="button"
+                class="row-mini-btn"
+                :disabled="!!git.busyAction || Boolean(git.summary?.detached) || (git.summary?.conflictCount ?? 0) > 0"
+                :title="t('git.mergeBranchTooltip', { source: br.name, target: git.summary?.branch ?? '' })"
+                @click="openMergeBranch(br)"
+              >
+                {{ t('git.mergeShort') }}
+              </button>
+              <button
+                type="button"
+                class="row-mini-btn"
+                :disabled="!!git.busyAction"
+                :title="t('git.renameBranchTooltip', { branch: br.name })"
+                @click="openRenameBranch(br)"
+              >
+                {{ t('git.renameBranchShort') }}
+              </button>
+              <button
+                type="button"
+                class="row-mini-btn danger"
+                :disabled="!!git.busyAction"
+                :title="t('git.deleteBranchTooltip', { branch: br.name })"
+                @click="openDeleteBranch(br)"
+              >
+                {{ t('git.deleteBranchShort') }}
+              </button>
+            </template>
+          </div>
         </div>
 
         <!-- 远程分支 -->
@@ -549,6 +707,16 @@ function refBadgeText(raw: string): string {
             >
               {{ tag.name }}
             </span>
+            <button
+              v-if="github.currentRepoRef"
+              type="button"
+              class="checkout-mini-btn tag-push-btn"
+              :disabled="!!git.busyAction"
+              :title="t('github.releaseTagTooltip', { tag: tag.name })"
+              @click.stop="releaseTagTarget = tag.name"
+            >
+              {{ t('github.releaseTagShort') }}
+            </button>
             <button
               type="button"
               class="checkout-mini-btn tag-push-btn"
@@ -802,6 +970,95 @@ function refBadgeText(raw: string): string {
       @confirm="confirmDeleteTag"
       @cancel="pendingDeleteTag = null"
     />
+
+    <!-- 分支合并确认弹窗（支持勾选 --no-ff 保留合并记录） -->
+    <ConfirmModal
+      :open="!!pendingMergeBranch"
+      :title="t('git.mergeBranchConfirmTitle')"
+      message=""
+      :warning="t('git.mergeBranchConfirmWarning')"
+      :confirm-text="t('git.mergeBranchConfirmBtn')"
+      :cancel-text="t('settings.actions.cancel')"
+      confirm-kind="primary"
+      :loading="git.busyAction === 'mergeBranch'"
+      @confirm="confirmMergeBranch"
+      @cancel="closeMergeBranch"
+    >
+      <template #message>
+        <p class="modal-desc-text">
+          {{
+            pendingMergeBranch
+              ? t('git.mergeBranchConfirmMsg', {
+                  source: pendingMergeBranch.name,
+                  target: git.summary?.branch ?? '',
+                })
+              : ''
+          }}
+        </p>
+        <label class="modal-option-check">
+          <input v-model="mergeNoFf" type="checkbox" :disabled="git.busyAction === 'mergeBranch'" />
+          <span>{{ t('git.mergeNoFfOption') }}</span>
+        </label>
+      </template>
+    </ConfirmModal>
+
+    <!-- 分支删除确认弹窗（默认安全删除 -d，遇未合并提交时弹窗内升级为强制删除 -D 确认，可选同删远程分支） -->
+    <ConfirmModal
+      :open="!!pendingDeleteBranch"
+      :title="
+        forceDeletePending
+          ? t('git.forceDeleteBranchTitle')
+          : t('git.deleteBranchConfirmTitle')
+      "
+      message=""
+      :warning="
+        forceDeletePending
+          ? t('git.forceDeleteBranchWarning', { branch: pendingDeleteBranch?.name ?? '' })
+          : t('git.deleteBranchConfirmWarning')
+      "
+      :confirm-text="
+        forceDeletePending
+          ? t('git.forceDeleteBranchBtn')
+          : t('git.deleteBranchConfirmBtn')
+      "
+      :cancel-text="t('settings.actions.cancel')"
+      confirm-kind="danger"
+      :loading="git.busyAction === 'deleteBranch'"
+      @confirm="confirmDeleteBranch"
+      @cancel="closeDeleteBranch"
+    >
+      <template #message>
+        <p class="modal-desc-text">
+          {{
+            pendingDeleteBranch
+              ? forceDeletePending
+                ? t('git.forceDeleteBranchMsg', { branch: pendingDeleteBranch.name })
+                : t('git.deleteBranchConfirmMsg', { branch: pendingDeleteBranch.name })
+              : ''
+          }}
+        </p>
+        <label v-if="pendingDeleteBranch?.upstream" class="modal-option-check">
+          <input
+            v-model="deleteRemoteBranch"
+            type="checkbox"
+            :disabled="git.busyAction === 'deleteBranch'"
+          />
+          <span>
+            {{
+              t('git.deleteRemoteBranchOption', {
+                upstream: pendingDeleteBranch.upstream,
+              })
+            }}
+          </span>
+        </label>
+      </template>
+    </ConfirmModal>
+
+    <GitReleaseModal
+      :open="!!releaseTagTarget"
+      :tag-name="releaseTagTarget ?? ''"
+      @close="releaseTagTarget = null"
+    />
   </div>
 </template>
 
@@ -816,7 +1073,7 @@ function refBadgeText(raw: string): string {
 
 /* 左栏：分支树 */
 .refs-sidebar {
-  width: 215px;
+  width: 242px;
   flex-shrink: 0;
   background: var(--bg-panel);
   border: 1px solid var(--glass-border-subtle);
@@ -1021,6 +1278,61 @@ function refBadgeText(raw: string): string {
 
 .sync-tag.down {
   color: #d97706;
+}
+
+.branch-row-actions {
+  display: none;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.branch-row-actions.always,
+.ref-row:hover .branch-row-actions {
+  display: inline-flex;
+}
+
+.row-mini-btn {
+  border: 1px solid var(--glass-border);
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  border-radius: 4px;
+  padding: 1px 4px;
+  font-size: 0.66rem;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.row-mini-btn:hover:not(:disabled) {
+  color: var(--accent-blue);
+  border-color: var(--accent-blue);
+}
+
+.row-mini-btn.danger:hover:not(:disabled) {
+  color: #dc2626;
+  border-color: #dc2626;
+}
+
+.row-mini-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.modal-desc-text {
+  margin: 0;
+  color: var(--text-soft);
+  line-height: 1.65;
+  font-size: 0.86rem;
+  white-space: pre-wrap;
+}
+
+.modal-option-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.8rem;
+  color: var(--text-main);
+  cursor: pointer;
 }
 
 .checkout-mini-btn {

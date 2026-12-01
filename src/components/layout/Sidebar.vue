@@ -10,8 +10,11 @@
 - Internal: `@/composables/sidebar/useSessionSidebar`
 -->
 <script setup lang="ts">
+import { ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useSessionSidebar } from '../../composables/sidebar/useSessionSidebar';
+import GitHubCloneModal from '../git/GitHubCloneModal.vue';
+import type { ProjectMeta } from '../../types';
 
 defineProps<{
   collapsed: boolean;
@@ -22,6 +25,7 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const showCloneModal = ref(false);
 
 const {
   sessionStore,
@@ -45,6 +49,9 @@ const {
   formatSessionTokens,
   openArchive,
   openExtensions,
+  openProjectGit,
+  isGitActiveProject,
+  isChatActiveProject,
   startRenameSession,
   cancelRenameSession,
   submitRenameSession,
@@ -53,11 +60,16 @@ const {
   submitRenameProject,
   createNewSession,
   openProject,
+  openProjectByMeta,
   createProjectSession,
   deleteProject,
   switchToSession,
   deleteSession,
 } = useSessionSidebar();
+
+async function handleClonedProject(project: ProjectMeta) {
+  await openProjectByMeta(project);
+}
 </script>
 
 <template>
@@ -78,6 +90,14 @@ const {
               <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
             </svg>
             <span>{{ t('sidebar.openProject') }}</span>
+          </button>
+          <button type="button" class="new-session-btn project-btn" @click.stop="showCloneModal = true">
+            <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+            <span>{{ t('sidebar.cloneGitHub') }}</span>
           </button>
           <button
             type="button"
@@ -116,30 +136,33 @@ const {
           {{ t('sidebar.noSessions') }}
         </div>
 
-        <!-- 项目分组 -->
-        <!-- 项目总区块：一次折叠全部项目分组（不含独立会话） -->
+        <!-- 一级分区标题：项目（极简眉标风格，无冗余图标与灰底胶囊，与二级具体项目清晰拉分层级） -->
         <div
           v-if="projects.length > 0"
-          class="project-header projects-section-header"
+          class="sidebar-section-eyebrow"
           @click="projectsSectionCollapsed = !projectsSectionCollapsed"
         >
           <svg
-            viewBox="0 0 24 24" width="8" height="8" stroke="currentColor" stroke-width="2.5" fill="none"
+            viewBox="0 0 24 24" width="9" height="9" stroke="currentColor" stroke-width="2.4" fill="none"
             class="project-chevron"
             :class="{ collapsed: projectsSectionCollapsed }"
           >
             <polyline points="9 18 15 12 9 6"></polyline>
           </svg>
-          <svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" class="project-icon">
-            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-          </svg>
-          <span class="project-name">{{ t('sidebar.projectsSection') }}</span>
-          <span class="project-count">{{ projects.length }}</span>
+          <span class="eyebrow-label">{{ t('sidebar.projectsSection') }}</span>
+          <span class="eyebrow-count">{{ projects.length }}</span>
         </div>
 
         <template v-if="!projectsSectionCollapsed">
         <template v-for="group in projectSessions" :key="group.project.id">
-          <div class="project-header project-group-header" @click="toggleProject(group.project.id)">
+          <div
+            class="project-header project-group-header"
+            :class="{
+              'is-git-active': isGitActiveProject(group.project),
+              'is-chat-active': isChatActiveProject(group.project),
+            }"
+            @click="toggleProject(group.project.id)"
+          >
             <svg
               viewBox="0 0 24 24" width="8" height="8" stroke="currentColor" stroke-width="2.5" fill="none"
               class="project-chevron"
@@ -147,12 +170,26 @@ const {
             >
               <polyline points="9 18 15 12 9 6"></polyline>
             </svg>
-            <svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" class="project-icon">
+            <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="1.9" fill="none" stroke-linecap="round" stroke-linejoin="round" class="project-icon">
               <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
             </svg>
             <input v-if="editingProjectId === group.project.id" v-model="editingProjectName" class="session-title-input" maxlength="40" @click.stop @keydown.enter.prevent="submitRenameProject(group.project.id)" @keydown.esc.prevent="cancelRenameProject" @blur="submitRenameProject(group.project.id)" />
-            <span v-else class="project-name">{{ group.project.name }}</span>
+            <span v-else class="project-name" :title="group.project.path">{{ group.project.name }}</span>
             <span class="project-count">{{ group.sessions.length }}</span>
+            <button
+              type="button"
+              class="project-git-btn"
+              :class="{ active: isGitActiveProject(group.project) }"
+              @click.stop="openProjectGit(group.project, $event)"
+              :title="t('sidebar.openProjectGit')"
+            >
+              <svg viewBox="0 0 24 24" width="11" height="11" stroke="currentColor" stroke-width="2.1" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="6" y1="3" x2="6" y2="15"></line>
+                <circle cx="18" cy="6" r="3"></circle>
+                <circle cx="6" cy="18" r="3"></circle>
+                <path d="M18 9a9 9 0 0 1-9 9"></path>
+              </svg>
+            </button>
             <button class="project-rename-btn" @click.stop="startRenameProject(group.project, $event)" :title="t('sidebar.renameProject')">
               <svg viewBox="0 0 24 24" width="11" height="11" stroke="currentColor" stroke-width="2" fill="none">
                 <path d="M12 20h9"></path>
@@ -231,18 +268,18 @@ const {
         </template>
         </template>
 
-        <!-- 独立会话 -->
-        <div class="project-header projects-section-header standalone-header" @click="standaloneCollapsed = !standaloneCollapsed">
-          <svg viewBox="0 0 24 24" width="8" height="8" stroke="currentColor" stroke-width="2.5" fill="none" class="project-chevron" :class="{ collapsed: standaloneCollapsed }">
+        <!-- 一级分区标题：独立会话（上方带分隔线，与项目工作区明确区隔） -->
+        <div
+          class="sidebar-section-eyebrow standalone-section-eyebrow"
+          @click="standaloneCollapsed = !standaloneCollapsed"
+        >
+          <svg viewBox="0 0 24 24" width="9" height="9" stroke="currentColor" stroke-width="2.4" fill="none" class="project-chevron" :class="{ collapsed: standaloneCollapsed }">
             <polyline points="9 18 15 12 9 6"></polyline>
           </svg>
-          <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2" fill="none" class="project-icon">
-            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
-          </svg>
-          <span class="project-name">{{ t('sidebar.standaloneSessions') }}</span>
-          <span class="project-count">{{ standaloneSessions.length }}</span>
+          <span class="eyebrow-label">{{ t('sidebar.standaloneSessions') }}</span>
+          <span class="eyebrow-count">{{ standaloneSessions.length }}</span>
         </div>
-        <ul v-if="!standaloneCollapsed && standaloneSessions.length > 0" class="session-list">
+        <ul v-if="!standaloneCollapsed && standaloneSessions.length > 0" class="session-list standalone-session-list">
           <li
             v-for="session in standaloneSessions"
             :key="session.id"
@@ -303,6 +340,12 @@ const {
         </button>
       </div>
     </div>
+
+    <GitHubCloneModal
+      :open="showCloneModal"
+      @close="showCloneModal = false"
+      @cloned="handleClonedProject"
+    />
   </div>
 
 </template>
@@ -556,6 +599,7 @@ body.dark-mode .project-header {
   border: 1px solid var(--glass-border-subtle);
 }
 
+.project-git-btn,
 .project-rename-btn,
 .project-new-btn,
 .project-delete-btn {
@@ -571,10 +615,25 @@ body.dark-mode .project-header {
   transition: all var(--transition-fast);
 }
 
+.project-header:not(.standalone-header):hover .project-git-btn,
 .project-header:not(.standalone-header):hover .project-rename-btn,
 .project-header:not(.standalone-header):hover .project-new-btn,
 .project-header:not(.standalone-header):hover .project-delete-btn {
   display: inline-flex;
+}
+
+/* 当前正在 Git 工作台查看该项目时，保持 Git 入口常显高亮以便左右视觉呼应 */
+.project-git-btn.active {
+  display: inline-flex;
+  color: var(--accent-blue);
+  background: color-mix(in srgb, var(--accent-blue) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent-blue) 35%, transparent);
+}
+
+.project-git-btn:hover {
+  color: var(--accent-blue);
+  background: color-mix(in srgb, var(--accent-blue) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent-blue) 35%, transparent);
 }
 
 .project-delete-btn.confirming {
@@ -654,55 +713,95 @@ body.dark-mode .project-header {
   cursor: pointer;
 }
 
-/* ── 会话列表层级 ─────────────────────────────────────────────
-   三层：分区标题（项目 / 独立会话 / 最近删除）> 项目分组 > 会话。
-   靠字号、颜色强度与缩进区分——侧边栏宽度有限，层级不清时用户一眼分不出
-   “哪个是可折叠的分区、哪个是项目”。
-   分区标题用弱色小字 + 底部分隔线，视觉上“切段”而不是“条目”；
-   项目分组保持可点击条目的 hover 反馈，但缩进一级。 */
-.project-header.projects-section-header {
-  margin: 12px 0 2px;
-  padding: 6px 8px 6px 2px;
-  border: none;
-  border-bottom: 1px solid var(--glass-border-subtle);
-  border-radius: 0;
-  font-size: 0.72rem;
-  font-weight: 600;
-  letter-spacing: 0.04em;
+/* ── 会话列表三级视觉层级 ─────────────────────────────────────
+   一级（分区眉标：项目 / 独立会话）：无图标、无胶囊、弱对比追踪小字 + 区块顶部分隔线；
+   二级（具体项目实体：cc-switch / JarvisAgent）：文件夹图标 + 清晰主体对比 + 计数徽标 + 当前态高亮；
+   三级（会话条目）：项目会话带左侧竖向导引树线，独立会话平铺展示。 */
+.sidebar-section-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 10px 4px 4px;
+  padding: 4px 6px;
   color: var(--text-faint);
+  font-size: 0.69rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  user-select: none;
+  transition: color var(--transition-fast);
 }
 
-/* 分区标题 hover 只提亮颜色，不加底色——它不可选中，只是分类标识 */
-.project-header.projects-section-header:hover {
-  background: transparent;
-  border-color: transparent;
-  border-bottom-color: var(--glass-border);
+.sidebar-section-eyebrow:hover {
   color: var(--text-muted);
 }
 
-.project-header.projects-section-header .project-icon {
-  width: 11px;
-  height: 11px;
-  opacity: 0.55;
+.standalone-section-eyebrow {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--glass-border-subtle);
+}
+
+.eyebrow-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.eyebrow-count {
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
 }
 
 .project-header.project-group-header {
-  padding-left: 10px;
+  padding: 6px 8px;
+  margin: 2px 2px;
   font-size: 0.82rem;
   font-weight: 500;
+  color: var(--text-soft);
 }
 
-body.dark-mode .project-header.projects-section-header {
-  color: rgba(255, 255, 255, 0.42);
+.project-header.project-group-header .project-icon {
+  color: var(--text-muted);
 }
 
-body.dark-mode .project-header.projects-section-header:hover {
-  color: rgba(255, 255, 255, 0.68);
+/* 当前聊天会话所属项目：文件夹图标与标题呈温和绿色语义，呼应主区沙箱项目徽标 */
+.project-header.project-group-header.is-chat-active {
+  color: var(--text-main);
+  font-weight: 600;
 }
 
-/* 项目区总折叠头：一次收起全部项目分组，独立会话不受影响 */
-.projects-section-header {
-  cursor: pointer;
+.project-header.project-group-header.is-chat-active .project-icon {
+  color: var(--accent-green);
+  opacity: 1;
+}
+
+/* 当前 Git 工作台正在查看的项目：实心白卡 + 轻蓝描边，左右联动一目了然 */
+.project-header.project-group-header.is-git-active {
+  background: var(--bg-panel);
+  border-color: color-mix(in srgb, var(--accent-blue) 38%, var(--glass-border-subtle));
+  color: var(--text-main);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+.project-header.project-group-header.is-git-active .project-icon {
+  color: var(--accent-blue);
+  opacity: 1;
+}
+
+.standalone-session-list {
+  padding: 2px 2px 0;
+}
+
+.standalone-session-list .session-item {
+  padding-left: 14px;
 }
 
 .session-empty-state {

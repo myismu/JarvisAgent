@@ -7,16 +7,18 @@
 //! - `stage_files()` / `unstage_files()` / `stage_all()` / `unstage_all()`: 暂存区操作
 //! - `discard_file()`: 丢弃单文件工作区修改或删除未跟踪文件
 //! - `commit()`: 校验提交者身份后通过临时文件执行 UTF-8 提交
-//! - `checkout_branch()` / `create_branch()` / `rename_initial_branch()`: 分支切换、新建与初始分支改名
+//! - `checkout_branch()` / `create_branch()` / `rename_initial_branch()` / `rename_branch()` / `delete_branch()` / `merge_branch()` / `abort_merge()`: 分支全生命周期管理
 //! - `create_tag()` / `push_tag()` / `delete_tag()`: 标签创建、单标签精准推送与本地删除
 //! - `push()` / `pull()` / `fetch()`: 远程同步操作
 
 use std::path::Path;
 
 use super::identity::ensure_identity_configured;
-use super::runner::{resolve_repo_root, run_git, run_git_network};
-use super::status::get_repo_summary;
-use super::types::GitOpResult;
+use super::runner::{
+    resolve_repo_root, run_git, run_git_network, run_git_optional, run_git_output,
+};
+use super::status::{get_repo_summary, get_status};
+use super::types::{GitMergeResult, GitMergeStatus, GitOpResult};
 
 /// 在指定目录初始化一个新的 Git 仓库（`git init`）
 pub fn init_repo(dir: &Path) -> Result<GitOpResult, String> {
@@ -289,6 +291,220 @@ pub fn rename_initial_branch(dir: &Path, name: &str) -> Result<GitOpResult, Stri
 
     Ok(GitOpResult {
         message: format!("已将初始分支重命名为 {}（首次提交后正式生效）", trimmed),
+        summary: get_repo_summary(&root)?,
+    })
+}
+
+/// 重命名本地分支（若处于未诞生初始分支则自动委托给 `rename_initial_branch`）
+pub fn rename_branch(dir: &Path, old_name: &str, new_name: &str) -> Result<GitOpResult, String> {
+    let root = resolve_repo_root(dir).ok_or_else(|| "当前目录不是有效的 Git 仓库".to_string())?;
+    let clean_old = validate_branch_name(&root, old_name)?;
+    let clean_new = validate_branch_name(&root, new_name)?;
+
+    if clean_old == clean_new {
+        return Ok(GitOpResult {
+            message: format!("分支名未变更（仍为 {}）", clean_new),
+            summary: get_repo_summary(&root)?,
+        });
+    }
+
+    let summary = get_repo_summary(&root)?;
+    if summary.is_unborn && summary.branch == clean_old {
+        return rename_initial_branch(&root, &clean_new);
+    }
+
+    let old_ref = format!("refs/heads/{}", clean_old);
+    run_git(&root, &["show-ref", "--verify", "--quiet", &old_ref])
+        .map_err(|_| format!("本地分支「{}」不存在", clean_old))?;
+
+    let new_ref = format!("refs/heads/{}", clean_new);
+    if run_git(&root, &["show-ref", "--verify", "--quiet", &new_ref]).is_ok() {
+        return Err(format!("本地分支「{}」已存在，请更换其他名称", clean_new));
+    }
+
+    run_git(&root, &["branch", "-m", "--", &clean_old, &clean_new])?;
+
+    Ok(GitOpResult {
+        message: format!("已将分支 {} 重命名为 {}", clean_old, clean_new),
+        summary: get_repo_summary(&root)?,
+    })
+}
+
+/// 删除本地分支（禁止删当前检出分支；默认 `-d` 安全删除防丢失未合并提交，可选 `force` 强制删除或同步删除远程分支）
+pub fn delete_branch(
+    dir: &Path,
+    name: &str,
+    force: bool,
+    delete_remote: bool,
+) -> Result<GitOpResult, String> {
+    let root = resolve_repo_root(dir).ok_or_else(|| "当前目录不是有效的 Git 仓库".to_string())?;
+    let clean_name = validate_branch_name(&root, name)?;
+
+    let summary = get_repo_summary(&root)?;
+    if !summary.detached && summary.branch == clean_name {
+        return Err(format!(
+            "无法删除当前正在使用的分支「{}」，请先切换到其他分支后再删除",
+            clean_name
+        ));
+    }
+
+    let local_ref = format!("refs/heads/{}", clean_name);
+    run_git(&root, &["show-ref", "--verify", "--quiet", &local_ref])
+        .map_err(|_| format!("本地分支「{}」不存在", clean_name))?;
+
+    // 删除本地分支前先记录其配置的上游远程名，便于后续同步删除远程分支
+    let remote_name = if delete_remote {
+        let key = format!("branch.{}.remote", clean_name);
+        let configured = run_git_optional(&root, &["config", "--get", &key])?
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        match configured {
+            Some(r) => Some(r),
+            None => {
+                let remotes_raw = run_git(&root, &["remote"])?;
+                let remotes: Vec<&str> = remotes_raw
+                    .lines()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if remotes.contains(&"origin") {
+                    Some("origin".to_string())
+                } else {
+                    remotes.first().map(|s| (*s).to_string())
+                }
+            }
+        }
+    } else {
+        None
+    };
+
+    let flag = if force { "-D" } else { "-d" };
+    if let Err(err) = run_git(&root, &["branch", flag, "--", &clean_name]) {
+        if !force && err.to_ascii_lowercase().contains("not fully merged") {
+            return Err(format!(
+                "分支「{}」包含尚未合并到当前分支的提交（NOT_FULLY_MERGED），如需强制删除请重新确认",
+                clean_name
+            ));
+        }
+        return Err(err);
+    }
+
+    if delete_remote {
+        if let Some(remote) = remote_name {
+            let remote_ref = format!("refs/heads/{}", clean_name);
+            run_git_network(&root, &["push", &remote, "--delete", &remote_ref])?;
+            return Ok(GitOpResult {
+                message: format!("已删除本地及远程（{}）分支 {}", remote, clean_name),
+                summary: get_repo_summary(&root)?,
+            });
+        }
+    }
+
+    Ok(GitOpResult {
+        message: format!("已删除本地分支 {}", clean_name),
+        summary: get_repo_summary(&root)?,
+    })
+}
+
+/// 将指定分支合并到当前分支（若发生合并冲突返回结构化 `GitMergeStatus::Conflicted`，便于前端联动对话排错或一键放弃合并）
+pub fn merge_branch(
+    dir: &Path,
+    source_branch: &str,
+    no_ff: bool,
+) -> Result<GitMergeResult, String> {
+    let root = resolve_repo_root(dir).ok_or_else(|| "当前目录不是有效的 Git 仓库".to_string())?;
+    let source = source_branch.trim();
+    if source.is_empty() || source.starts_with('-') {
+        return Err("非法的待合并源分支名称".to_string());
+    }
+
+    let before = get_repo_summary(&root)?;
+    if before.is_unborn {
+        return Err("当前仓库尚无首次提交，无法执行分支合并".to_string());
+    }
+    if before.detached {
+        return Err("当前处于游离 HEAD 状态，请先切换到目标分支后再合并".to_string());
+    }
+    if before.conflict_count > 0 {
+        return Err("当前工作区存在尚未解决的合并冲突，请先处理冲突或放弃当前合并".to_string());
+    }
+    if before.branch == source {
+        return Err("不能将当前分支合并到自身".to_string());
+    }
+
+    // 三路合并可能产生合并提交，前置校验 Git 提交者身份避免透传英文报错
+    ensure_identity_configured(&root)?;
+
+    run_git(
+        &root,
+        &["rev-parse", "--verify", &format!("{}^{{commit}}", source)],
+    )
+    .map_err(|_| format!("待合并分支「{}」不存在或不是有效提交", source))?;
+
+    let mut args = vec!["merge"];
+    if no_ff {
+        args.push("--no-ff");
+    }
+    args.push(source);
+
+    let output = run_git_output(&root, &args)?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+
+    if output.status.success() {
+        let summary = get_repo_summary(&root)?;
+        if stdout.to_ascii_lowercase().contains("already up to date") {
+            return Ok(GitMergeResult {
+                status: GitMergeStatus::UpToDate,
+                message: format!(
+                    "当前分支 {} 已包含 {} 的全部提交，无需合并",
+                    before.branch, source
+                ),
+                conflicted_files: Vec::new(),
+                summary,
+            });
+        }
+        return Ok(GitMergeResult {
+            status: GitMergeStatus::Merged,
+            message: format!("已将分支 {} 合并到 {}", source, before.branch),
+            conflicted_files: Vec::new(),
+            summary,
+        });
+    }
+
+    // 合并返回非零退出码时，检查是否产生了合并冲突文件
+    let after_status = get_status(&root)?;
+    if after_status.summary.conflict_count > 0 {
+        let conflicted_files: Vec<String> = after_status
+            .files
+            .into_iter()
+            .filter(|f| f.conflicted)
+            .map(|f| f.path)
+            .collect();
+        let count = conflicted_files.len();
+        return Ok(GitMergeResult {
+            status: GitMergeStatus::Conflicted,
+            message: format!(
+                "合并 {} 到 {} 时出现 {} 个冲突文件，可返回对话让 Jarvis 协助处理或点击放弃合并",
+                source, before.branch, count
+            ),
+            conflicted_files,
+            summary: after_status.summary,
+        });
+    }
+
+    let detail = if !stderr.is_empty() { stderr } else { stdout };
+    Err(format!("合并分支失败：{}", detail))
+}
+
+/// 放弃当前进行中的合并（`git merge --abort`），将工作区恢复到合并前状态
+pub fn abort_merge(dir: &Path) -> Result<GitOpResult, String> {
+    let root = resolve_repo_root(dir).ok_or_else(|| "当前目录不是有效的 Git 仓库".to_string())?;
+    run_git(&root, &["rev-parse", "--verify", "MERGE_HEAD"])
+        .map_err(|_| "当前没有进行中的合并操作".to_string())?;
+    run_git(&root, &["merge", "--abort"])?;
+    Ok(GitOpResult {
+        message: "已放弃合并并恢复工作区".to_string(),
         summary: get_repo_summary(&root)?,
     })
 }

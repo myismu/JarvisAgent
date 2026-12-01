@@ -176,11 +176,58 @@ describe("useGitHubStore 认证与发布状态流", () => {
     });
   });
 
-  it("退出登录清空登录状态与权限标记", async () => {
+  it("退出登录清空登录状态、权限标记与仓库列表缓存", async () => {
     const github = useGitHubStore();
     mockedInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "github_list_repos") {
+        return [
+          {
+            id: 1,
+            name: "JarvisAgent",
+            fullName: "myismu/JarvisAgent",
+            description: "Desktop AI workspace",
+            isPrivate: true,
+            defaultBranch: "master",
+            cloneUrl: "https://github.com/myismu/JarvisAgent.git",
+            htmlUrl: "https://github.com/myismu/JarvisAgent",
+            language: "Rust",
+            updatedAt: "2026-12-01T10:00:00Z",
+          },
+        ];
+      }
+      if (cmd === "github_clone_repo") {
+        return {
+          id: "proj-1",
+          name: "JarvisAgent",
+          path: "E:/work/JarvisAgent",
+          createdAt: 1700000000,
+          updatedAt: 1700000000,
+        };
+      }
       if (cmd === "github_logout") return makeAuthState();
       return null;
+    });
+
+    const list = await github.loadRepos("Jarvis", 1, 50);
+    expect(list).toHaveLength(1);
+    expect(github.repos).toHaveLength(1);
+    expect(github.reposLoaded).toBe(true);
+    expect(mockedInvoke).toHaveBeenCalledWith("github_list_repos", {
+      query: "Jarvis",
+      page: 1,
+      perPage: 50,
+    });
+
+    const project = await github.cloneRepo(
+      "https://github.com/myismu/JarvisAgent.git",
+      "E:/work",
+      "JarvisAgent",
+    );
+    expect(project.id).toBe("proj-1");
+    expect(mockedInvoke).toHaveBeenCalledWith("github_clone_repo", {
+      cloneUrl: "https://github.com/myismu/JarvisAgent.git",
+      parentDir: "E:/work",
+      folderName: "JarvisAgent",
     });
 
     const next = await github.logout();
@@ -188,5 +235,455 @@ describe("useGitHubStore 认证与发布状态流", () => {
     expect(github.loggedIn).toBe(false);
     expect(github.profile).toBeNull();
     expect(github.hasRepoScope).toBe(false);
+    expect(github.repos).toHaveLength(0);
+    expect(github.reposLoaded).toBe(false);
+  });
+
+  it("支持探测当前 GitHub 仓库、起草与创建 PR、拉取 PR 详情、AI 代码审查与提交评审", async () => {
+    const github = useGitHubStore();
+    const prSummary = {
+      number: 42,
+      title: "feat: add PR review",
+      state: "open",
+      draft: false,
+      merged: false,
+      authorLogin: "myismu",
+      authorAvatar: "",
+      repoFullName: "myismu/JarvisAgent",
+      headBranch: "feat/review",
+      baseBranch: "master",
+      htmlUrl: "https://github.com/myismu/JarvisAgent/pull/42",
+      updatedAt: "2026-12-02T03:00:00Z",
+      additions: 120,
+      deletions: 10,
+      changedFiles: 3,
+    };
+
+    mockedInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "github_parse_repo_from_dir") {
+        return {
+          owner: "myismu",
+          repo: "JarvisAgent",
+          fullName: "myismu/JarvisAgent",
+          defaultBranch: "master",
+          remoteUrl: "https://github.com/myismu/JarvisAgent.git",
+        };
+      }
+      if (cmd === "github_generate_pr_draft") {
+        return { title: "feat: add PR review", body: "## 改动", model: "gpt-4o-mini" };
+      }
+      if (cmd === "github_create_pr") return prSummary;
+      if (cmd === "github_list_prs") return [prSummary];
+      if (cmd === "github_get_pr_detail") {
+        return {
+          summary: prSummary,
+          body: "## 改动",
+          files: [
+            {
+              filename: "src/app.ts",
+              status: "modified",
+              additions: 5,
+              deletions: 1,
+              patch: "@@ -1,2 +1,6 @@\n+const x = 1;",
+            },
+          ],
+          comments: [],
+          reviewComments: [],
+        };
+      }
+      if (cmd === "github_ai_review_pr") {
+        return {
+          summary: "整体良好",
+          model: "claude-sonnet",
+          findings: [
+            {
+              severity: "warning",
+              file: "src/app.ts",
+              line: 2,
+              title: "缺少空值检查",
+              explanation: "可能为 null",
+              suggestedFix: "增加守卫判断",
+            },
+          ],
+        };
+      }
+      if (cmd === "github_submit_pr_review") return undefined;
+      return null;
+    });
+
+    const repoRef = await github.detectRepoFromDir("E:/demo/JarvisAgent");
+    expect(repoRef?.fullName).toBe("myismu/JarvisAgent");
+    expect(github.currentRepoRef?.defaultBranch).toBe("master");
+
+    const draft = await github.generatePrDraft("E:/demo/JarvisAgent", "master");
+    expect(draft.title).toBe("feat: add PR review");
+
+    const created = await github.createPr(
+      "E:/demo/JarvisAgent",
+      "feat: add PR review",
+      "## 改动",
+      "feat/review",
+      "master",
+      false,
+    );
+    expect(created.number).toBe(42);
+
+    await github.loadPrs("repo", "myismu/JarvisAgent");
+    expect(github.prs).toHaveLength(1);
+
+    await github.loadPrDetail("myismu", "JarvisAgent", 42);
+    expect(github.selectedPrDetail?.files).toHaveLength(1);
+
+    const review = await github.runAiReviewPr("myismu", "JarvisAgent", 42, "关注安全");
+    expect(review.findings).toHaveLength(1);
+    expect(github.aiReviewResult?.model).toBe("claude-sonnet");
+
+    await github.submitPrReview("myismu", "JarvisAgent", 42, "COMMENT", "LGTM", [
+      { path: "src/app.ts", line: 2, body: "建议加空值检查" },
+    ]);
+    expect(mockedInvoke).toHaveBeenCalledWith("github_submit_pr_review", {
+      owner: "myismu",
+      repo: "JarvisAgent",
+      number: 42,
+      event: "COMMENT",
+      body: "LGTM",
+      inlineComments: [{ path: "src/app.ts", line: 2, body: "建议加空值检查" }],
+    });
+  });
+
+  it("支持第三阶段 Issues 列表详情、Actions 流水线与失败日志、AI Release 发版日志与发布", async () => {
+    const github = useGitHubStore();
+    const issueSummary = {
+      number: 7,
+      title: "修复窗口缩放卡顿",
+      state: "open",
+      authorLogin: "myismu",
+      authorAvatar: "",
+      assignees: ["myismu"],
+      labels: [{ name: "bug", color: "d73a4a" }],
+      commentsCount: 1,
+      htmlUrl: "https://github.com/myismu/JarvisAgent/issues/7",
+      updatedAt: "2026-12-02T03:00:00Z",
+      suggestedBranch: "fix/issue-7",
+    };
+
+    mockedInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "github_list_issues") return [issueSummary];
+      if (cmd === "github_get_issue_detail") {
+        return { summary: issueSummary, body: "详细复现步骤", comments: [] };
+      }
+      if (cmd === "github_list_workflow_runs") {
+        return [
+          {
+            id: 901,
+            name: "CI",
+            displayTitle: "feat: stage 3",
+            headBranch: "master",
+            status: "completed",
+            conclusion: "failure",
+            htmlUrl: "https://github.com/myismu/JarvisAgent/actions/runs/901",
+            createdAt: "2026-12-02T03:00:00Z",
+            updatedAt: "2026-12-02T03:05:00Z",
+            runNumber: 12,
+          },
+        ];
+      }
+      if (cmd === "github_get_failed_job_logs") {
+        return {
+          runId: 901,
+          jobId: 9011,
+          jobName: "rust-test",
+          failedSteps: ["#4: cargo test"],
+          logExcerpt: "assertion failed at line 42",
+          htmlUrl: "https://github.com/myismu/JarvisAgent/actions/runs/901/job/9011",
+        };
+      }
+      if (cmd === "github_generate_release_notes") {
+        return {
+          title: "v0.9.2 - GitHub 工作台",
+          body: "## 新增功能\n- AI 代码审查与自动化闭环",
+          previousTag: "v0.9.1",
+          model: "gpt-4o-mini",
+        };
+      }
+      if (cmd === "github_create_release") {
+        return {
+          id: 500,
+          tagName: "v0.9.2",
+          name: "v0.9.2 - GitHub 工作台",
+          htmlUrl: "https://github.com/myismu/JarvisAgent/releases/tag/v0.9.2",
+          draft: false,
+          prerelease: false,
+        };
+      }
+      if (cmd === "github_logout") return makeAuthState();
+      return null;
+    });
+
+    await github.loadIssues("myismu", "JarvisAgent", "open", "myismu");
+    expect(github.issues).toHaveLength(1);
+    expect(github.issues[0].suggestedBranch).toBe("fix/issue-7");
+
+    await github.loadIssueDetail("myismu", "JarvisAgent", 7);
+    expect(github.selectedIssueDetail?.body).toBe("详细复现步骤");
+
+    await github.loadWorkflowRuns("myismu", "JarvisAgent", "master");
+    expect(github.workflowRuns).toHaveLength(1);
+    expect(github.workflowRuns[0].conclusion).toBe("failure");
+
+    const failedLog = await github.fetchFailedJobLogs("myismu", "JarvisAgent", 901);
+    expect(failedLog.failedSteps).toEqual(["#4: cargo test"]);
+
+    const notes = await github.generateReleaseNotes("E:/demo/JarvisAgent", "v0.9.2", "v0.9.1");
+    expect(notes.previousTag).toBe("v0.9.1");
+
+    const rel = await github.createRelease(
+      "myismu",
+      "JarvisAgent",
+      "v0.9.2",
+      notes.title,
+      notes.body,
+      false,
+      false,
+    );
+    expect(rel.tagName).toBe("v0.9.2");
+
+    await github.logout();
+    expect(github.issues).toHaveLength(0);
+    expect(github.workflowRuns).toHaveLength(0);
+  });
+
+  it("切换项目目录时立即清空旧仓库 PR/AI审查/Issue/CI 状态并丢弃旧仓库晚到响应", async () => {
+    const github = useGitHubStore();
+    const resolvers: {
+      prDetail?: (val: unknown) => void;
+      aiReview?: (val: unknown) => void;
+      issueDetail?: (val: unknown) => void;
+    } = {};
+
+    const repoAPr = {
+      number: 10201,
+      title: "fix(mcp): retry only unfinished batch imports",
+      state: "open",
+      draft: false,
+      merged: false,
+      authorLogin: "alice",
+      authorAvatar: "",
+      repoFullName: "owner/cc-switch",
+      headBranch: "fix/retry",
+      baseBranch: "main",
+      htmlUrl: "https://github.com/owner/cc-switch/pull/10201",
+      updatedAt: "2026-12-02T03:00:00Z",
+      additions: 64,
+      deletions: 3,
+      changedFiles: 2,
+    };
+    const repoAIssue = {
+      number: 10193,
+      title: "[Bug][Skills] 本地预览能找到技能",
+      state: "open",
+      authorLogin: "bob",
+      authorAvatar: "",
+      assignees: [],
+      labels: [],
+      commentsCount: 0,
+      htmlUrl: "https://github.com/owner/cc-switch/issues/10193",
+      updatedAt: "2026-12-02T03:00:00Z",
+      suggestedBranch: "fix/issue-10193",
+    };
+
+    mockedInvoke.mockImplementation((cmd: string, args?: unknown) => {
+      const payload = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
+      if (cmd === "github_parse_repo_from_dir") {
+        if (payload.workingDir === "E:/work/cc-switch") {
+          return Promise.resolve({
+            owner: "owner",
+            repo: "cc-switch",
+            fullName: "owner/cc-switch",
+            defaultBranch: "main",
+            remoteUrl: "https://github.com/owner/cc-switch.git",
+          });
+        }
+        return Promise.resolve({
+          owner: "myismu",
+          repo: "test",
+          fullName: "myismu/test",
+          defaultBranch: "master",
+          remoteUrl: "https://github.com/myismu/test.git",
+        });
+      }
+      if (cmd === "github_list_prs") return Promise.resolve([repoAPr]);
+      if (cmd === "github_list_issues") return Promise.resolve([repoAIssue]);
+      if (cmd === "github_list_workflow_runs") {
+        return Promise.resolve([
+          {
+            id: 1,
+            name: "CI",
+            displayTitle: "build",
+            headBranch: "main",
+            status: "completed",
+            conclusion: "success",
+            htmlUrl: "https://github.com/owner/cc-switch/actions/runs/1",
+            createdAt: "2026-12-02T03:00:00Z",
+            updatedAt: "2026-12-02T03:01:00Z",
+            runNumber: 1,
+          },
+        ]);
+      }
+      if (cmd === "github_get_pr_detail") {
+        return new Promise((resolve) => {
+          resolvers.prDetail = resolve;
+        });
+      }
+      if (cmd === "github_ai_review_pr") {
+        return new Promise((resolve) => {
+          resolvers.aiReview = resolve;
+        });
+      }
+      if (cmd === "github_get_issue_detail") {
+        return new Promise((resolve) => {
+          resolvers.issueDetail = resolve;
+        });
+      }
+      return Promise.resolve(null);
+    });
+
+    // 先在项目 A（cc-switch）中填充列表并发起三路慢请求
+    await github.detectRepoFromDir("E:/work/cc-switch");
+    await github.loadPrs("repo", "owner/cc-switch");
+    await github.loadIssues("owner", "cc-switch", "open");
+    await github.loadWorkflowRuns("owner", "cc-switch", "main");
+    const slowPrPromise = github.loadPrDetail("owner", "cc-switch", 10201);
+    const slowAiPromise = github.runAiReviewPr("owner", "cc-switch", 10201);
+    const slowIssuePromise = github.loadIssueDetail("owner", "cc-switch", 10193);
+
+    expect(github.prs).toHaveLength(1);
+    expect(github.issues).toHaveLength(1);
+    expect(github.workflowRuns).toHaveLength(1);
+
+    // 切换到项目 B（myismu/test）：同步阶段就应清空全部旧仓库视图态
+    const switchPromise = github.detectRepoFromDir("E:/work/test");
+    expect(github.prs).toHaveLength(0);
+    expect(github.selectedPrDetail).toBeNull();
+    expect(github.aiReviewResult).toBeNull();
+    expect(github.issues).toHaveLength(0);
+    expect(github.selectedIssueDetail).toBeNull();
+    expect(github.workflowRuns).toHaveLength(0);
+    expect(github.loadingPrDetail).toBe(false);
+    expect(github.reviewingPr).toBe(false);
+    expect(github.loadingIssueDetail).toBe(false);
+
+    await switchPromise;
+    expect(github.currentRepoRef?.fullName).toBe("myismu/test");
+
+    // 模拟项目 A 的慢请求在切换之后才晚到返回：不得污染项目 B 的状态
+    resolvers.prDetail?.({
+      summary: repoAPr,
+      body: "stale pr",
+      files: [],
+      comments: [],
+      reviewComments: [],
+    });
+    resolvers.aiReview?.({
+      summary: "stale ai",
+      model: "claude",
+      findings: [],
+    });
+    resolvers.issueDetail?.({
+      summary: repoAIssue,
+      body: "stale issue",
+      comments: [],
+    });
+    await Promise.all([slowPrPromise, slowAiPromise, slowIssuePromise]);
+
+    expect(github.selectedPrDetail).toBeNull();
+    expect(github.aiReviewResult).toBeNull();
+    expect(github.selectedIssueDetail).toBeNull();
+  });
+
+  it("支持拉取仓库真实标签、AI 标签感知起草与创建新 Issue 并传递完整 IPC 参数", async () => {
+    const github = useGitHubStore();
+    const createdIssue = {
+      number: 18,
+      title: "fix: 修复审查面板讨论区长评论无法滚动",
+      state: "open",
+      authorLogin: "myismu",
+      authorAvatar: "",
+      assignees: ["myismu"],
+      labels: [{ name: "bug", color: "d73a4a", description: "Something isn't working" }],
+      commentsCount: 0,
+      htmlUrl: "https://github.com/myismu/JarvisAgent/issues/18",
+      updatedAt: "2026-12-02T06:00:00Z",
+      suggestedBranch: "fix/issue-18",
+    };
+
+    mockedInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "github_list_repo_labels") {
+        return [
+          { name: "bug", color: "d73a4a", description: "Something isn't working" },
+          { name: "enhancement", color: "a2eeef", description: "New feature or request" },
+        ];
+      }
+      if (cmd === "github_generate_issue_draft") {
+        return {
+          title: "fix: 修复审查面板讨论区长评论无法滚动",
+          body: "## 问题描述\n长评论被底部面板挤压裁切",
+          suggestedLabels: ["bug"],
+          model: "deepseek-flash",
+        };
+      }
+      if (cmd === "github_create_issue") {
+        return createdIssue;
+      }
+      return null;
+    });
+
+    const labels = await github.loadRepoLabels("myismu", "JarvisAgent");
+    expect(labels).toHaveLength(2);
+    expect(github.repoLabels[0].description).toBe("Something isn't working");
+    expect(mockedInvoke).toHaveBeenCalledWith("github_list_repo_labels", {
+      owner: "myismu",
+      repo: "JarvisAgent",
+    });
+
+    const draft = await github.generateIssueDraft(
+      "E:/demo/JarvisAgent",
+      "评论面板滑不动",
+      "bug",
+      ["bug", "enhancement"],
+    );
+    expect(draft.title).toContain("无法滚动");
+    expect(draft.suggestedLabels).toEqual(["bug"]);
+    expect(github.draftingIssue).toBe(false);
+    expect(mockedInvoke).toHaveBeenCalledWith("github_generate_issue_draft", {
+      workingDir: "E:/demo/JarvisAgent",
+      rawIdea: "评论面板滑不动",
+      kind: "bug",
+      availableLabels: ["bug", "enhancement"],
+    });
+
+    const created = await github.createIssue(
+      "myismu",
+      "JarvisAgent",
+      draft.title,
+      draft.body,
+      draft.suggestedLabels,
+      true,
+    );
+    expect(created.number).toBe(18);
+    expect(created.suggestedBranch).toBe("fix/issue-18");
+    expect(github.busyAction).toBeNull();
+    expect(mockedInvoke).toHaveBeenCalledWith("github_create_issue", {
+      owner: "myismu",
+      repo: "JarvisAgent",
+      title: draft.title,
+      body: draft.body,
+      labels: ["bug"],
+      assignToSelf: true,
+    });
+
+    // 重置仓库态时应同步清空仓库标签缓存，避免切项目串台
+    github.resetRepoScopedState();
+    expect(github.repoLabels).toHaveLength(0);
   });
 });

@@ -8,7 +8,10 @@
  * - `gitGetIdentity()` / `gitSetIdentity()`
  * - `gitRefs()` / `gitLog()` / `gitCommitDetail()` / `gitCommitFileDiff()`
  * - `gitStageFiles()` / `gitUnstageFiles()` / `gitStageAll()` / `gitUnstageAll()`
- * - `gitDiscardFile()` / `gitCommit()` / `gitCheckoutBranch()` / `gitCreateBranch()` / `gitRenameInitialBranch()`
+ * - `gitDiscardFile()` / `gitCommit()` / `gitGenerateCommitMessage()`
+ * - `gitCheckoutBranch()` / `gitCreateBranch()` / `gitRenameInitialBranch()` / `gitRenameBranch()`
+ * - `gitDeleteBranch()` / `gitMergeBranch()` / `gitAbortMerge()`
+ * - `gitStashList()` / `gitStashDetail()` / `gitStashFileDiff()` / `gitStashPush()` / `gitStashApply()` / `gitStashDrop()`
  * - `gitCreateTag()` / `gitPushTag()` / `gitDeleteTag()`
  * - `gitPush()` / `gitPull()` / `gitFetch()`
  */
@@ -85,6 +88,9 @@ export const gitDiscardFile = (workingDir: string, path: string, untracked: bool
 export const gitCommit = (workingDir: string, message: string) =>
   invokeTyped("git_commit", { workingDir, message });
 
+export const gitGenerateCommitMessage = (workingDir: string) =>
+  invokeTyped("git_generate_commit_message", { workingDir });
+
 export const gitCheckoutBranch = (workingDir: string, branch: string, isRemote: boolean) =>
   invokeTyped("git_checkout_branch", { workingDir, branch, isRemote });
 
@@ -97,6 +103,43 @@ export const gitCreateBranch = (
 
 export const gitRenameInitialBranch = (workingDir: string, name: string) =>
   invokeTyped("git_rename_initial_branch", { workingDir, name });
+
+export const gitRenameBranch = (workingDir: string, oldName: string, newName: string) =>
+  invokeTyped("git_rename_branch", { workingDir, oldName, newName });
+
+export const gitDeleteBranch = (
+  workingDir: string,
+  name: string,
+  force: boolean,
+  deleteRemote: boolean,
+) => invokeTyped("git_delete_branch", { workingDir, name, force, deleteRemote });
+
+export const gitMergeBranch = (workingDir: string, sourceBranch: string, noFf: boolean) =>
+  invokeTyped("git_merge_branch", { workingDir, sourceBranch, noFf });
+
+export const gitAbortMerge = (workingDir: string) =>
+  invokeTyped("git_abort_merge", { workingDir });
+
+export const gitStashList = (workingDir: string) =>
+  invokeTyped("git_stash_list", { workingDir });
+
+export const gitStashDetail = (workingDir: string, index: number) =>
+  invokeTyped("git_stash_detail", { workingDir, index });
+
+export const gitStashFileDiff = (workingDir: string, index: number, path: string) =>
+  invokeTyped("git_stash_file_diff", { workingDir, index, path });
+
+export const gitStashPush = (
+  workingDir: string,
+  message: string | null,
+  includeUntracked: boolean,
+) => invokeTyped("git_stash_push", { workingDir, message, includeUntracked });
+
+export const gitStashApply = (workingDir: string, index: number, dropAfter: boolean) =>
+  invokeTyped("git_stash_apply", { workingDir, index, dropAfter });
+
+export const gitStashDrop = (workingDir: string, index: number) =>
+  invokeTyped("git_stash_drop", { workingDir, index });
 
 export const gitCreateTag = (
   workingDir: string,

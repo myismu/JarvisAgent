@@ -9,28 +9,34 @@
 
 use crate::core::mcp::config::{
     CachedPromptArgument, CachedPromptInfo, CachedResourceInfo, CachedServerCapabilities,
-    CachedToolInfo, McpServerConfig, McpToolHints, McpTransportKind,
+    CachedToolInfo, McpAuthBridge, McpServerConfig, McpToolHints, McpTransportKind,
 };
 use crate::infra::config::data_paths;
 use crate::infra::shell_command::NoWindow;
 use chrono::Utc;
+use futures_util::stream::BoxStream;
 use http::{HeaderName, HeaderValue};
 use rmcp::model::{
-    CallToolRequestParams, ClientCapabilities, ClientConfig, ContentBlock, GetPromptRequestParams,
-    Implementation, PromptMessage, ReadResourceRequestParams, ResourceContents, Role,
+    CallToolRequestParams, ClientCapabilities, ClientConfig, ClientJsonRpcMessage,
+    ClientNotification, ClientRequest, ContentBlock, GetPromptRequestParams, Implementation,
+    PromptMessage, ReadResourceRequestParams, ResourceContents, Role,
 };
 use rmcp::service::{NotificationContext, RoleClient, RunningService, ServiceExt};
 use rmcp::transport::streamable_http_client::{
-    StreamableHttpClientTransport, StreamableHttpClientTransportConfig,
+    SseError, StreamableHttpClient, StreamableHttpClientTransport,
+    StreamableHttpClientTransportConfig, StreamableHttpError, StreamableHttpPostResponse,
+    StreamableHttpResponseLimits,
 };
 use rmcp::transport::TokioChildProcess;
 use rmcp::ClientHandler;
 use serde::{Deserialize, Serialize};
+use sse_stream::Sse;
 use std::collections::{HashMap, VecDeque};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use thiserror::Error;
@@ -188,6 +194,386 @@ impl ClientHandler for McpClientHandler {
     }
 }
 
+/// 识别待发送的 MCP 客户端消息阶段（仅用于脱敏日志摘要，不打印载荷或凭据）
+fn describe_client_message(message: &ClientJsonRpcMessage) -> &'static str {
+    match message {
+        ClientJsonRpcMessage::Request(req) => match &req.request {
+            ClientRequest::InitializeRequest(_) => "initialize",
+            ClientRequest::DiscoverRequest(_) => "server/discover",
+            _ => "request",
+        },
+        ClientJsonRpcMessage::Notification(noti) => match &noti.notification {
+            ClientNotification::InitializedNotification(_) => "notifications/initialized",
+            _ => "notification",
+        },
+        ClientJsonRpcMessage::Response(_) => "response",
+        ClientJsonRpcMessage::Error(_) => "error",
+    }
+}
+
+/// 判断是否属于握手关键阶段（仅在握手阶段写入成功摘要，避免常规调用刷屏）
+fn is_handshake_stage(label: &str) -> bool {
+    matches!(
+        label,
+        "initialize" | "server/discover" | "notifications/initialized"
+    )
+}
+
+/// 判断该消息是否无需服务端返回 JSON-RPC 响应体（通知/回包）
+fn awaits_no_response(message: &ClientJsonRpcMessage) -> bool {
+    matches!(
+        message,
+        ClientJsonRpcMessage::Notification(_)
+            | ClientJsonRpcMessage::Response(_)
+            | ClientJsonRpcMessage::Error(_)
+    )
+}
+
+/// 将 `rmcp` 的 `StreamableHttpError` 格式化为携带完整 HTTP 诊断上下文的可读文本
+fn format_streamable_http_error<E>(err: &StreamableHttpError<E>) -> String
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    match err {
+        StreamableHttpError::AuthRequired(e) => {
+            format!(
+                "HTTP 401 鉴权失败（WWW-Authenticate: {}）",
+                e.www_authenticate_header
+            )
+        }
+        StreamableHttpError::InsufficientScope(e) => {
+            format!(
+                "HTTP 403 权限范围不足（WWW-Authenticate: {}）",
+                e.www_authenticate_header
+            )
+        }
+        other => other.to_string(),
+    }
+}
+
+/// 带握手兼容与真实 HTTP 诊断透传的 Streamable HTTP 客户端包装层
+///
+/// 解决 `rmcp 3.11.0` 默认客户端的两个痛点：
+/// 1. 部分远程 MCP 服务端对 `notifications/initialized` 返回 `200 + text/event-stream`，
+///    `rmcp` 默认将其判为 `Sse` 后在 `expect_accepted_or_json()` 处直接中止握手；
+///    本包装层对无需响应体的通知/回包将 `Sse` 归一化为 `Accepted`；
+/// 2. `rmcp` 在 `notifications/initialized` 阶段遇错会直接退出后台 Worker，
+///    导致上层仅看到被遮蔽的 `Transport channel closed`；本包装层将真实底层错误写入
+///    `McpLogRing` 与 `last_error`，确保用户和排错日志都能看到真实 HTTP 原因。
+#[derive(Clone)]
+struct DiagnosticStreamableHttpClient<C> {
+    inner: C,
+    logs: McpLogRing,
+    last_error: Arc<Mutex<Option<String>>>,
+    /// 握手阶段探测到服务端不认会话 ID 后置位：后续请求不带会话、不开 SSE 流、不发 DELETE
+    stateless: Arc<AtomicBool>,
+}
+
+impl<C> DiagnosticStreamableHttpClient<C> {
+    fn new(inner: C, logs: McpLogRing, last_error: Arc<Mutex<Option<String>>>) -> Self {
+        Self {
+            inner,
+            logs,
+            last_error,
+            stateless: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn record_error(&self, stage: &str, detail: &str, overwrite: bool) {
+        self.logs
+            .push(&format!("[http] {} 失败: {}", stage, detail));
+        if let Ok(mut guard) = self.last_error.lock() {
+            if overwrite || guard.is_none() {
+                *guard = Some(format!("{}: {}", stage, detail));
+            }
+        }
+    }
+}
+
+impl<C> StreamableHttpClient for DiagnosticStreamableHttpClient<C>
+where
+    C: StreamableHttpClient + Sync,
+{
+    type Error = C::Error;
+
+    async fn post_message(
+        &self,
+        uri: Arc<str>,
+        message: ClientJsonRpcMessage,
+        session_id: Option<Arc<str>>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+    ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+        self.post_message_with_response_limits(
+            uri,
+            message,
+            session_id,
+            auth_header,
+            custom_headers,
+            StreamableHttpResponseLimits::default(),
+        )
+        .await
+    }
+
+    async fn post_message_with_max_sse_event_size(
+        &self,
+        uri: Arc<str>,
+        message: ClientJsonRpcMessage,
+        session_id: Option<Arc<str>>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+        max_sse_event_size: usize,
+    ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+        let mut limits = StreamableHttpResponseLimits::default();
+        limits.max_sse_event_size = max_sse_event_size;
+        self.post_message_with_response_limits(
+            uri,
+            message,
+            session_id,
+            auth_header,
+            custom_headers,
+            limits,
+        )
+        .await
+    }
+
+    async fn post_message_with_response_limits(
+        &self,
+        uri: Arc<str>,
+        message: ClientJsonRpcMessage,
+        session_id: Option<Arc<str>>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+        limits: StreamableHttpResponseLimits,
+    ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+        let label = describe_client_message(&message);
+        let handshake = is_handshake_stage(label);
+        let no_reply_needed = awaits_no_response(&message);
+        // 已降级为无状态模式时，所有请求都不再携带会话 ID
+        let session_id = if self.stateless.load(Ordering::SeqCst) {
+            None
+        } else {
+            session_id
+        };
+
+        // 仅在握手第二步且携带会话 ID 时预留一份无状态重试副本，避免常规调用产生克隆开销
+        let stateless_retry_ctx = if label == "notifications/initialized" && session_id.is_some() {
+            Some((
+                uri.clone(),
+                message.clone(),
+                auth_header.clone(),
+                custom_headers.clone(),
+            ))
+        } else {
+            None
+        };
+
+        match self
+            .inner
+            .post_message_with_response_limits(
+                uri,
+                message,
+                session_id,
+                auth_header,
+                custom_headers,
+                limits,
+            )
+            .await
+        {
+            Ok(StreamableHttpPostResponse::Accepted) => {
+                if handshake {
+                    self.logs
+                        .push(&format!("[http] POST {} -> Accepted", label));
+                }
+                Ok(StreamableHttpPostResponse::Accepted)
+            }
+            Ok(StreamableHttpPostResponse::Json(msg, sid)) => {
+                let clean_sid = sid.filter(|s| !s.trim().is_empty());
+                if handshake {
+                    let sid_hint = match &clean_sid {
+                        Some(s) => format!("已分配会话, len={}", s.len()),
+                        None => "无状态".to_string(),
+                    };
+                    self.logs
+                        .push(&format!("[http] POST {} -> JSON（{}）", label, sid_hint));
+                }
+                Ok(StreamableHttpPostResponse::Json(msg, clean_sid))
+            }
+            Ok(StreamableHttpPostResponse::Sse(stream, sid)) => {
+                let clean_sid = sid.filter(|s| !s.trim().is_empty());
+                if no_reply_needed {
+                    self.logs.push(&format!(
+                        "[http] POST {} 返回 text/event-stream，按通知语义归一化为 Accepted",
+                        label
+                    ));
+                    Ok(StreamableHttpPostResponse::Accepted)
+                } else {
+                    if handshake {
+                        let sid_hint = match &clean_sid {
+                            Some(s) => format!("已分配会话, len={}", s.len()),
+                            None => "无状态".to_string(),
+                        };
+                        self.logs
+                            .push(&format!("[http] POST {} -> SSE（{}）", label, sid_hint));
+                    }
+                    Ok(StreamableHttpPostResponse::Sse(stream, clean_sid))
+                }
+            }
+            Ok(other) => Ok(other),
+            Err(StreamableHttpError::SessionExpired) if stateless_retry_ctx.is_some() => {
+                // 服务端在 initialize 时下发了会话 ID，却在紧随其后的 initialized 通知上回 404：
+                // 先实际发一次不带会话 ID 的无状态重试——
+                // 1) 若成功，证明服务端按无状态模式工作，自动切换无状态模式并放行后续调用；
+                // 2) 若依然失败，reqwest 会在无会话路径下读取真实的 HTTP 404 响应体，彻底暴露根因。
+                let (retry_uri, retry_msg, retry_auth, retry_headers) =
+                    stateless_retry_ctx.expect("checked is_some above");
+                self.logs.push(
+                    "[http] POST notifications/initialized 携带会话 ID 返回 HTTP 404，尝试无状态重试",
+                );
+                match self
+                    .inner
+                    .post_message_with_response_limits(
+                        retry_uri,
+                        retry_msg,
+                        None,
+                        retry_auth,
+                        retry_headers,
+                        limits,
+                    )
+                    .await
+                {
+                    Ok(
+                        StreamableHttpPostResponse::Accepted
+                        | StreamableHttpPostResponse::Json(..)
+                        | StreamableHttpPostResponse::Sse(..),
+                    ) => {
+                        self.stateless.store(true, Ordering::SeqCst);
+                        self.logs.push(
+                            "[http] 无状态重试 notifications/initialized 成功，后续请求自动切换无状态模式",
+                        );
+                        Ok(StreamableHttpPostResponse::Accepted)
+                    }
+                    Ok(other) => {
+                        self.stateless.store(true, Ordering::SeqCst);
+                        Ok(other)
+                    }
+                    Err(retry_err) => {
+                        let detail = format_streamable_http_error(&retry_err);
+                        self.record_error(
+                            "POST notifications/initialized（无状态重试仍失败）",
+                            &detail,
+                            true,
+                        );
+                        Err(retry_err)
+                    }
+                }
+            }
+            Err(err) => {
+                let detail = format_streamable_http_error(&err);
+                self.record_error(&format!("POST {}", label), &detail, true);
+                Err(err)
+            }
+        }
+    }
+
+    async fn delete_session(
+        &self,
+        uri: Arc<str>,
+        session_id: Arc<str>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+    ) -> Result<(), StreamableHttpError<Self::Error>> {
+        // 无状态模式下服务端没有可清理的会话，直接视为成功
+        if self.stateless.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.inner
+            .delete_session(uri, session_id, auth_header, custom_headers)
+            .await
+    }
+
+    async fn get_stream(
+        &self,
+        uri: Arc<str>,
+        session_id: Option<Arc<str>>,
+        last_event_id: Option<String>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+    ) -> Result<BoxStream<'static, Result<Sse, SseError>>, StreamableHttpError<Self::Error>> {
+        self.get_stream_with_max_sse_event_size(
+            uri,
+            session_id,
+            last_event_id,
+            auth_header,
+            custom_headers,
+            StreamableHttpResponseLimits::default().max_sse_event_size,
+        )
+        .await
+    }
+
+    async fn get_stream_with_max_sse_event_size(
+        &self,
+        uri: Arc<str>,
+        session_id: Option<Arc<str>>,
+        last_event_id: Option<String>,
+        auth_header: Option<String>,
+        custom_headers: HashMap<HeaderName, HeaderValue>,
+        max_sse_event_size: usize,
+    ) -> Result<BoxStream<'static, Result<Sse, SseError>>, StreamableHttpError<Self::Error>> {
+        // 已降级为无状态模式：服务端不认会话，不再开独立 SSE 事件流（MCP 规范允许）
+        if self.stateless.load(Ordering::SeqCst) {
+            return Err(StreamableHttpError::ServerDoesNotSupportSse);
+        }
+        match self
+            .inner
+            .get_stream_with_max_sse_event_size(
+                uri,
+                session_id,
+                last_event_id,
+                auth_header,
+                custom_headers,
+                max_sse_event_size,
+            )
+            .await
+        {
+            Ok(stream) => Ok(stream),
+            Err(err) => {
+                // 服务端显式返回 405 表示不支持独立 SSE 事件流，属 MCP 规范允许的正常降级
+                if !matches!(err, StreamableHttpError::ServerDoesNotSupportSse) {
+                    let detail = format_streamable_http_error(&err);
+                    self.record_error("GET SSE", &detail, false);
+                }
+                Err(err)
+            }
+        }
+    }
+}
+
+/// 将 `rmcp` 握手失败错误与包装层捕获的真实 HTTP 错误合并，避免被 `Transport channel closed` 遮蔽
+fn enrich_http_connect_error(
+    err: McpClientError,
+    last_error: &Arc<Mutex<Option<String>>>,
+    logs: &McpLogRing,
+) -> McpClientError {
+    match err {
+        McpClientError::ConnectFailed(msg) => {
+            let captured = last_error.lock().ok().and_then(|g| g.clone());
+            let final_msg = match captured {
+                Some(detail) if !msg.contains(&detail) => {
+                    format!("{}（底层 HTTP 详情: {}）", msg, detail)
+                }
+                _ => msg,
+            };
+            logs.push(&format!("[client] MCP 握手失败: {}", final_msg));
+            McpClientError::ConnectFailed(final_msg)
+        }
+        other => {
+            logs.push(&format!("[client] MCP 握手失败: {}", other));
+            other
+        }
+    }
+}
+
 /// 渲染后的 Prompt 消息条目（供前端展示与填入输入框草稿）
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -224,6 +610,26 @@ impl McpClientSession {
         }
     }
 
+    /// 实时解析 MCP 凭据桥接令牌（绝不落盘、绝不打印至任何日志缓冲）
+    async fn resolve_bridged_github_token(
+        config: &McpServerConfig,
+    ) -> Result<Option<String>, McpClientError> {
+        match config.auth_bridge {
+            Some(McpAuthBridge::Github) => {
+                let tokens = crate::core::github::oauth::ensure_valid_access_token(false)
+                    .await
+                    .map_err(|_| {
+                        McpClientError::InvalidConfig(
+                            "该 MCP 服务已启用 GitHub 登录态桥接，请先在「设置 -> 账号」中登录 GitHub"
+                                .to_string(),
+                        )
+                    })?;
+                Ok(Some(tokens.access_token))
+            }
+            None => Ok(None),
+        }
+    }
+
     /// 本地 stdio 子进程连接（Windows 上兼容 `.cmd` 脚本并强制 `NoWindow` 消除黑窗）
     async fn connect_stdio(
         server_name: &str,
@@ -239,8 +645,17 @@ impl McpClientSession {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| McpClientError::InvalidConfig("缺少 command".to_string()))?;
 
+        let bridged_token = Self::resolve_bridged_github_token(config).await?;
+
         let mut cmd = build_stdio_command(raw_cmd, &config.args);
         cmd.envs(&config.env);
+        if let Some(ref token) = bridged_token {
+            // 仅在用户未显式手工覆盖时动态注入 GitHub 临时访问令牌，绝不记录到磁盘或日志
+            if !config.env.contains_key("GITHUB_PERSONAL_ACCESS_TOKEN") {
+                cmd.env("GITHUB_PERSONAL_ACCESS_TOKEN", token);
+                logs.push("[auth] 已动态桥接当前 GitHub 登录态令牌（stdio 环境变量）");
+            }
+        }
         if let Some(ref cwd) = config.cwd {
             if !cwd.trim().is_empty() {
                 cmd.current_dir(cwd.trim());
@@ -275,7 +690,7 @@ impl McpClientSession {
         Self::serve_with_timeout(handler, transport, logs, timeout_secs).await
     }
 
-    /// 远程 Streamable HTTP 连接（透传自定义请求头）
+    /// 远程 Streamable HTTP 连接（透传自定义请求头、显式 User-Agent 与动态桥接的 Bearer 认证）
     async fn connect_http(
         server_name: &str,
         config: &McpServerConfig,
@@ -290,6 +705,8 @@ impl McpClientSession {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| McpClientError::InvalidConfig("缺少 url".to_string()))?;
 
+        let bridged_token = Self::resolve_bridged_github_token(config).await?;
+
         let mut custom_headers: HashMap<HeaderName, HeaderValue> = HashMap::new();
         for (k, v) in &config.headers {
             let name = HeaderName::from_bytes(k.trim().as_bytes()).map_err(|e| {
@@ -301,13 +718,58 @@ impl McpClientSession {
             custom_headers.insert(name, value);
         }
 
-        logs.push(&format!("[http] 连接远程服务: {}", url));
-        let transport_cfg = StreamableHttpClientTransportConfig::with_uri(url.to_string())
+        let auth_key = HeaderName::from_static("authorization");
+        let has_manual_auth = custom_headers.contains_key(&auth_key);
+
+        let mut transport_cfg = StreamableHttpClientTransportConfig::with_uri(url.to_string())
             .custom_headers(custom_headers);
-        let transport = StreamableHttpClientTransport::from_config(transport_cfg);
+        if let Some(token) = bridged_token {
+            // 优先使用 rmcp 原生 auth_header（若用户未在 headers 中显式手填 Authorization）
+            if !has_manual_auth {
+                transport_cfg = transport_cfg.auth_header(token);
+                logs.push("[auth] 已动态桥接当前 GitHub 登录态令牌（HTTP Bearer 认证）");
+            }
+        }
+
+        // 保留 HTTP Keep-Alive 连接复用（不强制禁用空闲连接池），减少云端多副本负载均衡下握手跨节点漂移
+        let http_client = reqwest_mcp::Client::builder()
+            .user_agent(format!("JarvisAgent/{}", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|e| McpClientError::ConnectFailed(format!("构造 HTTP 客户端失败: {}", e)))?;
+
+        logs.push(&format!("[http] 连接远程服务: {}", url));
+        Self::connect_with_streamable_client(
+            server_name,
+            http_client,
+            transport_cfg,
+            logs,
+            notify_tx,
+            timeout_secs,
+        )
+        .await
+    }
+
+    /// 使用任意 `StreamableHttpClient` 实现建立连接（生产路径传入 `reqwest_mcp::Client`，单测可注入 Mock）
+    async fn connect_with_streamable_client<C>(
+        server_name: &str,
+        inner_client: C,
+        transport_cfg: StreamableHttpClientTransportConfig,
+        logs: McpLogRing,
+        notify_tx: Option<mpsc::UnboundedSender<(String, McpListChangedKind)>>,
+        timeout_secs: u64,
+    ) -> Result<Self, McpClientError>
+    where
+        C: StreamableHttpClient + Sync,
+    {
+        let last_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let diag_client =
+            DiagnosticStreamableHttpClient::new(inner_client, logs.clone(), last_error.clone());
+        let transport = StreamableHttpClientTransport::with_client(diag_client, transport_cfg);
 
         let handler = McpClientHandler::new(server_name, logs.clone(), notify_tx);
-        Self::serve_with_timeout(handler, transport, logs, timeout_secs).await
+        Self::serve_with_timeout(handler, transport, logs.clone(), timeout_secs)
+            .await
+            .map_err(|err| enrich_http_connect_error(err, &last_error, &logs))
     }
 
     /// 通用握手入口（带超时；进程内 Mock 测试也可直接调用）
@@ -855,5 +1317,267 @@ mod tests {
 
         session.shutdown().await;
         server_task.abort();
+    }
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("mock http error: {0}")]
+    struct MockHttpErr(String);
+
+    #[derive(Clone, Copy)]
+    enum MockInitializedBehavior {
+        /// 模拟部分远程 MCP 服务端对 `notifications/initialized` 返回 `200 + text/event-stream`
+        ReturnSse,
+        /// 模拟服务端在 `notifications/initialized` 阶段返回 HTTP 401 鉴权挑战
+        ReturnAuth401,
+        /// 模拟无状态托管服务（如 GitHub 官方远程 MCP）：下发会话 ID 却不认它，携带会话的通知返回 404
+        RejectSession,
+        /// 模拟真正的路由 404：带会话返回 SessionExpired，无状态重试也返回真实 404 文本体
+        Always404,
+    }
+
+    /// 进程内 Mock Streamable HTTP 服务端，精确复现握手通知阶段的异常场景
+    #[derive(Clone)]
+    struct MockStreamableHttpClient {
+        behavior: MockInitializedBehavior,
+        /// 按顺序记录每次 POST 是否携带了会话 ID
+        seen_session_flags: Arc<Mutex<Vec<bool>>>,
+    }
+
+    impl MockStreamableHttpClient {
+        fn new(behavior: MockInitializedBehavior) -> Self {
+            Self {
+                behavior,
+                seen_session_flags: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+    }
+
+    impl StreamableHttpClient for MockStreamableHttpClient {
+        type Error = MockHttpErr;
+
+        async fn post_message(
+            &self,
+            _uri: Arc<str>,
+            message: ClientJsonRpcMessage,
+            session_id: Option<Arc<str>>,
+            _auth_header: Option<String>,
+            _custom_headers: HashMap<HeaderName, HeaderValue>,
+        ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+            use rmcp::model::{
+                InitializeResult, ProtocolVersion, ServerCapabilities, ServerJsonRpcMessage,
+                ServerResult,
+            };
+
+            // 记录每次 POST 是否携带会话 ID（用于断言降级后不再携带）
+            if let Ok(mut guard) = self.seen_session_flags.lock() {
+                guard.push(session_id.is_some());
+            }
+
+            match message {
+                ClientJsonRpcMessage::Request(req) => match req.request {
+                    ClientRequest::InitializeRequest(_) => {
+                        let init_res = InitializeResult::new(ServerCapabilities::default())
+                            .with_protocol_version(ProtocolVersion::V_2025_03_26)
+                            .with_server_info(Implementation::new("mock-remote", "1.0.0"));
+                        Ok(StreamableHttpPostResponse::Json(
+                            ServerJsonRpcMessage::response(
+                                ServerResult::InitializeResult(init_res),
+                                req.id,
+                            ),
+                            Some("mock-session-1".to_string()),
+                        ))
+                    }
+                    _ => Ok(StreamableHttpPostResponse::Json(
+                        ServerJsonRpcMessage::response(
+                            ServerResult::ListToolsResult(ListToolsResult::default()),
+                            req.id,
+                        ),
+                        Some("mock-session-1".to_string()),
+                    )),
+                },
+                ClientJsonRpcMessage::Notification(_) => match self.behavior {
+                    MockInitializedBehavior::ReturnSse => {
+                        let empty_stream: BoxStream<'static, Result<Sse, SseError>> =
+                            Box::pin(futures_util::stream::empty());
+                        Ok(StreamableHttpPostResponse::Sse(empty_stream, None))
+                    }
+                    MockInitializedBehavior::ReturnAuth401 => Err(StreamableHttpError::AuthRequired(
+                        rmcp::transport::streamable_http_client::AuthRequiredError::new(
+                            r#"Bearer error="invalid_token", error_description="token rejected""#
+                                .to_string(),
+                        ),
+                    )),
+                    // 模拟 GitHub 托管 MCP：携带会话 ID 的通知返回 404，不带会话 ID 则正常接受
+                    MockInitializedBehavior::RejectSession => {
+                        if session_id.is_some() {
+                            Err(StreamableHttpError::SessionExpired)
+                        } else {
+                            Ok(StreamableHttpPostResponse::Accepted)
+                        }
+                    }
+                    // 模拟真正的路由 404：带会话被 rmcp 归为 SessionExpired，无状态重试则暴露真实响应体
+                    MockInitializedBehavior::Always404 => {
+                        if session_id.is_some() {
+                            Err(StreamableHttpError::SessionExpired)
+                        } else {
+                            Err(StreamableHttpError::UnexpectedServerResponse(
+                                "HTTP 404 Not Found: unknown mcp endpoint".into(),
+                            ))
+                        }
+                    }
+                },
+                _ => Ok(StreamableHttpPostResponse::Accepted),
+            }
+        }
+
+        async fn delete_session(
+            &self,
+            _uri: Arc<str>,
+            _session_id: Arc<str>,
+            _auth_header: Option<String>,
+            _custom_headers: HashMap<HeaderName, HeaderValue>,
+        ) -> Result<(), StreamableHttpError<Self::Error>> {
+            Ok(())
+        }
+
+        async fn get_stream(
+            &self,
+            _uri: Arc<str>,
+            _session_id: Option<Arc<str>>,
+            _last_event_id: Option<String>,
+            _auth_header: Option<String>,
+            _custom_headers: HashMap<HeaderName, HeaderValue>,
+        ) -> Result<BoxStream<'static, Result<Sse, SseError>>, StreamableHttpError<Self::Error>>
+        {
+            Err(StreamableHttpError::ServerDoesNotSupportSse)
+        }
+    }
+
+    #[tokio::test]
+    async fn streamable_http_normalizes_sse_response_on_initialized_notification() {
+        let logs = McpLogRing::new("mock-github", false);
+        let cfg = StreamableHttpClientTransportConfig::with_uri("https://example.test/mcp/");
+        let session = McpClientSession::connect_with_streamable_client(
+            "mock-github",
+            MockStreamableHttpClient::new(MockInitializedBehavior::ReturnSse),
+            cfg,
+            logs.clone(),
+            None,
+            10,
+        )
+        .await
+        .expect("notifications/initialized 返回 SSE 时应归一化为 Accepted 并完成握手");
+
+        let lines = logs.snapshot();
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("notifications/initialized") && l.contains("归一化为 Accepted")),
+            "日志应记录 SSE 归一化细节: {:?}",
+            lines
+        );
+        session.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn streamable_http_surfaces_real_error_behind_transport_channel_closed() {
+        let logs = McpLogRing::new("mock-github-401", false);
+        let cfg = StreamableHttpClientTransportConfig::with_uri("https://example.test/mcp/");
+        let err = match McpClientSession::connect_with_streamable_client(
+            "mock-github-401",
+            MockStreamableHttpClient::new(MockInitializedBehavior::ReturnAuth401),
+            cfg,
+            logs.clone(),
+            None,
+            10,
+        )
+        .await
+        {
+            Ok(_) => panic!("401 鉴权失败应返回错误"),
+            Err(e) => e,
+        };
+
+        let err_text = err.to_string();
+        assert!(
+            err_text.contains("HTTP 401 鉴权失败") && err_text.contains("invalid_token"),
+            "即使 rmcp 抛 Transport channel closed，也应透传真实 HTTP 诊断细节，实际: {}",
+            err_text
+        );
+        let lines = logs.snapshot();
+        assert!(
+            lines.iter().any(|l| l.contains("HTTP 401 鉴权失败")),
+            "日志缓冲应记录真实 HTTP 失败原因: {:?}",
+            lines
+        );
+    }
+
+    #[tokio::test]
+    async fn streamable_http_falls_back_to_stateless_when_initialized_session_404() {
+        let logs = McpLogRing::new("mock-github-stateless", false);
+        let mock = MockStreamableHttpClient::new(MockInitializedBehavior::RejectSession);
+        let seen_flags = mock.seen_session_flags.clone();
+        let cfg = StreamableHttpClientTransportConfig::with_uri("https://example.test/mcp/");
+        let session = McpClientSession::connect_with_streamable_client(
+            "mock-github-stateless",
+            mock,
+            cfg,
+            logs.clone(),
+            None,
+            10,
+        )
+        .await
+        .expect("notifications/initialized 携带会话 404 时应通过无状态重试完成握手");
+
+        // 握手后继续拉取能力列表：应走无状态模式（不携带 session_id）并成功返回
+        let caps = session
+            .fetch_capabilities(10)
+            .await
+            .expect("无状态拉取能力应成功");
+        assert!(caps.tools.is_empty());
+
+        let flags = seen_flags.lock().unwrap().clone();
+        // 顺序：initialize(false) -> initialized带会话(true, 404) -> initialized无状态重试(false, OK) -> 后续请求全为 false
+        assert!(
+            flags.len() >= 4
+                && !flags[0]
+                && flags[1]
+                && !flags[2]
+                && flags[3..].iter().all(|f| !*f),
+            "期望降级后所有后续请求都不再携带会话 ID，实际轨迹: {:?}",
+            flags
+        );
+        let lines = logs.snapshot();
+        assert!(
+            lines.iter().any(|l| l.contains("切换无状态模式")),
+            "日志应记录无状态重试切换轨迹: {:?}",
+            lines
+        );
+        session.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn streamable_http_surfaces_real_404_body_when_stateless_retry_also_fails() {
+        let logs = McpLogRing::new("mock-github-404", false);
+        let cfg = StreamableHttpClientTransportConfig::with_uri("https://example.test/mcp/");
+        let err = match McpClientSession::connect_with_streamable_client(
+            "mock-github-404",
+            MockStreamableHttpClient::new(MockInitializedBehavior::Always404),
+            cfg,
+            logs.clone(),
+            None,
+            10,
+        )
+        .await
+        {
+            Ok(_) => panic!("无状态重试也 404 时必须报错"),
+            Err(e) => e,
+        };
+
+        let err_text = err.to_string();
+        assert!(
+            err_text.contains("unknown mcp endpoint"),
+            "无状态重试失败时应透出真实的 HTTP 404 响应体而非吞错，实际: {}",
+            err_text
+        );
     }
 }

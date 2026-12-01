@@ -37,17 +37,23 @@ use crate::command::prompt::{PromptDetail, PromptMeta};
 use crate::command::session::SessionThinkingSnapshot;
 use crate::command::tool::ToolMeta;
 use crate::core::git::{
-    GitBranchItem, GitCommitDetail, GitCommitFile, GitDiffResponse, GitFileChange, GitIdentity,
-    GitIdentityScope, GitLogCommit, GitLogResponse, GitOpResult, GitRefsResponse, GitRepoSummary,
+    GitBranchItem, GitCommitDetail, GitCommitFile, GitCommitMessageDraft, GitDiffResponse,
+    GitFileChange, GitIdentity, GitIdentityScope, GitLogCommit, GitLogResponse, GitMergeResult,
+    GitMergeStatus, GitOpResult, GitRefsResponse, GitRepoSummary, GitStashDetail, GitStashItem,
     GitStatusResponse,
 };
 use crate::core::github::{
-    GitHubAccountProfile, GitHubAuthChangedEvent, GitHubAuthState, GitHubDeviceFlowView,
-    GitHubEmailItem, GitHubPublishResult,
+    AiPrReviewResult, AiReviewFinding, AiReviewSeverity, GitHubAccountProfile,
+    GitHubAuthChangedEvent, GitHubAuthState, GitHubDeviceFlowView, GitHubEmailItem,
+    GitHubFailedJobLog, GitHubInlineReviewComment, GitHubIssueDetail, GitHubIssueDraft,
+    GitHubIssueLabel, GitHubIssueSummary, GitHubPrComment, GitHubPrDetail, GitHubPrDraft,
+    GitHubPrFile, GitHubPrSummary, GitHubPublishResult, GitHubReleaseNotesDraft,
+    GitHubReleaseResult, GitHubRepoItem, GitHubRepoRef, GitHubWorkflowJob, GitHubWorkflowJobStep,
+    GitHubWorkflowRun,
 };
 use crate::core::lsp::{ActiveLspInstanceView, LspInstallProgressEvent, LspPathValidation};
 use crate::core::mcp::{
-    CachedPromptArgument, McpImportItemResult, McpIsolation, McpPromptMessageView,
+    CachedPromptArgument, McpAuthBridge, McpImportItemResult, McpIsolation, McpPromptMessageView,
     McpPromptRenderResult, McpResourceReadResult, McpServerConfig, McpServerStatus,
     McpServerSummary, McpTestConfigResult, McpToolHints, McpToolView, McpTransportKind,
 };
@@ -242,6 +248,7 @@ fn render_contracts_ts() -> String {
         UserQuestionAnswerItem::decl(),
         // MCP 扩展服务契约（core/mcp/ & command/mcp.rs）
         McpIsolation::decl(),
+        McpAuthBridge::decl(),
         McpTransportKind::decl(),
         McpToolHints::decl(),
         McpServerConfig::decl(),
@@ -278,13 +285,39 @@ fn render_contracts_ts() -> String {
         GitCommitDetail::decl(),
         GitIdentityScope::decl(),
         GitIdentity::decl(),
+        GitMergeStatus::decl(),
+        GitMergeResult::decl(),
+        GitStashItem::decl(),
+        GitStashDetail::decl(),
+        GitCommitMessageDraft::decl(),
         GitOpResult::decl(),
         // GitHub 账号登录与一键发布契约（core/github/types.rs）
         GitHubEmailItem::decl(),
         GitHubAccountProfile::decl(),
         GitHubDeviceFlowView::decl(),
         GitHubAuthState::decl(),
+        GitHubRepoItem::decl(),
         GitHubPublishResult::decl(),
+        GitHubRepoRef::decl(),
+        GitHubPrDraft::decl(),
+        GitHubPrSummary::decl(),
+        GitHubPrFile::decl(),
+        GitHubPrComment::decl(),
+        GitHubPrDetail::decl(),
+        AiReviewSeverity::decl(),
+        AiReviewFinding::decl(),
+        AiPrReviewResult::decl(),
+        GitHubInlineReviewComment::decl(),
+        GitHubIssueLabel::decl(),
+        GitHubIssueSummary::decl(),
+        GitHubIssueDetail::decl(),
+        GitHubIssueDraft::decl(),
+        GitHubWorkflowRun::decl(),
+        GitHubWorkflowJobStep::decl(),
+        GitHubWorkflowJob::decl(),
+        GitHubFailedJobLog::decl(),
+        GitHubReleaseNotesDraft::decl(),
+        GitHubReleaseResult::decl(),
         GitHubAuthChangedEvent::decl(),
         ResolveUserQuestionResult::decl(),
         // 统一跨端命令错误契约（infra/types/error.rs）

@@ -1,9 +1,9 @@
 <!--
 # ArchiveManager.vue — 归档管理页
 
-列出已归档（软删除）的会话，支持按项目筛选、按归档时间/最后活跃排序、多选与
-批量「取消归档」「彻底删除」。列表按项目分区（无项目的会话归入「独立会话」分区），
-每行是 46px 紧凑行，不再使用卡片形态。
+列出已归档（软删除）的会话，支持按关键词实时搜索、按项目筛选、按归档时间/最后活跃排序、
+多选与浮动上下文批量「取消归档」「彻底删除」。采用 Codex 实心表面分层设计：浅灰画布承托
+圆角实色边框项目分组卡片，分组头全选框与行内复选框严格左对齐，多列网格等宽数字排布。
 
 ## Key Exports
 - `ArchiveManager`: 归档管理页面主组件（`App.vue` 在 `archive` 视图下挂载）
@@ -11,7 +11,7 @@
 ## Dependencies
 - Internal: `../../types`、`../../stores/appView`、`../../stores/session`、
   `../../composables/useToast`、`../../utils/tokenDisplay`、`../common/ConfirmModal`
-- External: `vue-i18n`、`@tauri-apps/api/core`、`@tauri-apps/api/event`
+- External: `vue-i18n`、`@tauri-apps/api/event`
 
 ## 后端契约（唯一来源，改签名必须同步这里）
 - `list_deleted_sessions()` → `SessionMeta[]`（含 `deletedAt` / `projectName`）
@@ -71,7 +71,7 @@ const purgeLoading = ref(false);
 let disposed = false;
 let unlistenUpdated: UnlistenFn | null = null;
 
-// ───────────────────────────── 筛选与排序 ─────────────────────────────
+// ───────────────────────────── 搜索、筛选与排序 ─────────────────────────────
 
 /**
  * 筛选项哨兵值。
@@ -82,8 +82,18 @@ let unlistenUpdated: UnlistenFn | null = null;
 const FILTER_ALL = '__all__';
 const FILTER_STANDALONE = '__standalone__';
 
+const searchQuery = ref('');
 const projectFilter = ref<string>(FILTER_ALL);
 const sortMode = ref<SortMode>('archived');
+
+const hasActiveFilters = computed(
+  () => searchQuery.value.trim().length > 0 || projectFilter.value !== FILTER_ALL,
+);
+
+function resetFilters() {
+  searchQuery.value = '';
+  projectFilter.value = FILTER_ALL;
+}
 
 /**
  * 筛选下拉的选项：按 `projectName` 去重。
@@ -104,17 +114,43 @@ const projectOptions = computed(() => {
   };
 });
 
+/** 顶栏汇总统计：归档总数、涉及项目数与累计 Token 用量 */
+const overviewStats = computed(() => {
+  const projectSet = new Set<string>();
+  let totalTokens = 0;
+  for (const session of sessions.value) {
+    if (session.projectName) projectSet.add(session.projectName);
+    totalTokens += sessionTotalTokens(session);
+  }
+  return {
+    sessionCount: sessions.value.length,
+    projectCount: projectSet.size,
+    totalTokens,
+  };
+});
+
 /**
- * 当前可见行：先按项目筛选，再在内存里排序（本轮不做分页，量级可控）。
+ * 当前可见行：先按项目与关键词筛选，再在内存里排序（本轮不做分页，量级可控）。
  *
  * 默认「归档时间倒序」——刚归档的排最上面，符合「最近操作优先」的直觉。
  * 「最后活跃」用 `updatedAt` 倒序，用来找出归档前仍在被使用、更可能想取回的会话。
  */
 const visibleSessions = computed(() => {
+  const kw = searchQuery.value.trim().toLowerCase();
   const filtered = sessions.value.filter((session) => {
-    if (projectFilter.value === FILTER_ALL) return true;
-    if (projectFilter.value === FILTER_STANDALONE) return !session.projectName;
-    return session.projectName === projectFilter.value;
+    if (projectFilter.value === FILTER_STANDALONE && session.projectName) return false;
+    if (
+      projectFilter.value !== FILTER_ALL &&
+      projectFilter.value !== FILTER_STANDALONE &&
+      session.projectName !== projectFilter.value
+    ) {
+      return false;
+    }
+    if (!kw) return true;
+    return (
+      session.title.toLowerCase().includes(kw) ||
+      (session.projectName?.toLowerCase().includes(kw) ?? false)
+    );
   });
 
   const sorted = [...filtered];
@@ -150,12 +186,7 @@ function isRunning(session: SessionMeta): boolean {
  */
 const STANDALONE_GROUP_KEY = '__standalone__';
 
-/**
- * 分区折叠状态：只存组件内存，不落用户偏好。
- *
- * 折叠是「这一眼想先看哪个项目」的临时视图状态，不是需要跨会话记住的配置；
- * 落盘反而会让用户下次进来发现列表全是收起的，还得逐个展开。
- */
+/** 分区折叠状态：只存组件内存，不落用户偏好，避免下次进来列表全被折叠 */
 const collapsedGroups = ref<Set<string>>(new Set());
 
 const isCollapsed = (key: string): boolean => collapsedGroups.value.has(key);
@@ -182,6 +213,7 @@ function archivedStamp(session: SessionMeta): number {
 interface ArchiveGroup {
   key: string;
   name: string;
+  isStandalone: boolean;
   sessions: SessionMeta[];
   selectableIds: string[];
   selectedCount: number;
@@ -192,10 +224,9 @@ interface ArchiveGroup {
 /**
  * 分区数据：先沿用 `visibleSessions` 的筛选与排序，再按 `projectName` 切段。
  *
- * - 组内顺序：直接继承筛排结果（切段不重排），所以「归档时间倒序 / 最后活跃倒序」
- *   在分区内依然成立；
+ * - 组内顺序：直接继承筛排结果（切段不重排）；
  * - 组间顺序：按组内最近一次归档时间倒序——刚被动过的项目排最上；
- * - 独立会话分区固定最后：它不属于任何项目，混在项目之间会让「按项目浏览」失效。
+ * - 独立会话分区固定最后。
  */
 const groupedSessions = computed<ArchiveGroup[]>(() => {
   const buckets = new Map<string, { name: string; sessions: SessionMeta[]; latest: number }>();
@@ -229,6 +260,7 @@ const groupedSessions = computed<ArchiveGroup[]>(() => {
     return {
       key,
       name: bucket.name,
+      isStandalone: key === STANDALONE_GROUP_KEY,
       sessions: bucket.sessions,
       selectableIds,
       selectedCount,
@@ -248,17 +280,21 @@ const visibleSelectableIds = computed(() =>
   visibleSessions.value.filter((session) => !isRunning(session)).map((session) => session.id),
 );
 
-/** 当前可见行是否已全部勾选（用于工具条全选按钮的禁用态） */
+/** 当前可见行是否已全部勾选 */
 const allVisibleSelected = computed(
   () =>
     visibleSelectableIds.value.length > 0 &&
     visibleSelectableIds.value.every((id) => selectedIds.value.has(id)),
 );
 
-/** 全选当前可见行：只追加，不清掉跨筛选保留的已有选择 */
-function selectAllVisible() {
+/** 切换全选 / 取消全选当前可见行 */
+function toggleSelectAllVisible() {
   const next = new Set(selectedIds.value);
-  for (const id of visibleSelectableIds.value) next.add(id);
+  if (allVisibleSelected.value) {
+    for (const id of visibleSelectableIds.value) next.delete(id);
+  } else {
+    for (const id of visibleSelectableIds.value) next.add(id);
+  }
   selectedIds.value = next;
 }
 
@@ -280,10 +316,7 @@ function toggleAllGroups() {
 
 const selectedCount = computed(() => selectedIds.value.size);
 const hasSelection = computed(() => selectedIds.value.size > 0);
-
-/** 批量按钮是否可用：都没选就没得批量，跑着命令时也不给点 */
 const batchActionsDisabled = computed(() => !hasSelection.value || busy.value);
-
 const isSelected = (id: string): boolean => selectedIds.value.has(id);
 
 /** 单行勾选：整体替换 Set，保证依赖 `selectedIds` 的计算属性被触发 */
@@ -294,13 +327,13 @@ function toggleOne(id: string, checked: boolean) {
   selectedIds.value = next;
 }
 
-/**
- * 分区头全选：作用域严格限制在「该分区内当前可见且可勾选」的行。
- *
- * 原来的全局表头全选已删除。彻底删除不可恢复，一个能选中「自己没看见的行」的
- * 全局入口风险大于便利；分区头全选至少让作用范围有明确的视觉边界（就是这一节）。
- * 运行中的行不在 `selectableIds` 里，所以也不会被顺手选中。
- */
+/** 点击整行空白区域快捷切换勾选态（运行中会话忽略） */
+function handleRowClick(session: SessionMeta) {
+  if (isRunning(session)) return;
+  toggleOne(session.id, !isSelected(session.id));
+}
+
+/** 分区头全选：作用域严格限制在「该分区内当前可见且可勾选」的行 */
 function toggleGroupSelect(group: ArchiveGroup, checked: boolean) {
   const next = new Set(selectedIds.value);
   for (const id of group.selectableIds) {
@@ -316,13 +349,7 @@ function clearSelection() {
 
 // ───────────────────────────── 展示格式化 ─────────────────────────────
 
-/**
- * 归档时间 / 最后活跃的展示格式：`M/D HH:mm`，与侧栏会话行同一口径。
- *
- * 刻意不用 `toLocaleString`：归档页要横向对齐一排时间，逐行按语言格式化成
- * 「2026年9月20日 05:30:06」会把行撑爆；也不做相对时间（「3 分钟前」在列表不刷新
- * 时会停在一个过期的说法上）。
- */
+/** 归档时间 / 最后活跃展示格式：`M/D HH:mm`，配合 `tabular-nums` 横向整齐对齐 */
 function formatStamp(timestamp?: number | null): string {
   if (typeof timestamp !== 'number' || !Number.isFinite(timestamp) || timestamp <= 0) return '--';
   const date = new Date(timestamp);
@@ -333,26 +360,14 @@ function formatStamp(timestamp?: number | null): string {
   return `${month}/${day} ${hours}:${minutes}`;
 }
 
-/** 会话累计 token（输入 + 输出）。0 表示后端从未上报过用量，此时整段不渲染 */
+/** 会话累计 token（输入 + 输出）。0 表示后端从未上报过用量，此时不渲染 */
 function sessionTotalTokens(session: SessionMeta): number {
   return (session.totalInputTokens || 0) + (session.totalOutputTokens || 0);
 }
 
-/**
- * 行元信息：消息数 · tokens · 归档时间 · 最后活跃，用「·」拼成一行。
- *
- * token 从未上报过时整段省略（不留「0 tokens」这种噪音），剩余项自动聚拢，
- * 由模板一行省略号收尾——紧凑行只给一次扫读机会，不换行。
- */
-function metaParts(session: SessionMeta): string {
-  const parts: string[] = [t('archiveManager.messageCount', { count: session.messageCount })];
-  const tokens = sessionTotalTokens(session);
-  if (tokens > 0) {
-    parts.push(t('archiveManager.tokenCount', { count: formatTokenCount(tokens) }));
-  }
-  parts.push(`${t('archiveManager.archivedAt')} ${formatStamp(session.deletedAt)}`);
-  parts.push(`${t('archiveManager.lastActive')} ${formatStamp(session.updatedAt)}`);
-  return parts.join(' · ');
+/** 构造时间列悬停提示（同时展示归档时间与最后活跃时间） */
+function timeColumnTooltip(session: SessionMeta): string {
+  return `${t('archiveManager.archivedAt')} ${formatStamp(session.deletedAt)} · ${t('archiveManager.lastActive')} ${formatStamp(session.updatedAt)}`;
 }
 
 function formatError(err: unknown): string {
@@ -361,13 +376,6 @@ function formatError(err: unknown): string {
 
 // ───────────────────────────── 数据加载 ─────────────────────────────
 
-/**
- * 拉取归档会话列表。
- *
- * 刷新后必须把选中集合里**已不存在的 id 剔除**：另一个窗口恢复/彻底删除某条会话时
- * 后端会广播 `session-updated`，本页跟着重拉；若不清洗，本地会留着幽灵 id，
- * 用户点批量恢复就会得到一串「会话不存在」的失败。
- */
 async function loadSessions() {
   try {
     const list = await listDeletedSessions();
@@ -386,9 +394,8 @@ async function loadSessions() {
 }
 
 onMounted(async () => {
-  // 先挂监听再拉数据：反序的话「挂载瞬间被别的窗口归档/恢复」这一拍会漏掉
+  // 先挂监听再拉数据：防止挂载瞬间其他窗口的归档/恢复事件漏掉
   unlistenUpdated = await listenTyped('session-updated', () => {
-    // 归档、取消归档、彻底删除都会广播这个事件 —— 统一以服务端为准重拉一次
     void loadSessions();
   });
   if (disposed) {
@@ -407,22 +414,12 @@ onBeforeUnmount(() => {
 
 // ───────────────────────────── 批量操作 ─────────────────────────────
 
-/** 标题快照：批量操作后列表会被刷新，失败提示要用人看得懂的标题而不是 uuid */
 function captureTitles(): Map<string, string> {
   const titles = new Map<string, string>();
   for (const session of sessions.value) titles.set(session.id, session.title);
   return titles;
 }
 
-/**
- * 汇报一次批量操作的结果。
- *
- * 三条信息可以同时出现（部分成功 + 复活了项目 + 部分失败），所以分开弹：
- * - 成功数：用户最关心「我这批点了到底动了几条」；
- * - `restoredProjectIds`：恢复会话的**副作用**——其所属项目已归档时会一并复活，
- *   但恢复出来的其实是一条独立会话，必须明确告知，否则用户会去项目列表里找；
- * - `failed`：后端不允许整批回滚，逐条列出「标题: 原因」，绝不静默吞掉。
- */
 function reportBatchResult(kind: BatchOpKind, result: BatchOpResult, titles: Map<string, string>) {
   const succeeded = result.succeededIds.length;
   if (succeeded > 0) {
@@ -451,14 +448,6 @@ function reportBatchResult(kind: BatchOpKind, result: BatchOpResult, titles: Map
   }
 }
 
-/**
- * 执行批量命令并统一收尾（清空已选 → 重拉列表 → 汇报结果）。
- *
- * 恢复与彻底删除共用这条通道，行内单条只是 `ids` 长度为 1 的特例 ——
- * 这样「单条」与「批量」永远是同一套错误处理与提示，不会走两条各有漏洞的路径。
- *
- * @returns 命令是否整体调用成功（用于决定确认框要不要关掉）
- */
 async function runBatch(kind: BatchOpKind, ids: string[]): Promise<boolean> {
   if (ids.length === 0 || busy.value) return false;
 
@@ -481,22 +470,14 @@ async function runBatch(kind: BatchOpKind, ids: string[]): Promise<boolean> {
   }
 }
 
-/** 行内「取消归档」：ids 长度为 1 的批量 */
 function restoreOne(session: SessionMeta) {
   void runBatch('restore', [session.id]);
 }
 
-/** 批量「取消归档」 */
 function restoreSelected() {
   void runBatch('restore', [...selectedIds.value]);
 }
 
-/**
- * 打开彻底删除确认框。
- *
- * 彻底删除会清掉消息、快照与回收站副本，**不可恢复**，因此行内按钮与批量按钮
- * 都不直接调命令，一律先落到这个待确认集合上，由 `ConfirmModal` 收口。
- */
 function requestPurge(ids: string[]) {
   if (ids.length === 0 || busy.value) return;
   pendingPurgeIds.value = [...ids];
@@ -507,17 +488,13 @@ function requestPurgeSelected() {
 }
 
 function cancelPurge() {
-  // 命令执行中不允许用遮罩/取消键关掉弹窗：请求已经发出去了，关窗只会让用户以为没删
   if (purgeLoading.value) return;
   pendingPurgeIds.value = [];
 }
 
 const purgeOpen = computed(() => pendingPurgeIds.value.length > 0);
-
-/** 确认框里要展示的数量。用 `pendingPurgeIds` 而不是 `selectedIds`：单条删除时后者可能是 0 */
 const purgeCount = computed(() => pendingPurgeIds.value.length);
 
-/** 确认后真正执行；失败时保留弹窗，让用户能重试或取消，而不是静默关掉了事 */
 async function confirmPurge() {
   const ids = pendingPurgeIds.value;
   if (ids.length === 0 || purgeLoading.value) return;
@@ -533,172 +510,194 @@ async function confirmPurge() {
 
 <template>
   <div class="archive-manager">
-    <!-- 头部三段式：左返回 / 中标题左对齐 / 右归档总数。高度与标题栏同级（44px） -->
+    <!-- 顶栏：左返回 + 标题说明 / 右归档概览统计胶囊 -->
     <header class="archive-header">
       <div class="header-left">
         <button type="button" class="back-btn" @click="appView.showChat()">
-          <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none" aria-hidden="true">
+          <svg
+            viewBox="0 0 24 24"
+            width="14"
+            height="14"
+            stroke="currentColor"
+            stroke-width="2"
+            fill="none"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
             <polyline points="15 18 9 12 15 6"></polyline>
           </svg>
           {{ t('archiveManager.backToChat') }}
         </button>
       </div>
+
       <div class="header-titles">
         <h2 class="archive-title">{{ t('archiveManager.title') }}</h2>
         <p class="archive-subtitle">{{ t('archiveManager.subtitle') }}</p>
       </div>
-      <div class="header-right">
-        <!-- 复用侧栏「归档」文案拼出「N · 归档」：本页不新增语言键，计数取全量已归档，不随筛选变化 -->
-        <span v-if="!loading && !error">{{ sessions.length }} · {{ t('sidebar.recentlyDeleted') }}</span>
+
+      <div v-if="!loading && !error" class="header-stats">
+        <span class="stat-pill">
+          {{ t('archiveManager.groupSessionCount', { count: overviewStats.sessionCount }) }}
+        </span>
+        <span v-if="overviewStats.projectCount > 0" class="stat-pill">
+          {{ t('archiveManager.projectCount', { count: overviewStats.projectCount }) }}
+        </span>
+        <span v-if="overviewStats.totalTokens > 0" class="stat-pill mono">
+          {{ formatTokenCount(overviewStats.totalTokens) }} tokens
+        </span>
       </div>
     </header>
 
-    <!-- 工具条 40px：筛选 / 排序常驻左侧，批量动作贴右。选中数为 0 时批量按钮禁用 -->
-    <div class="archive-toolbar">
-      <div class="select-wrap">
-        <select
-          v-model="projectFilter"
-          class="toolbar-select"
-          :aria-label="t('archiveManager.filterByProject')"
-          :title="t('archiveManager.filterByProject')"
-        >
-          <option :value="FILTER_ALL">{{ t('archiveManager.allProjects') }}</option>
-          <option v-if="projectOptions.hasStandalone" :value="FILTER_STANDALONE">
-            {{ t('archiveManager.standaloneSession') }}
-          </option>
-          <option v-for="name in projectOptions.names" :key="name" :value="name">{{ name }}</option>
-        </select>
-        <!-- 自绘下三角：原生箭头在暗色下不跟随设计系统，这里用 currentColor 的 SVG 覆盖 -->
-        <svg
-          class="select-caret"
-          viewBox="0 0 24 24"
-          width="10"
-          height="10"
-          stroke="currentColor"
-          stroke-width="2"
-          fill="none"
-          aria-hidden="true"
-        >
-          <polyline points="6 9 12 15 18 9"></polyline>
-        </svg>
-      </div>
+    <!-- 唯一滚动画布（浅灰底色承托居中收敛的内容区） -->
+    <div class="archive-canvas">
+      <div class="archive-shell">
+        <!-- 工具控制栏：搜索 + 项目筛选 + 排序分段器 + 轻量视图操作（无选中态噪音） -->
+        <div class="archive-toolbar">
+          <div class="search-box">
+            <svg
+              class="search-icon"
+              viewBox="0 0 24 24"
+              width="14"
+              height="14"
+              stroke="currentColor"
+              stroke-width="2"
+              fill="none"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input
+              v-model="searchQuery"
+              type="text"
+              class="search-input"
+              :placeholder="t('archiveManager.searchPlaceholder')"
+              :aria-label="t('archiveManager.searchPlaceholder')"
+            />
+            <button
+              v-if="searchQuery"
+              type="button"
+              class="search-clear-btn"
+              :aria-label="t('archiveManager.clearSearch')"
+              @click="searchQuery = ''"
+            >
+              <svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2.2" fill="none" aria-hidden="true">
+                <line x1="18" y1="6" x2="6" y2="18"></line>
+                <line x1="6" y1="6" x2="18" y2="18"></line>
+              </svg>
+            </button>
+          </div>
 
-      <div class="select-wrap">
-        <select
-          v-model="sortMode"
-          class="toolbar-select"
-          :aria-label="t('archiveManager.sortBy')"
-          :title="t('archiveManager.sortBy')"
-        >
-          <option value="archived">{{ t('archiveManager.archivedAt') }}</option>
-          <option value="lastActive">{{ t('archiveManager.lastActive') }}</option>
-        </select>
-        <svg
-          class="select-caret"
-          viewBox="0 0 24 24"
-          width="10"
-          height="10"
-          stroke="currentColor"
-          stroke-width="2"
-          fill="none"
-          aria-hidden="true"
-        >
-          <polyline points="6 9 12 15 18 9"></polyline>
-        </svg>
-      </div>
+          <div class="select-wrap">
+            <select
+              v-model="projectFilter"
+              class="toolbar-select"
+              :aria-label="t('archiveManager.filterByProject')"
+              :title="t('archiveManager.filterByProject')"
+            >
+              <option :value="FILTER_ALL">{{ t('archiveManager.allProjects') }}</option>
+              <option v-if="projectOptions.hasStandalone" :value="FILTER_STANDALONE">
+                {{ t('archiveManager.standaloneSession') }}
+              </option>
+              <option v-for="name in projectOptions.names" :key="name" :value="name">{{ name }}</option>
+            </select>
+            <svg
+              class="select-caret"
+              viewBox="0 0 24 24"
+              width="11"
+              height="11"
+              stroke="currentColor"
+              stroke-width="2"
+              fill="none"
+              aria-hidden="true"
+            >
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+          </div>
 
-      <!-- 全部折叠 / 展开：单个按钮按当前状态切换文案，避免两个常驻按钮争位置 -->
-      <button
-        type="button"
-        class="toolbar-text-btn groups-toggle"
-        :disabled="groupedSessions.length === 0"
-        @click="toggleAllGroups"
-      >
-        {{ allCollapsed ? t('archiveManager.expandAllGroups') : t('archiveManager.collapseAllGroups') }}
-      </button>
-
-      <div class="toolbar-actions">
-        <!-- 全选 / 取消选择成对出现：前者作用域是当前筛选可见行，后者清空全部选择 -->
-        <button
-          type="button"
-          class="toolbar-text-btn"
-          :disabled="visibleSelectableIds.length === 0 || allVisibleSelected"
-          @click="selectAllVisible"
-        >
-          {{ t('archiveManager.selectAll') }}
-        </button>
-        <button
-          type="button"
-          class="toolbar-text-btn"
-          :disabled="!hasSelection"
-          @click="clearSelection"
-        >
-          {{ t('archiveManager.clearSelection') }}
-        </button>
-        <span class="selected-count">{{ t('archiveManager.selectedCount', { count: selectedCount }) }}</span>
-        <button type="button" class="batch-btn" :disabled="batchActionsDisabled" @click="restoreSelected">
-          {{ t('archiveManager.batchRestore') }}
-        </button>
-        <button type="button" class="batch-btn danger" :disabled="batchActionsDisabled" @click="requestPurgeSelected">
-          {{ t('archiveManager.batchPurge') }}
-        </button>
-      </div>
-    </div>
-
-    <!-- 内容区是唯一滚动容器：分区头 sticky 依赖它作为滚动上下文 -->
-    <div class="archive-manager-content">
-      <div v-if="loading" class="state-block">
-        <div class="loading-spinner"></div>
-        <span>{{ t('archiveManager.loading') }}</span>
-      </div>
-
-      <div v-else-if="error" class="state-block">
-        <svg viewBox="0 0 24 24" width="48" height="48" stroke="currentColor" stroke-width="1.5" fill="none" opacity="0.3" aria-hidden="true">
-          <circle cx="12" cy="12" r="9"></circle>
-          <path d="M12 8v5"></path>
-          <path d="M12 16.5v.01"></path>
-        </svg>
-        <p>{{ t('archiveManager.loadError', { error }) }}</p>
-      </div>
-
-      <div v-else-if="groupedSessions.length === 0" class="state-block">
-        <svg viewBox="0 0 24 24" width="48" height="48" stroke="currentColor" stroke-width="1.5" fill="none" opacity="0.3" aria-hidden="true">
-          <path d="M3 6h18"></path>
-          <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
-          <path d="M10 11v6"></path>
-          <path d="M14 11v6"></path>
-        </svg>
-        <p>{{ t('archiveManager.empty') }}</p>
-      </div>
-
-      <template v-else>
-        <section v-for="group in groupedSessions" :key="group.key" class="archive-group">
-          <!-- 分区头：折叠开关（chevron + 名称 + 计数）+ 本分区全选，粘在内容区顶部 -->
-          <div class="group-head">
+          <!-- 排序分段胶囊：比下拉菜单少一次点击且当前状态一目了然 -->
+          <div class="sort-segment" role="group" :aria-label="t('archiveManager.sortBy')">
             <button
               type="button"
-              class="group-toggle"
-              :aria-expanded="!isCollapsed(group.key)"
-              @click="toggleGroupCollapsed(group.key)"
+              class="sort-pill"
+              :class="{ active: sortMode === 'archived' }"
+              @click="sortMode = 'archived'"
             >
-              <svg
-                class="group-chevron"
-                :class="{ collapsed: isCollapsed(group.key) }"
-                viewBox="0 0 24 24"
-                width="10"
-                height="10"
-                stroke="currentColor"
-                stroke-width="2.4"
-                fill="none"
-                aria-hidden="true"
-              >
-                <polyline points="6 9 12 15 18 9"></polyline>
-              </svg>
-              <span class="group-name">{{ group.name }}</span>
-              <span class="group-count">{{ t('archiveManager.groupSessionCount', { count: group.sessions.length }) }}</span>
+              {{ t('archiveManager.archivedAt') }}
             </button>
+            <button
+              type="button"
+              class="sort-pill"
+              :class="{ active: sortMode === 'lastActive' }"
+              @click="sortMode = 'lastActive'"
+            >
+              {{ t('archiveManager.lastActive') }}
+            </button>
+          </div>
 
-            <label class="group-select">
+          <div class="toolbar-right">
+            <button
+              type="button"
+              class="toolbar-ghost-btn"
+              :disabled="visibleSelectableIds.length === 0"
+              @click="toggleSelectAllVisible"
+            >
+              {{ allVisibleSelected ? t('archiveManager.clearSelection') : t('archiveManager.selectAll') }}
+            </button>
+            <button
+              type="button"
+              class="toolbar-ghost-btn"
+              :disabled="groupedSessions.length === 0"
+              @click="toggleAllGroups"
+            >
+              {{ allCollapsed ? t('archiveManager.expandAllGroups') : t('archiveManager.collapseAllGroups') }}
+            </button>
+          </div>
+        </div>
+
+        <!-- 状态视图：加载 / 错误 / 空列表 / 筛选无结果 -->
+        <div v-if="loading" class="state-card">
+          <div class="loading-spinner"></div>
+          <span>{{ t('archiveManager.loading') }}</span>
+        </div>
+
+        <div v-else-if="error" class="state-card">
+          <svg viewBox="0 0 24 24" width="36" height="36" stroke="currentColor" stroke-width="1.5" fill="none" opacity="0.4" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"></circle>
+            <path d="M12 8v5"></path>
+            <path d="M12 16.5v.01"></path>
+          </svg>
+          <p>{{ t('archiveManager.loadError', { error }) }}</p>
+        </div>
+
+        <div v-else-if="sessions.length === 0" class="state-card">
+          <svg viewBox="0 0 24 24" width="36" height="36" stroke="currentColor" stroke-width="1.5" fill="none" opacity="0.35" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="4" rx="1"></rect>
+            <path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"></path>
+            <line x1="10" y1="12" x2="14" y2="12"></line>
+          </svg>
+          <p>{{ t('archiveManager.empty') }}</p>
+        </div>
+
+        <div v-else-if="groupedSessions.length === 0" class="state-card">
+          <svg viewBox="0 0 24 24" width="34" height="34" stroke="currentColor" stroke-width="1.5" fill="none" opacity="0.35" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <p>{{ t('archiveManager.noMatchingResults') }}</p>
+          <button v-if="hasActiveFilters" type="button" class="reset-filter-btn" @click="resetFilters">
+            {{ t('archiveManager.resetFilters') }}
+          </button>
+        </div>
+
+        <!-- 项目分组实心卡片列表 -->
+        <div v-else class="group-stack">
+          <section v-for="group in groupedSessions" :key="group.key" class="archive-group">
+            <!-- 分区头：复选框在最左与数据行垂直对齐，右侧展示列头标签 -->
+            <div class="group-head">
               <input
                 type="checkbox"
                 class="row-checkbox"
@@ -709,58 +708,235 @@ async function confirmPurge() {
                 :title="t('archiveManager.groupSelectAll')"
                 @change="toggleGroupSelect(group, ($event.target as HTMLInputElement).checked)"
               />
-            </label>
-          </div>
 
-          <ul v-if="!isCollapsed(group.key)" class="session-rows">
-            <li
-              v-for="session in group.sessions"
-              :key="session.id"
-              class="session-row"
-              :class="{ selected: isSelected(session.id), running: isRunning(session) }"
-            >
-              <input
-                type="checkbox"
-                class="row-checkbox"
-                :checked="isSelected(session.id)"
-                :disabled="isRunning(session)"
-                :title="isRunning(session) ? t('archiveManager.runningCannotRestore') : ''"
-                :aria-label="session.title"
-                @change="toggleOne(session.id, ($event.target as HTMLInputElement).checked)"
-              />
-
-              <!-- 项目归属已由分区表达，行内只留标题 + 一行元信息 -->
-              <div class="row-main">
-                <div class="row-title">{{ session.title }}</div>
-                <div class="row-meta" :title="metaParts(session)">{{ metaParts(session) }}</div>
-              </div>
-
-              <div class="row-actions">
-                <button
-                  type="button"
-                  class="row-action restore"
-                  :disabled="busy || isRunning(session)"
-                  :title="isRunning(session) ? t('archiveManager.runningCannotRestore') : t('archiveManager.restore')"
-                  @click="restoreOne(session)"
+              <button
+                type="button"
+                class="group-toggle"
+                :aria-expanded="!isCollapsed(group.key)"
+                @click="toggleGroupCollapsed(group.key)"
+              >
+                <svg
+                  class="group-chevron"
+                  :class="{ collapsed: isCollapsed(group.key) }"
+                  viewBox="0 0 24 24"
+                  width="12"
+                  height="12"
+                  stroke="currentColor"
+                  stroke-width="2.2"
+                  fill="none"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
                 >
-                  {{ t('archiveManager.restore') }}
-                </button>
-                <!-- 彻底删除是不可恢复动作：默认隐藏，行 hover / 键盘聚焦时才出现，避免误点 -->
-                <button
-                  type="button"
-                  class="row-action purge"
-                  :disabled="busy || isRunning(session)"
-                  :title="isRunning(session) ? t('archiveManager.runningCannotRestore') : t('archiveManager.purge')"
-                  @click="requestPurge([session.id])"
+                  <polyline points="6 9 12 15 18 9"></polyline>
+                </svg>
+
+                <!-- 文件夹图标 / 独立对话图标 -->
+                <svg
+                  v-if="!group.isStandalone"
+                  class="group-kind-icon"
+                  viewBox="0 0 24 24"
+                  width="14"
+                  height="14"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  fill="none"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
                 >
-                  {{ t('archiveManager.purge') }}
-                </button>
-              </div>
-            </li>
-          </ul>
-        </section>
-      </template>
+                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+                </svg>
+                <svg
+                  v-else
+                  class="group-kind-icon"
+                  viewBox="0 0 24 24"
+                  width="14"
+                  height="14"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  fill="none"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+                </svg>
+
+                <span class="group-name">{{ group.name }}</span>
+                <span class="group-count-badge">{{ group.sessions.length }}</span>
+                <span v-if="group.selectedCount > 0" class="group-selected-pill">
+                  {{ t('archiveManager.groupSelectedShort', { count: group.selectedCount }) }}
+                </span>
+              </button>
+
+              <span class="col-label col-scale">{{ t('archiveManager.colScale') }}</span>
+              <span class="col-label col-time">{{ t('archiveManager.archivedAt') }}</span>
+              <span class="col-label col-actions">{{ t('archiveManager.colActions') }}</span>
+            </div>
+
+            <ul v-if="!isCollapsed(group.key)" class="session-rows">
+              <li
+                v-for="session in group.sessions"
+                :key="session.id"
+                class="session-row"
+                :class="{ selected: isSelected(session.id), running: isRunning(session) }"
+                @click="handleRowClick(session)"
+              >
+                <input
+                  type="checkbox"
+                  class="row-checkbox"
+                  :checked="isSelected(session.id)"
+                  :disabled="isRunning(session)"
+                  :title="isRunning(session) ? t('archiveManager.runningCannotRestore') : ''"
+                  :aria-label="session.title"
+                  @click.stop
+                  @change="toggleOne(session.id, ($event.target as HTMLInputElement).checked)"
+                />
+
+                <!-- 列 2：标题 + 最后活跃次级行 -->
+                <div class="row-main">
+                  <div class="row-title-line">
+                    <span class="row-title" :title="session.title">{{ session.title }}</span>
+                    <span v-if="isRunning(session)" class="running-badge">
+                      {{ t('archiveManager.runningBadge') }}
+                    </span>
+                  </div>
+                  <div class="row-sub">
+                    {{ t('archiveManager.lastActive') }} {{ formatStamp(session.updatedAt) }}
+                  </div>
+                </div>
+
+                <!-- 列 3：消息数与 Token 规模列（等宽数字对齐） -->
+                <div class="row-scale">
+                  <span class="scale-msg">
+                    {{ t('archiveManager.messageCount', { count: session.messageCount }) }}
+                  </span>
+                  <span v-if="sessionTotalTokens(session) > 0" class="scale-token-pill">
+                    {{ formatTokenCount(sessionTotalTokens(session)) }}
+                  </span>
+                </div>
+
+                <!-- 列 4：归档时间列 -->
+                <div class="row-time" :title="timeColumnTooltip(session)">
+                  {{ formatStamp(session.deletedAt ?? session.updatedAt) }}
+                </div>
+
+                <!-- 列 5：行内动作（描边恢复按钮 + 低对比度垃圾桶图标按钮） -->
+                <div class="row-actions" @click.stop>
+                  <button
+                    type="button"
+                    class="row-btn restore"
+                    :disabled="busy || isRunning(session)"
+                    :title="isRunning(session) ? t('archiveManager.runningCannotRestore') : t('archiveManager.restore')"
+                    @click="restoreOne(session)"
+                  >
+                    <svg
+                      viewBox="0 0 24 24"
+                      width="12"
+                      height="12"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      fill="none"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <polyline points="1 4 1 10 7 10"></polyline>
+                      <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>
+                    </svg>
+                    <span>{{ t('archiveManager.restore') }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="row-btn purge-icon"
+                    :disabled="busy || isRunning(session)"
+                    :aria-label="t('archiveManager.purge')"
+                    :title="isRunning(session) ? t('archiveManager.runningCannotRestore') : t('archiveManager.purge')"
+                    @click="requestPurge([session.id])"
+                  >
+                    <svg
+                      viewBox="0 0 24 24"
+                      width="13"
+                      height="13"
+                      stroke="currentColor"
+                      stroke-width="1.9"
+                      fill="none"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <polyline points="3 6 5 6 21 6"></polyline>
+                      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
+                      <path d="M10 11v6"></path>
+                      <path d="M14 11v6"></path>
+                      <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>
+                    </svg>
+                  </button>
+                </div>
+              </li>
+            </ul>
+          </section>
+        </div>
+      </div>
     </div>
+
+    <!-- 底部上下文浮动批量操作条：仅当勾选 >= 1 条会话时滑入，未勾选时界面保持零噪音 -->
+    <Transition name="batch-dock">
+      <div v-if="hasSelection" class="floating-batch-bar" role="region" :aria-label="t('archiveManager.selectedCount', { count: selectedCount })">
+        <span class="dock-count">{{ t('archiveManager.selectedCount', { count: selectedCount }) }}</span>
+        <button type="button" class="dock-clear-btn" :disabled="busy" @click="clearSelection">
+          {{ t('archiveManager.clearSelection') }}
+        </button>
+        <span class="dock-divider" aria-hidden="true"></span>
+        <button
+          type="button"
+          class="dock-btn primary"
+          :disabled="batchActionsDisabled"
+          @click="restoreSelected"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="13"
+            height="13"
+            stroke="currentColor"
+            stroke-width="2"
+            fill="none"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <polyline points="1 4 1 10 7 10"></polyline>
+            <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>
+          </svg>
+          {{ t('archiveManager.batchRestore') }}
+        </button>
+        <button
+          type="button"
+          class="dock-btn danger"
+          :disabled="batchActionsDisabled"
+          @click="requestPurgeSelected"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="13"
+            height="13"
+            stroke="currentColor"
+            stroke-width="2"
+            fill="none"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <polyline points="3 6 5 6 21 6"></polyline>
+            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
+            <path d="M10 11v6"></path>
+            <path d="M14 11v6"></path>
+          </svg>
+          {{ t('archiveManager.batchPurge') }}
+        </button>
+      </div>
+    </Transition>
 
     <!-- 彻底删除的唯一入口：单条与批量共用，不可绕过 -->
     <ConfirmModal
@@ -778,26 +954,21 @@ async function confirmPurge() {
 
 <style scoped>
 .archive-manager {
-  /* 内容区与工具条占面板宽度的 78%（两侧各留 11%），比例恒定：窗口拉宽时它们同比例变宽，
-     不会像写死上限那样一旦超过阈值就停住不动。
-     头部不引用本值——标题栏贴左固定内边距，不跟内容缩进。 */
-  --archive-content-gutter: 11%;
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
-  background: var(--bg-panel);
+  background: var(--bg-sidebar);
   overflow: hidden;
 }
 
-/* ── 头部：44px 三段式，无阴影无渐变 ── */
+/* ── 顶栏：52px 实心面板 + 底部 1px 实色分界线 ── */
 .archive-header {
   display: flex;
   align-items: center;
   gap: 16px;
-  height: var(--header-height);
-  /* 标题栏贴左固定 20px，与内容区的百分比缩进彻底脱钩：
-     窗口拉宽时返回按钮与标题留在原位，只有下方列表按比例收放。 */
-  padding: 0 20px;
+  min-height: 52px;
+  padding: 8px 20px;
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border-color);
   flex-shrink: 0;
@@ -809,57 +980,22 @@ async function confirmPurge() {
   flex-shrink: 0;
 }
 
-/* 标题与副标题左对齐，紧贴返回按钮右侧 */
-.header-titles {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  flex: 1;
-  min-width: 0;
-  text-align: left;
-}
-
-.archive-title {
-  margin: 0;
-  font-size: 0.86rem;
-  font-weight: 600;
-  color: var(--text-main);
-  line-height: 1.25;
-}
-
-.archive-subtitle {
-  margin: 0;
-  font-size: 0.7rem;
-  color: var(--text-faint);
-  line-height: 1.25;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.header-right {
-  margin-left: auto;
-  flex-shrink: 0;
-  font-size: 0.72rem;
-  color: var(--text-faint);
-  font-variant-numeric: tabular-nums;
-}
-
 .back-btn {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 26px;
+  height: 28px;
   padding: 0 10px;
-  background: transparent;
+  background: var(--bg-panel);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
   color: var(--text-soft);
   font-size: 0.76rem;
+  font-weight: 500;
   cursor: pointer;
+  white-space: nowrap;
   transition: background var(--transition-fast), color var(--transition-fast),
     border-color var(--transition-fast);
-  white-space: nowrap;
 }
 
 .back-btn:hover {
@@ -868,17 +1004,145 @@ async function confirmPurge() {
   border-color: var(--border-strong);
 }
 
-/* ── 工具条：40px，仅一排控件，不换行 ── */
+.header-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.archive-title {
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text-main);
+  line-height: 1.25;
+}
+
+.archive-subtitle {
+  margin: 0;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.header-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.stat-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: var(--surface-1);
+  border: 1px solid var(--glass-border-subtle);
+  color: var(--text-muted);
+  font-size: 0.71rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.stat-pill.mono {
+  font-family: var(--font-mono);
+  font-size: 0.69rem;
+}
+
+/* ── 浅灰滚动画布 + 居中收敛容器 ── */
+.archive-canvas {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.archive-shell {
+  width: 100%;
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 18px 24px 88px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* ── 工具控制栏 ── */
 .archive-toolbar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
-  height: 40px;
-  /* 工具条是列表的表头，跟随内容区同一边距，保证筛选控件与下方行左边缘对齐 */
-  padding: 0 var(--archive-content-gutter);
+}
+
+.search-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 200px;
+  max-width: 320px;
+}
+
+.search-icon {
+  position: absolute;
+  left: 10px;
+  color: var(--text-faint);
+  pointer-events: none;
+}
+
+.search-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 28px 0 30px;
   background: var(--bg-panel);
-  border-bottom: 1px solid var(--glass-border-subtle);
-  flex-shrink: 0;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  color: var(--text-main);
+  font-size: 0.78rem;
+  font-family: inherit;
+  outline: none;
+  transition: border-color var(--transition-fast);
+}
+
+.search-input::placeholder {
+  color: var(--text-faint);
+}
+
+.search-input:hover {
+  border-color: var(--border-strong);
+}
+
+.search-input:focus {
+  border-color: var(--accent-blue);
+}
+
+.search-clear-btn {
+  position: absolute;
+  right: 6px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-faint);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.search-clear-btn:hover {
+  color: var(--text-main);
+  background: var(--surface-1);
 }
 
 .select-wrap {
@@ -887,18 +1151,18 @@ async function confirmPurge() {
   align-items: center;
 }
 
-/* 原生箭头在暗色下不跟随设计系统：关掉外观，下三角由后面的 SVG 画 */
 .toolbar-select {
   appearance: none;
   -webkit-appearance: none;
-  height: 26px;
-  max-width: 200px;
-  padding: 0 24px 0 8px;
-  background: transparent;
+  height: 30px;
+  max-width: 190px;
+  padding: 0 26px 0 10px;
+  background: var(--bg-panel);
   color: var(--text-soft);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
   font-size: 0.76rem;
+  font-family: inherit;
   cursor: pointer;
   outline: none;
   transition: border-color var(--transition-fast);
@@ -921,119 +1185,122 @@ async function confirmPurge() {
   pointer-events: none;
 }
 
-.toolbar-actions {
-  display: flex;
+/* 排序分段器 */
+.sort-segment {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
+  height: 30px;
+  padding: 2px;
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+  border: 1px solid var(--glass-border-subtle);
+}
+
+.sort-pill {
+  height: 24px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.74rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.sort-pill:hover:not(.active) {
+  color: var(--text-main);
+}
+
+.sort-pill.active {
+  background: var(--bg-panel);
+  color: var(--text-main);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+.toolbar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   margin-left: auto;
 }
 
-/* 工具条文字按钮：无边框、低存在感，用于全选/取消选择与全部折叠这类辅助动作 */
-.toolbar-text-btn {
-  flex-shrink: 0;
-  padding: 0 4px;
+.toolbar-ghost-btn {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid transparent;
   background: transparent;
-  border: none;
-  color: var(--text-soft);
-  font-size: 0.74rem;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-}
-
-.toolbar-text-btn:hover:not(:disabled) {
-  color: var(--text-main);
-}
-
-.toolbar-text-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-/* 折叠全部与筛选相邻，用一点空隙与右侧的选择/批量动作分开 */
-.toolbar-text-btn.groups-toggle {
-  margin-left: 4px;
-}
-
-.selected-count {
-  font-size: 0.74rem;
-  color: var(--text-faint);
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-
-.batch-btn {
-  display: inline-flex;
-  align-items: center;
-  height: 26px;
-  padding: 0 10px;
-  background: transparent;
-  color: var(--text-soft);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  font-size: 0.76rem;
-  cursor: pointer;
   transition: background var(--transition-fast), color var(--transition-fast),
     border-color var(--transition-fast);
-  white-space: nowrap;
 }
 
-.batch-btn:hover:not(:disabled) {
-  background: var(--surface-1);
-  color: var(--text-main);
-  border-color: var(--border-strong);
-}
-
-/* 彻底删除：默认中性，只在 hover 时露出红色语义，避免整条工具条被红色压住 */
-.batch-btn.danger {
-  color: var(--text-soft);
+.toolbar-ghost-btn:hover:not(:disabled) {
+  background: var(--bg-panel);
   border-color: var(--border-color);
+  color: var(--text-main);
 }
 
-.batch-btn.danger:hover:not(:disabled) {
-  background: transparent;
-  color: var(--accent-red);
-  border-color: var(--border-danger);
-}
-
-.batch-btn:disabled {
+.toolbar-ghost-btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
 }
 
-/* ── 内容区：唯一滚动容器，内容与头部同宽居中 ── */
-.archive-manager-content {
-  flex: 1;
-  overflow-y: auto;
-  padding: 0 var(--archive-content-gutter) 24px;
-}
-
-.state-block {
+/* ── 状态卡片 ── */
+.state-card {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 12px;
-  padding: 48px;
-  color: var(--text-faint);
-  font-size: 0.8rem;
+  padding: 56px 24px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  color: var(--text-muted);
+  font-size: 0.82rem;
   text-align: center;
 }
 
-.state-block p {
+.state-card p {
   margin: 0;
-  max-width: 520px;
-  font-size: 0.8rem;
-  line-height: 1.7;
-  color: var(--text-faint);
+  max-width: 480px;
+  line-height: 1.6;
+  color: var(--text-muted);
+}
+
+.reset-filter-btn {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-color);
+  background: var(--bg-panel);
+  color: var(--text-main);
+  font-size: 0.76rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.reset-filter-btn:hover {
+  background: var(--surface-1);
+  border-color: var(--border-strong);
 }
 
 .loading-spinner {
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   border: 2px solid var(--border-color);
-  border-top-color: var(--accent-blue);
+  border-top-color: var(--text-main);
   border-radius: 50%;
-  animation: spin 1s linear infinite;
+  animation: spin 0.9s linear infinite;
 }
 
 @keyframes spin {
@@ -1042,72 +1309,115 @@ async function confirmPurge() {
   }
 }
 
-/* ── 分区头：sticky，32px，底色必须实心否则行会透出来 ── */
-.group-head {
-  position: sticky;
-  top: 0;
-  z-index: 1;
+/* ── 项目分组实心卡片 ── */
+.group-stack {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 32px;
-  padding: 0 16px;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.archive-group {
   background: var(--bg-panel);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+/* 分区头与下方数据行共用完全一致的 5 列网格，保证复选框与数据列垂直对齐 */
+.group-head,
+.session-row {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) 152px 104px 128px;
+  gap: 12px;
+  align-items: center;
+  padding-left: 16px;
+  padding-right: 16px;
+}
+
+.group-head {
+  height: 38px;
+  background: color-mix(in srgb, var(--surface-1) 50%, var(--bg-panel));
   border-bottom: 1px solid var(--glass-border-subtle);
 }
 
 .group-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
   padding: 0;
   background: transparent;
   border: none;
-  color: var(--text-soft);
-  font-size: 0.78rem;
+  color: var(--text-main);
+  font-size: 0.8rem;
   font-weight: 600;
   cursor: pointer;
-  transition: color var(--transition-fast);
+  text-align: left;
 }
 
-.group-toggle:hover {
+.group-toggle:hover .group-name {
   color: var(--text-main);
 }
 
 .group-chevron {
   flex-shrink: 0;
+  color: var(--text-muted);
   transition: transform var(--transition-fast);
 }
 
-/* 折叠时 chevron 从「下」转到「右」，与侧栏项目行的展开语义一致 */
 .group-chevron.collapsed {
   transform: rotate(-90deg);
 }
 
+.group-kind-icon {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
 .group-name {
-  max-width: 420px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.group-count {
+.group-count-badge {
   flex-shrink: 0;
-  font-size: 0.72rem;
-  font-weight: 400;
-  color: var(--text-faint);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--surface-1);
+  border: 1px solid var(--glass-border-subtle);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
-.group-select {
-  display: inline-flex;
-  align-items: center;
-  margin-left: auto;
-  cursor: pointer;
+.group-selected-pill {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent-blue) 12%, transparent);
+  color: var(--accent-blue);
+  font-size: 0.68rem;
+  font-weight: 600;
 }
 
-/* ── 数据行：单行 46px 网格 ── */
+.col-label {
+  font-size: 0.69rem;
+  font-weight: 500;
+  color: var(--text-faint);
+  text-align: right;
+  white-space: nowrap;
+  user-select: none;
+}
+
+/* ── 会话行 ── */
 .session-rows {
   list-style: none;
   margin: 0;
@@ -1115,37 +1425,37 @@ async function confirmPurge() {
 }
 
 .session-row {
-  display: grid;
-  grid-template-columns: 18px minmax(0, 1fr) auto;
-  gap: 12px;
-  align-items: center;
-  height: 46px;
-  padding: 0 12px 0 16px;
+  min-height: 54px;
+  padding-top: 8px;
+  padding-bottom: 8px;
   border-bottom: 1px solid var(--glass-border-subtle);
+  cursor: pointer;
   transition: background var(--transition-fast), box-shadow var(--transition-fast);
 }
 
+.session-row:last-child {
+  border-bottom: none;
+}
+
 .session-row:hover {
-  background: var(--surface-1);
+  background: color-mix(in srgb, var(--surface-1) 55%, var(--bg-panel));
 }
 
-/* 选中态只靠表面层级（比 hover 更深一档），不再加蓝色装饰条：
-   本项目里蓝色只表示链接与焦点，装饰性竖条与这条约定冲突；
-   复选框本身已是最明确的选中信号。 */
 .session-row.selected {
-  background: var(--surface-2);
+  background: var(--surface-1);
+  box-shadow: inset 2px 0 0 var(--text-main);
 }
 
-/* 运行中的行整体压暗：勾选与两个动作按钮同时被禁用，只保留可读性 */
 .session-row.running {
   opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .row-checkbox {
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
   margin: 0;
-  accent-color: var(--accent-blue);
+  accent-color: var(--btn-primary-bg);
   cursor: pointer;
 }
 
@@ -1156,96 +1466,251 @@ async function confirmPurge() {
 .row-main {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
+  min-width: 0;
+}
+
+.row-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
 }
 
 .row-title {
   color: var(--text-main);
-  font-size: 0.82rem;
+  font-size: 0.84rem;
+  font-weight: 500;
   line-height: 1.3;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.row-meta {
+.running-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--surface-warning);
+  color: var(--text-warning);
+  font-size: 0.66rem;
+  font-weight: 600;
+}
+
+.row-sub {
   color: var(--text-faint);
-  font-size: 0.72rem;
-  line-height: 1.3;
+  font-size: 0.71rem;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.row-scale {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.scale-msg {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.scale-token-pill {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--surface-1);
+  border: 1px solid var(--glass-border-subtle);
+  color: var(--text-soft);
+  font-family: var(--font-mono);
+  font-size: 0.69rem;
+  font-weight: 500;
+}
+
+.row-time {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 0.73rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .row-actions {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  flex-shrink: 0;
+  justify-content: flex-end;
+  gap: 6px;
 }
 
-.row-action {
-  padding: 0;
-  background: transparent;
-  border: none;
-  font-size: 0.74rem;
+.row-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 26px;
+  border-radius: 6px;
+  font-size: 0.73rem;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: color var(--transition-fast), opacity var(--transition-fast);
+  transition: background var(--transition-fast), color var(--transition-fast),
+    border-color var(--transition-fast);
 }
 
-.row-action.restore {
+.row-btn.restore {
+  padding: 0 9px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-color);
   color: var(--text-soft);
 }
 
-.row-action.restore:hover:not(:disabled) {
-  color: var(--accent-blue);
+.row-btn.restore:hover:not(:disabled) {
+  background: var(--surface-1);
+  border-color: var(--border-strong);
+  color: var(--text-main);
 }
 
-.row-action.restore:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-/* 彻底删除默认隐藏：不可恢复的动作不该一直摆在行尾等误点 */
-.row-action.purge {
+.row-btn.purge-icon {
+  width: 26px;
+  padding: 0;
+  background: transparent;
+  border: 1px solid transparent;
   color: var(--text-faint);
-  opacity: 0;
 }
 
-.session-row:hover .row-action.purge,
-.session-row:focus-within .row-action.purge {
-  opacity: 1;
-}
-
-.session-row:hover .row-action.purge:disabled,
-.session-row:focus-within .row-action.purge:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.row-action.purge:hover:not(:disabled) {
+.row-btn.purge-icon:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent-red) 10%, transparent);
+  border-color: var(--border-danger);
   color: var(--accent-red);
 }
 
-@media (max-width: 768px) {
-  .archive-header,
-  .archive-toolbar {
-    padding: 0 12px;
+.row-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* ── 底部上下文浮动批量操作条 ── */
+.floating-batch-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-radius: 12px;
+  background: var(--surface-overlay);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-lg);
+  white-space: nowrap;
+}
+
+.dock-count {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+}
+
+.dock-clear-btn {
+  padding: 2px 6px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.74rem;
+  cursor: pointer;
+}
+
+.dock-clear-btn:hover:not(:disabled) {
+  color: var(--text-main);
+  background: var(--surface-1);
+}
+
+.dock-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--border-color);
+}
+
+.dock-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 7px;
+  font-size: 0.76rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.dock-btn.primary {
+  background: var(--btn-primary-bg);
+  border: 1px solid transparent;
+  color: var(--btn-primary-fg);
+}
+
+.dock-btn.primary:hover:not(:disabled) {
+  background: var(--btn-primary-bg-hover);
+}
+
+.dock-btn.danger {
+  background: transparent;
+  border: 1px solid var(--border-danger);
+  color: var(--accent-red);
+}
+
+.dock-btn.danger:hover:not(:disabled) {
+  background: var(--surface-danger);
+  border-color: var(--surface-danger);
+  color: var(--text-on-danger);
+}
+
+.dock-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.batch-dock-enter-active,
+.batch-dock-leave-active {
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.batch-dock-enter-from,
+.batch-dock-leave-to {
+  opacity: 0;
+  transform: translate(-50%, 10px);
+}
+
+@media (max-width: 820px) {
+  .archive-shell {
+    padding: 14px 12px 84px;
   }
 
-  .archive-subtitle {
+  .archive-subtitle,
+  .header-stats,
+  .col-scale,
+  .col-time,
+  .col-actions,
+  .row-scale,
+  .row-time {
     display: none;
   }
 
-  .group-name {
-    max-width: 180px;
-  }
-
-  .toolbar-select {
-    max-width: 140px;
+  .group-head,
+  .session-row {
+    grid-template-columns: 20px minmax(0, 1fr) auto;
   }
 }
 </style>

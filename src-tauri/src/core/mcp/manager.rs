@@ -17,8 +17,8 @@ use crate::core::mcp::client::{
 };
 use crate::core::mcp::config::{
     load_capabilities_cache, load_servers_config, parse_import_json, save_capabilities_cache,
-    save_servers_config, CachedPromptInfo, CachedResourceInfo, McpCacheFile, McpImportItemResult,
-    McpServerConfig, McpServersFile, McpToolHints, McpTransportKind,
+    save_servers_config, CachedPromptInfo, CachedResourceInfo, McpAuthBridge, McpCacheFile,
+    McpImportItemResult, McpServerConfig, McpServersFile, McpToolHints, McpTransportKind,
 };
 use crate::core::mcp::naming::{validate_server_name, McpToolNameMap};
 pub use crate::infra::types::events::McpServerStatus;
@@ -823,6 +823,34 @@ impl McpManager {
         self.emit_status(server_name).await;
     }
 
+    /// 停止所有绑定了指定凭据桥接来源（如 GitHub 登录态）的运行中 MCP 实例，确保登出后权限即时回收
+    pub async fn stop_servers_by_auth_bridge(&self, bridge: McpAuthBridge) -> usize {
+        let matched_names: Vec<String> = self
+            .configs
+            .read()
+            .await
+            .mcp_servers
+            .iter()
+            .filter(|(_, cfg)| cfg.auth_bridge == Some(bridge))
+            .map(|(name, _)| name.clone())
+            .collect();
+
+        let mut stopped = 0;
+        for name in matched_names {
+            let key = InstanceKey::global(&name);
+            let is_running = self.instances.read().await.contains_key(&key);
+            if is_running {
+                if let Some(rt) = self.runtimes.read().await.get(&name) {
+                    rt.logs
+                        .push("[auth] 关联账号已退出登录，自动停止依赖桥接令牌的 MCP 实例");
+                }
+                self.stop_server(&name, McpServerStatus::Idle).await;
+                stopped += 1;
+            }
+        }
+        stopped
+    }
+
     /// 供 Agent 的 `ConnectMcpServer` 工具使用：若未连接则拉起并建缓存；若已就绪则直接复用不重杀进程
     pub async fn connect_or_refresh_server(
         &self,
@@ -1120,6 +1148,7 @@ mod tests {
             call_timeout_sec: 10,
             isolation: Default::default(),
             disabled_tools: vec![],
+            auth_bridge: None,
         }
     }
 
@@ -1306,5 +1335,49 @@ mod tests {
         drop(inst);
         mgr.shutdown_all().await;
         handle.abort();
+    }
+
+    #[tokio::test]
+    async fn stop_servers_by_auth_bridge_stops_only_matching_instances() {
+        let mgr = McpManager::new();
+        let now = Instant::now();
+        let (gh_inst, h1) = inject_running_server(&mgr, "github", 30, now).await;
+        drop(gh_inst);
+        let (local_inst, h2) = inject_running_server(&mgr, "local_fs", 30, now).await;
+
+        // 仅给 github 实例打上 GitHub 令牌桥接标记
+        mgr.configs
+            .write()
+            .await
+            .mcp_servers
+            .get_mut("github")
+            .unwrap()
+            .auth_bridge = Some(McpAuthBridge::Github);
+
+        let stopped = mgr.stop_servers_by_auth_bridge(McpAuthBridge::Github).await;
+        assert_eq!(stopped, 1);
+        assert!(
+            !mgr.instances
+                .read()
+                .await
+                .contains_key(&InstanceKey::global("github")),
+            "退出 GitHub 登录后应立即停止桥接实例"
+        );
+        assert_eq!(
+            mgr.get_server_summary("github").await.unwrap().status,
+            McpServerStatus::Idle
+        );
+        assert!(
+            mgr.instances
+                .read()
+                .await
+                .contains_key(&InstanceKey::global("local_fs")),
+            "未绑定 GitHub 桥接的本地服务不受影响"
+        );
+
+        drop(local_inst);
+        mgr.shutdown_all().await;
+        h1.abort();
+        h2.abort();
     }
 }

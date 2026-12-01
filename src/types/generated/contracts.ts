@@ -1112,6 +1112,8 @@ export type UserQuestionAnswerItem = { questionId: string, selectedOptions: Arra
 
 export type McpIsolation = "global" | "session";
 
+export type McpAuthBridge = "github";
+
 export type McpTransportKind = "stdio" | "streamable_http";
 
 export type McpToolHints = { readOnlyHint?: boolean, destructiveHint?: boolean, idempotentHint?: boolean, openWorldHint?: boolean, };
@@ -1172,7 +1174,11 @@ idleTimeoutMin: number,
 /**
  * 被用户单独关闭的原始工具名列表
  */
-disabledTools: Array<string>, };
+disabledTools: Array<string>,
+/**
+ * 可选凭据自动桥接来源（如 `"github"`），避免在 `data/mcp-servers.json` 中明文存放个人访问令牌
+ */
+authBridge?: McpAuthBridge, };
 
 export type McpServerStatus = "disabled" | "idle" | "starting" | "ready" | "failed" | "stopped";
 
@@ -1540,6 +1546,64 @@ emailScope?: string | null,
  */
 configured: boolean, };
 
+export type GitMergeStatus = "merged" | "upToDate" | "conflicted";
+
+export type GitMergeResult = { status: GitMergeStatus, message: string, conflictedFiles: Array<string>, summary: GitRepoSummary, };
+
+export type GitStashItem = {
+/**
+ * 储藏索引号（对应 `stash@{index}`）
+ */
+index: number,
+/**
+ * 完整引用名（如 `stash@{0}`）
+ */
+refName: string,
+/**
+ * 创建该储藏时所在的分支名
+ */
+branch: string,
+/**
+ * 储藏说明摘要
+ */
+message: string,
+/**
+ * 创建时间戳（Unix 秒）
+ */
+timestamp: number,
+/**
+ * 储藏中包含的改动文件总数（含 `-u` 未跟踪新文件）
+ */
+fileCount: number,
+/**
+ * 储藏内总新增行数
+ */
+additions: number,
+/**
+ * 储藏内总删除行数
+ */
+deletions: number,
+/**
+ * 前若干个代表性改动文件路径（用于列表卡片快速辨认）
+ */
+sampleFiles: Array<string>, };
+
+export type GitStashDetail = { stash: GitStashItem, files: Array<GitCommitFile>, };
+
+export type GitCommitMessageDraft = {
+/**
+ * 生成的规范提交信息全文
+ */
+message: string,
+/**
+ * 本次实际调用的模型标识
+ */
+model: string,
+/**
+ * 是否仅基于暂存区变更生成（false 表示基于工作区全部未提交改动）
+ */
+stagedOnly: boolean, };
+
 export type GitOpResult = { message: string, summary: GitRepoSummary, };
 
 export type GitHubEmailItem = {
@@ -1642,6 +1706,44 @@ customClientId: boolean,
  */
 hasRepoScope: boolean, };
 
+export type GitHubRepoItem = { id: number,
+/**
+ * 仓库短名（如 `JarvisAgent`）
+ */
+name: string,
+/**
+ * 仓库全名（如 `myismu/JarvisAgent`）
+ */
+fullName: string,
+/**
+ * 仓库简介
+ */
+description: string,
+/**
+ * 是否为私有仓库
+ */
+isPrivate: boolean,
+/**
+ * 默认分支名（如 `master` / `main`）
+ */
+defaultBranch: string,
+/**
+ * HTTPS 克隆地址（不含令牌）
+ */
+cloneUrl: string,
+/**
+ * GitHub 网页主页地址
+ */
+htmlUrl: string,
+/**
+ * 主要编程语言（可选）
+ */
+language?: string | null,
+/**
+ * 最近推送/更新时间（ISO 8601 字符串）
+ */
+updatedAt: string, };
+
 export type GitHubPublishResult = {
 /**
  * 仓库全名（如 `myismu/test`）
@@ -1675,6 +1777,226 @@ message: string,
  * 发布操作完成后的最新本地仓库摘要
  */
 summary: GitRepoSummary, };
+
+export type GitHubRepoRef = {
+/**
+ * 仓库所有者（用户名或组织名，如 `myismu`）
+ */
+owner: string,
+/**
+ * 仓库名称（如 `JarvisAgent`）
+ */
+repo: string,
+/**
+ * 仓库全名（`owner/repo`）
+ */
+fullName: string,
+/**
+ * 检测到的默认主分支名（如 `main` 或 `master`）
+ */
+defaultBranch: string,
+/**
+ * 原始远程 URL
+ */
+remoteUrl: string, };
+
+export type GitHubPrDraft = {
+/**
+ * 推荐 PR 标题
+ */
+title: string,
+/**
+ * 推荐 PR 正文描述（Markdown 格式）
+ */
+body: string,
+/**
+ * 实际调用的模型标识
+ */
+model: string, };
+
+export type GitHubPrSummary = {
+/**
+ * PR 编号（如 42）
+ */
+number: number,
+/**
+ * PR 标题
+ */
+title: string,
+/**
+ * 状态（`"open"` / `"closed"`）
+ */
+state: string,
+/**
+ * 是否为草稿 PR
+ */
+draft: boolean,
+/**
+ * 是否已合并
+ */
+merged: boolean,
+/**
+ * 发起者登录名
+ */
+authorLogin: string,
+/**
+ * 发起者头像 URL
+ */
+authorAvatar: string,
+/**
+ * 所属仓库全名（`owner/repo`）
+ */
+repoFullName: string,
+/**
+ * 源分支名（head）
+ */
+headBranch: string,
+/**
+ * 目标分支名（base）
+ */
+baseBranch: string,
+/**
+ * GitHub 网页地址
+ */
+htmlUrl: string,
+/**
+ * 最近更新时间（ISO 8601）
+ */
+updatedAt: string,
+/**
+ * 新增行数
+ */
+additions: number,
+/**
+ * 删除行数
+ */
+deletions: number,
+/**
+ * 变更文件数
+ */
+changedFiles: number, };
+
+export type GitHubPrFile = {
+/**
+ * 相对仓库根目录的文件路径
+ */
+filename: string,
+/**
+ * 变更类型（`"added"` / `"modified"` / `"removed"` / `"renamed"` 等）
+ */
+status: string,
+/**
+ * 新增行数
+ */
+additions: number,
+/**
+ * 删除行数
+ */
+deletions: number,
+/**
+ * GitHub 返回的单文件 unified diff 补丁片段（二进制或超大文件为空）
+ */
+patch: string, };
+
+export type GitHubPrComment = { id: number, authorLogin: string, authorAvatar: string, body: string, createdAt: string,
+/**
+ * 行级评审评论关联的文件路径（普通评论为 None）
+ */
+path?: string | null,
+/**
+ * 行级评审评论关联的新文件行号（普通评论为 None）
+ */
+line?: number | null, };
+
+export type GitHubPrDetail = { summary: GitHubPrSummary, body: string, files: Array<GitHubPrFile>, comments: Array<GitHubPrComment>, reviewComments: Array<GitHubPrComment>, };
+
+export type AiReviewSeverity = "critical" | "warning" | "suggestion";
+
+export type AiReviewFinding = { severity: AiReviewSeverity,
+/**
+ * 问题所在文件路径
+ */
+file: string,
+/**
+ * 问题所在新文件行号（可选）
+ */
+line?: number | null,
+/**
+ * 简短问题标题
+ */
+title: string,
+/**
+ * 详细原因与风险说明
+ */
+explanation: string,
+/**
+ * 具体修复建议或示例思路
+ */
+suggestedFix: string, };
+
+export type AiPrReviewResult = {
+/**
+ * 整体审查结论概述
+ */
+summary: string,
+/**
+ * 按严重级别排序的问题清单
+ */
+findings: Array<AiReviewFinding>,
+/**
+ * 本次执行审查的主模型标识
+ */
+model: string, };
+
+export type GitHubInlineReviewComment = { path: string, line: number, body: string, };
+
+export type GitHubIssueLabel = { name: string,
+/**
+ * 6 位十六进制颜色码（不含 `#`）
+ */
+color: string,
+/**
+ * 标签用途说明（由 GitHub 仓库标签配置返回，可选）
+ */
+description?: string | null, };
+
+export type GitHubIssueSummary = { number: number, title: string, state: string, authorLogin: string, authorAvatar: string, assignees: Array<string>, labels: Array<GitHubIssueLabel>, commentsCount: number, htmlUrl: string, updatedAt: string,
+/**
+ * 根据编号与标签自动推荐的规范本地分支名（如 `fix/issue-42`）
+ */
+suggestedBranch: string, };
+
+export type GitHubIssueDetail = { summary: GitHubIssueSummary, body: string, comments: Array<GitHubPrComment>, };
+
+export type GitHubIssueDraft = { title: string, body: string,
+/**
+ * AI 推荐的标签列表（小写标准标签名，如 `bug` / `enhancement`）
+ */
+suggestedLabels: Array<string>,
+/**
+ * 本次执行起草的模型标识
+ */
+model: string, };
+
+export type GitHubWorkflowRun = { id: number, name: string, displayTitle: string, headBranch: string,
+/**
+ * 运行态：`"queued"` / `"in_progress"` / `"completed"`
+ */
+status: string,
+/**
+ * 完成结论：`"success"` / `"failure"` / `"cancelled"` / `"skipped"` 等
+ */
+conclusion?: string | null, htmlUrl: string, createdAt: string, updatedAt: string, runNumber: number, };
+
+export type GitHubWorkflowJobStep = { name: string, status: string, conclusion?: string | null, number: number, };
+
+export type GitHubWorkflowJob = { id: number, name: string, status: string, conclusion?: string | null, htmlUrl: string, steps: Array<GitHubWorkflowJobStep>, };
+
+export type GitHubFailedJobLog = { runId: number, jobId: number, jobName: string, failedSteps: Array<string>, logExcerpt: string, htmlUrl: string, };
+
+export type GitHubReleaseNotesDraft = { title: string, body: string, previousTag?: string | null, model: string, };
+
+export type GitHubReleaseResult = { id: number, tagName: string, name: string, htmlUrl: string, draft: boolean, prerelease: boolean, };
 
 export type GitHubAuthChangedEvent = {
 /**

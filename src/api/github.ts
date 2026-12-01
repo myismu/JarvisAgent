@@ -1,14 +1,20 @@
 /**
- * # github.ts — GitHub 账号认证与仓库发布强类型 IPC API
+ * # github.ts — GitHub 账号认证、仓库发布与克隆强类型 IPC API
  *
- * 封装与 Rust `command/github.rs` 对应的全部 7 个 Tauri 命令，供 `useGitHubStore` 与相关 UI 组件调用。
+ * 封装与 Rust `command/github.rs` 对应的全部 GitHub Tauri 命令，供 `useGitHubStore` 与相关 UI 组件调用。
  *
  * ## Key Exports
  * - `githubGetAuthState()` / `githubSetClientId()`
  * - `githubStartDeviceLogin()` / `githubCancelDeviceLogin()`
  * - `githubRefreshProfile()` / `githubLogout()`
- * - `githubPublishRepo()` / `githubOpenUrl()`
+ * - `githubPublishRepo()` / `githubListRepos()` / `githubCloneRepo()` / `githubOpenUrl()`
+ * - `githubParseRepoFromDir()` / `githubGeneratePrDraft()` / `githubCreatePr()`
+ * - `githubListPrs()` / `githubGetPrDetail()` / `githubAiReviewPr()` / `githubSubmitPrReview()`
+ * - `githubListIssues()` / `githubGetIssueDetail()` / `githubListRepoLabels()` / `githubGenerateIssueDraft()` / `githubCreateIssue()`
+ * - `githubListWorkflowRuns()` / `githubGetFailedJobLogs()`
+ * - `githubGenerateReleaseNotes()` / `githubCreateRelease()`
  */
+import type { GitHubInlineReviewComment } from "../types";
 import { invokeTyped } from "./commands";
 
 export const githubGetAuthState = () => invokeTyped("github_get_auth_state");
@@ -31,4 +37,137 @@ export const githubPublishRepo = (
   isPrivate: boolean,
 ) => invokeTyped("github_publish_repo", { workingDir, name, description, isPrivate });
 
+export const githubListRepos = (query?: string | null, page = 1, perPage = 50) =>
+  invokeTyped("github_list_repos", { query: query ?? null, page, perPage });
+
+export const githubCloneRepo = (
+  cloneUrl: string,
+  parentDir: string,
+  folderName?: string | null,
+) => invokeTyped("github_clone_repo", { cloneUrl, parentDir, folderName: folderName ?? null });
+
 export const githubOpenUrl = (url: string) => invokeTyped("github_open_url", { url });
+
+export const githubParseRepoFromDir = (workingDir: string) =>
+  invokeTyped("github_parse_repo_from_dir", { workingDir });
+
+export const githubGeneratePrDraft = (workingDir: string, baseBranch: string) =>
+  invokeTyped("github_generate_pr_draft", { workingDir, baseBranch });
+
+export const githubCreatePr = (
+  workingDir: string,
+  title: string,
+  body: string,
+  headBranch: string,
+  baseBranch: string,
+  draft: boolean,
+) =>
+  invokeTyped("github_create_pr", {
+    workingDir,
+    title,
+    body,
+    headBranch,
+    baseBranch,
+    draft,
+  });
+
+export const githubListPrs = (scope: "created" | "review_requested" | "repo", repoFullName?: string | null) =>
+  invokeTyped("github_list_prs", { scope, repoFullName: repoFullName ?? null });
+
+export const githubGetPrDetail = (owner: string, repo: string, number: number) =>
+  invokeTyped("github_get_pr_detail", { owner, repo, number });
+
+export const githubAiReviewPr = (
+  owner: string,
+  repo: string,
+  number: number,
+  focusPrompt?: string | null,
+) => invokeTyped("github_ai_review_pr", { owner, repo, number, focusPrompt: focusPrompt ?? null });
+
+export const githubSubmitPrReview = (
+  owner: string,
+  repo: string,
+  number: number,
+  event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES",
+  body: string,
+  inlineComments: GitHubInlineReviewComment[],
+) =>
+  invokeTyped("github_submit_pr_review", {
+    owner,
+    repo,
+    number,
+    event,
+    body,
+    inlineComments,
+  });
+
+export const githubListIssues = (
+  owner: string,
+  repo: string,
+  state?: "open" | "closed" | "all" | null,
+  assignee?: string | null,
+) => invokeTyped("github_list_issues", { owner, repo, state: state ?? "open", assignee: assignee ?? null });
+
+export const githubGetIssueDetail = (owner: string, repo: string, number: number) =>
+  invokeTyped("github_get_issue_detail", { owner, repo, number });
+
+export const githubListRepoLabels = (owner: string, repo: string) =>
+  invokeTyped("github_list_repo_labels", { owner, repo });
+
+export const githubGenerateIssueDraft = (
+  workingDir: string | null,
+  rawIdea: string,
+  kind: "bug" | "feature" | "improvement",
+  availableLabels?: string[] | null,
+) =>
+  invokeTyped("github_generate_issue_draft", {
+    workingDir,
+    rawIdea,
+    kind,
+    availableLabels: availableLabels ?? null,
+  });
+
+export const githubCreateIssue = (
+  owner: string,
+  repo: string,
+  title: string,
+  body: string,
+  labels: string[],
+  assignToSelf: boolean,
+) => invokeTyped("github_create_issue", { owner, repo, title, body, labels, assignToSelf });
+
+export const githubListWorkflowRuns = (owner: string, repo: string, branch?: string | null) =>
+  invokeTyped("github_list_workflow_runs", { owner, repo, branch: branch ?? null });
+
+export const githubGetFailedJobLogs = (owner: string, repo: string, runId: number) =>
+  invokeTyped("github_get_failed_job_logs", { owner, repo, runId });
+
+export const githubGenerateReleaseNotes = (
+  workingDir: string,
+  targetTag: string,
+  previousTag?: string | null,
+) =>
+  invokeTyped("github_generate_release_notes", {
+    workingDir,
+    targetTag,
+    previousTag: previousTag ?? null,
+  });
+
+export const githubCreateRelease = (
+  owner: string,
+  repo: string,
+  tagName: string,
+  title: string,
+  body: string,
+  draft: boolean,
+  prerelease: boolean,
+) =>
+  invokeTyped("github_create_release", {
+    owner,
+    repo,
+    tagName,
+    title,
+    body,
+    draft,
+    prerelease,
+  });

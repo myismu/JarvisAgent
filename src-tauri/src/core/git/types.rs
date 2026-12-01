@@ -9,6 +9,9 @@
 //! - `GitBranchItem` / `GitRefsResponse`: 分支与标签列表数据结构
 //! - `GitLogCommit` / `GitLogResponse` / `GitCommitFile` / `GitCommitDetail`: 历史图与提交详情
 //! - `GitIdentity` / `GitIdentityScope`: Git 提交者身份配置与作用域
+//! - `GitMergeStatus` / `GitMergeResult`: 分支合并结果与冲突文件明细
+//! - `GitStashItem` / `GitStashDetail`: 工作区储藏（Stash）摘要与文件详情
+//! - `GitCommitMessageDraft`: AI 生成的提交信息草稿
 //! - `GitOpResult`: 写操作（提交/切分支/推送等）统一返回体
 
 use serde::{Deserialize, Serialize};
@@ -239,4 +242,76 @@ pub struct GitIdentity {
 pub struct GitOpResult {
     pub message: String,
     pub summary: GitRepoSummary,
+}
+
+/// 分支合并执行结果状态
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub enum GitMergeStatus {
+    /// 已成功合并（含快进合并与三路合并）
+    Merged,
+    /// 当前分支已包含目标分支全部提交，无需合并
+    UpToDate,
+    /// 合并产生冲突，需解决冲突或放弃合并
+    Conflicted,
+}
+
+/// 分支合并结果回执（含冲突文件清单与最新仓库摘要）
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitMergeResult {
+    pub status: GitMergeStatus,
+    pub message: String,
+    pub conflicted_files: Vec<String>,
+    pub summary: GitRepoSummary,
+}
+
+/// 单条工作区储藏（`git stash`）条目
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitStashItem {
+    /// 储藏索引号（对应 `stash@{index}`）
+    pub index: u32,
+    /// 完整引用名（如 `stash@{0}`）
+    pub ref_name: String,
+    /// 创建该储藏时所在的分支名
+    pub branch: String,
+    /// 储藏说明摘要
+    pub message: String,
+    /// 创建时间戳（Unix 秒）
+    #[ts(type = "number")]
+    pub timestamp: i64,
+    /// 储藏中包含的改动文件总数（含 `-u` 未跟踪新文件）
+    pub file_count: u32,
+    /// 储藏内总新增行数
+    pub additions: u32,
+    /// 储藏内总删除行数
+    pub deletions: u32,
+    /// 前若干个代表性改动文件路径（用于列表卡片快速辨认）
+    pub sample_files: Vec<String>,
+}
+
+/// 单条工作区储藏完整详情（元数据 + 全部改动文件清单，含 `-u` 未跟踪新文件）
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitStashDetail {
+    pub stash: GitStashItem,
+    pub files: Vec<GitCommitFile>,
+}
+
+/// AI 生成的 Git 提交信息草稿
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitCommitMessageDraft {
+    /// 生成的规范提交信息全文
+    pub message: String,
+    /// 本次实际调用的模型标识
+    pub model: String,
+    /// 是否仅基于暂存区变更生成（false 表示基于工作区全部未提交改动）
+    pub staged_only: bool,
 }

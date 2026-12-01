@@ -40,6 +40,9 @@ import { useSessionStore } from "../../stores/session";
 import { useChatStore } from "../../stores/chat";
 import { usePermissionStore } from "../../stores/permission";
 import { useAppViewStore } from "../../stores/appView";
+import { useGitStore } from "../../stores/git";
+import { useGitHubStore } from "../../stores/github";
+import { normalizeDirPath } from "../useProjectChatDispatch";
 import { useAgentEvents } from "../useAgentEvents";
 import { loadSessionThinking } from "../useThinkingMode";
 import { useWindow } from "../useWindow";
@@ -57,6 +60,8 @@ export function useSessionSidebar() {
   // 待决策权限是「会话级」数据，侧边栏要据此把运行点切成琥珀色
   const perm = usePermissionStore();
   const appView = useAppViewStore();
+  const gitStore = useGitStore();
+  const githubStore = useGitHubStore();
   const events = useAgentEvents();
   const { notifyMonitorSessionChanged } = useWindow();
   const prefs = usePreferences();
@@ -225,12 +230,53 @@ export function useSessionSidebar() {
     }
   };
 
+  // 自动将 Git 工作台的目录与已注册项目名称保持对齐（涵盖返回对话重同步、切会话、项目重命名等路径）
+  watch(
+    [() => gitStore.workingDir, projects],
+    ([dir, list]) => {
+      if (!dir) return;
+      const matched = list.find(
+        (p) => normalizeDirPath(p.path) === normalizeDirPath(dir),
+      );
+      if (matched && gitStore.workingDirLabel !== matched.name) {
+        gitStore.setWorkingDirLabel(matched.name);
+      }
+    },
+    { immediate: true },
+  );
+
   const loadProjects = async () => {
     try {
       projects.value = await listProjects();
     } catch (err) {
       console.error("加载项目列表失败:", err);
     }
+  };
+
+  /** 判断指定项目是否为当前 Git 工作台正在查看的仓库 */
+  const isGitActiveProject = (project: ProjectMeta): boolean =>
+    appView.isGitView &&
+    normalizeDirPath(gitStore.workingDir) === normalizeDirPath(project.path);
+
+  /** 判断指定项目是否为当前聊天会话绑定的工作区项目 */
+  const isChatActiveProject = (project: ProjectMeta): boolean =>
+    appView.isChatView &&
+    normalizeDirPath(sessionStore.workingDirectory) === normalizeDirPath(project.path);
+
+  /** 直接从侧边栏项目行打开该项目的 Git 工作台（无需先切会话，也不打断当前进行中对话） */
+  const openProjectGit = async (project: ProjectMeta, event?: Event) => {
+    event?.stopPropagation();
+    const syncTask = Promise.all([
+      gitStore.syncWorkingDir(project.path, project.name),
+      githubStore.detectRepoFromDir(project.path),
+    ]);
+    // 从非 Git 视图进入时先等待轻量摘要就绪再挂载 GitView，避免闪现上一个项目的状态
+    if (!appView.isGitView) {
+      await syncTask;
+      appView.showGit();
+      return;
+    }
+    await syncTask;
   };
 
   const loadArchivedCount = async () => {
@@ -354,14 +400,19 @@ export function useSessionSidebar() {
     await prepareNewSession(null);
   };
 
+  /** 统一激活已注册的项目元数据：刷新侧边栏列表并切换到该项目的新对话工作区 */
+  const openProjectByMeta = async (project: ProjectMeta) => {
+    await loadAll();
+    await prepareNewSession(project.id);
+    sessionStore.workingDirectory = project.path;
+  };
+
   const openProject = async () => {
     const dir = await pickDirectory();
     if (!dir) return;
     try {
       const project = await openProjectApi(dir);
-      await loadAll();
-      await prepareNewSession(project.id);
-      sessionStore.workingDirectory = project.path;
+      await openProjectByMeta(project);
     } catch (err) {
       console.error("打开项目失败:", err);
       showSessionActionMessage(t("sidebar.newError", { error: formatErrorMessage(err) }), "error");
@@ -628,6 +679,9 @@ export function useSessionSidebar() {
     formatSessionTokens,
     openArchive,
     openExtensions,
+    openProjectGit,
+    isGitActiveProject,
+    isChatActiveProject,
     startRenameSession,
     cancelRenameSession,
     submitRenameSession,
@@ -636,6 +690,7 @@ export function useSessionSidebar() {
     submitRenameProject,
     createNewSession,
     openProject,
+    openProjectByMeta,
     createProjectSession,
     deleteProject,
     switchToSession,

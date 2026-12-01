@@ -24,6 +24,7 @@ import { useChatStore } from "./stores/chat";
 import { useAgentStore } from "./stores/agent";
 import { useAppViewStore } from "./stores/appView";
 import { useGitStore } from "./stores/git";
+import { useGitHubStore } from "./stores/github";
 
 import TitleBar from "./components/layout/TitleBar.vue";
 import Sidebar from "./components/layout/Sidebar.vue";
@@ -38,6 +39,7 @@ import UpdatePrompt from "./components/common/UpdatePrompt.vue";
 import UpdateBanner from "./components/common/UpdateBanner.vue";
 import SettingsPanel from "./components/settings/SettingsPanel.vue";
 import { useUpdater } from "./composables/useUpdater";
+import { normalizeDirPath } from "./composables/useProjectChatDispatch";
 import { showToast } from "./composables/useToast";
 import { extractCommandErrorMessage } from "./utils/commandError";
 // 视图级页面组件：整页接管主内容区（与聊天工作区互斥）
@@ -71,17 +73,36 @@ const chat = useChatStore();
 const agent = useAgentStore();
 const appView = useAppViewStore();
 const git = useGitStore();
+const github = useGitHubStore();
 
-// 随当前会话绑定的项目目录自动探测 Git 信息；切到非 Git 会话时若停留在 Git 视图则自动回到对话
+// 随当前会话绑定的项目目录自动探测 Git 与 GitHub 仓库信息；切到独立会话（无目录）时自动退出 Git 视图
 watch(
   () => session.workingDirectory,
   async (dir) => {
-    await git.syncWorkingDir(dir);
-    if (appView.isGitView && !git.summary?.isRepo) {
+    // 切换项目目录时并行重置本地 Git 与云端 GitHub 状态，杜绝跨项目视图残留
+    const gitSync = git.syncWorkingDir(dir);
+    const githubSync = github.detectRepoFromDir(dir);
+    await gitSync;
+    void githubSync;
+    if (appView.isGitView && !dir) {
       appView.showChat();
     }
   },
   { immediate: true },
+);
+
+// 离开 Git 视图（例如在 Git 内临时查看了其他项目后点击「返回对话」）时，自动把标题栏 Git 状态同步回当前对话项目
+watch(
+  () => appView.isGitView,
+  (isGit, prevIsGit) => {
+    if (prevIsGit && !isGit) {
+      const sessionDir = session.workingDirectory;
+      if (normalizeDirPath(git.workingDir) !== normalizeDirPath(sessionDir)) {
+        void git.syncWorkingDir(sessionDir);
+        void github.detectRepoFromDir(sessionDir);
+      }
+    }
+  },
 );
 
 // 每轮 Agent 执行完成后刷新一次 Git 摘要，让标题栏徽标及时体现新增改动数
@@ -114,6 +135,15 @@ const {
 } = useWindow();
 const projectName = computed(() => {
   const dir = session.workingDirectory;
+  if (!dir) return null;
+  const parts = dir.replace(/\\/g, '/').split('/').filter(Boolean);
+  return parts[parts.length - 1] || dir;
+});
+
+/** 标题栏 Git 徽标显示的项目名称（优先采用已注册项目名，回退到当前 Git 目录末段） */
+const gitProjectName = computed(() => {
+  if (git.workingDirLabel) return git.workingDirLabel;
+  const dir = git.workingDir;
   if (!dir) return null;
   const parts = dir.replace(/\\/g, '/').split('/').filter(Boolean);
   return parts[parts.length - 1] || dir;
@@ -295,8 +325,9 @@ onBeforeUnmount(() => {
       <TitleBar
         :sidebar-collapsed="sidebarCollapsed"
         :git-summary="git.summary"
+        :git-project-name="gitProjectName"
         :git-active="appView.isGitView"
-        :can-init-git="!!session.workingDirectory && !git.summary?.isRepo && !git.loadingSummary"
+        :can-init-git="!!git.workingDir && !git.summary?.isRepo && !git.loadingSummary"
         @toggle-sidebar="sidebarCollapsed = !sidebarCollapsed"
         @toggle-git="appView.toggleGit()"
         @init-git="showInitGitConfirm = true"
@@ -410,7 +441,7 @@ onBeforeUnmount(() => {
     <ConfirmModal
       :open="showInitGitConfirm"
       :title="t('git.initConfirmTitle')"
-      :message="t('git.initConfirmMsg', { dir: session.workingDirectory ?? '' })"
+      :message="t('git.initConfirmMsg', { dir: git.workingDir ?? session.workingDirectory ?? '' })"
       :confirm-text="t('git.initConfirmBtn')"
       :cancel-text="t('settings.actions.cancel')"
       :loading="git.busyAction === 'init'"

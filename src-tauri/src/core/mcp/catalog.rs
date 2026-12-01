@@ -311,6 +311,7 @@ mod tests {
                 call_timeout_sec: 60,
                 idle_timeout_min: 30,
                 disabled_tools: vec!["delete_file".to_string()],
+                auth_bridge: None,
             },
         );
 

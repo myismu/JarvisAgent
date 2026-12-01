@@ -189,7 +189,7 @@ watch(() => session.activeSessionId, (next, prev) => {
   });
 });
 
-// 欢迎页快捷指令：一次性草稿，填入后清空并聚焦
+// 欢迎页快捷指令 / Git 审查与自动化联动：一次性草稿，填入后清空并聚焦
 watch(() => session.inputDraft, (draft) => {
   if (!draft) return;
   userInput.value = draft;
@@ -198,7 +198,7 @@ watch(() => session.inputDraft, (draft) => {
     inputRef.value?.focus();
     handleInput();
   });
-});
+}, { immediate: true });
 
 watch(() => chat.rollbackRecalledMessage, (msg) => {
   if (msg) {

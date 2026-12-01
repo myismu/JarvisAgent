@@ -18,6 +18,7 @@ const { closeWindow, minimizeWindow, maximizeWindow } = useWindow();
 defineProps<{
   sidebarCollapsed: boolean;
   gitSummary?: GitRepoSummary | null;
+  gitProjectName?: string | null;
   gitActive?: boolean;
   canInitGit?: boolean;
 }>();
@@ -80,7 +81,14 @@ onBeforeUnmount(() => {
         type="button"
         class="titlebar-git-pill"
         :class="{ active: gitActive, dirty: gitSummary.totalChanges > 0 }"
-        :title="t('git.titlebarTooltip', { branch: gitSummary.branch })"
+        :title="
+          gitProjectName
+            ? t('git.titlebarTooltipWithProject', {
+                project: gitProjectName,
+                branch: gitSummary.branch,
+              })
+            : t('git.titlebarTooltip', { branch: gitSummary.branch })
+        "
         @click="emit('toggle-git')"
       >
         <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -89,6 +97,8 @@ onBeforeUnmount(() => {
           <circle cx="6" cy="18" r="3"></circle>
           <path d="M18 9a9 9 0 0 1-9 9"></path>
         </svg>
+        <span v-if="gitProjectName" class="git-pill-project">{{ gitProjectName }}</span>
+        <span v-if="gitProjectName" class="git-pill-sep" aria-hidden="true">/</span>
         <span class="git-pill-branch">{{ gitSummary.branch }}</span>
         <span v-if="gitSummary.totalChanges > 0" class="git-pill-changes">{{ gitSummary.totalChanges }}</span>
         <span v-if="gitSummary.ahead > 0" class="git-pill-sync up">↑{{ gitSummary.ahead }}</span>
@@ -235,10 +245,25 @@ onBeforeUnmount(() => {
   background: color-mix(in srgb, var(--accent-blue) 10%, transparent);
 }
 
+.git-pill-project {
+  font-weight: 600;
+  color: var(--text-main);
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.git-pill-sep {
+  color: var(--text-faint);
+  font-size: 0.7rem;
+  opacity: 0.7;
+}
+
 .git-pill-branch {
   font-family: var(--font-mono);
   font-weight: 600;
-  max-width: 120px;
+  max-width: 110px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

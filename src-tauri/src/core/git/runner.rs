@@ -5,6 +5,7 @@
 //! ## Key Exports
 //! - `run_git()`: 执行只读或本地写 Git 命令并返回 UTF-8 标准输出
 //! - `run_git_optional()`: 执行查询类 Git 命令（退出码 1 且无错误输出时视为空值，如未配置的 config 键）
+//! - `run_git_output()`: 执行 Git 命令并返回原始 `Output`（供 `git merge` 等需检查非零退出码的场景）
 //! - `run_git_raw()`: 执行 Git 命令并返回原始字节（供 `-z` NUL 分隔输出解析）
 //! - `run_git_network()` / `run_git_network_with_token()`: 执行远程网络同步命令，自动适配 Windows 原生 OpenSSH 与 GitHub HTTPS 临时安全凭据
 //! - `resolve_repo_root()` / `resolve_primary_remote_url()`: 探测仓库根目录与主远程 URL
@@ -80,6 +81,14 @@ pub fn run_git(cwd: &Path, args: &[&str]) -> Result<String, String> {
     cmd.args(args);
     let output = execute_checked(cmd)?;
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// 执行 Git 命令并返回原始进程 `Output`（不因非零退出码自动报错，供 `git merge` 等区分冲突与异常）
+pub fn run_git_output(cwd: &Path, args: &[&str]) -> Result<Output, String> {
+    let mut cmd = build_git_command(cwd, false);
+    cmd.args(args);
+    cmd.output()
+        .map_err(|e| format!("无法执行 git 命令（请确认已安装 Git 并加入 PATH）：{}", e))
 }
 
 /// 执行查询类 Git 命令：退出码 0 返回 `Ok(Some(stdout))`，

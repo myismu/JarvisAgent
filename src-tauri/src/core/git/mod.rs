@@ -7,26 +7,35 @@
 //! - `status::*`: `get_repo_summary()`, `get_status()`, `get_working_diff()`
 //! - `log::*`: `get_refs()`, `get_log()`, `get_commit_detail()`, `get_commit_file_diff()`
 //! - `identity::*`: `get_identity()`, `set_identity()`
-//! - `ops::*`: `init_repo()`, `stage_files()`, `unstage_files()`, `stage_all()`, `unstage_all()`, `discard_file()`, `commit()`, `checkout_branch()`, `create_branch()`, `rename_initial_branch()`, `create_tag()`, `push_tag()`, `delete_tag()`, `push()`, `pull()`, `fetch()`
+//! - `stash::*`: `list_stashes()`, `get_stash_detail()`, `get_stash_file_diff()`, `push_stash()`, `apply_stash()`, `drop_stash()`
+//! - `ai_commit::*`: `generate_commit_message()`
+//! - `ops::*`: `init_repo()`, `stage_files()`, `unstage_files()`, `stage_all()`, `unstage_all()`, `discard_file()`, `commit()`, `checkout_branch()`, `create_branch()`, `rename_initial_branch()`, `rename_branch()`, `delete_branch()`, `merge_branch()`, `abort_merge()`, `create_tag()`, `push_tag()`, `delete_tag()`, `push()`, `pull()`, `fetch()`
 
+pub mod ai_commit;
 pub mod identity;
 pub mod log;
 pub mod ops;
 pub mod runner;
+pub mod stash;
 pub mod status;
 pub mod types;
 
+pub use ai_commit::generate_commit_message;
 pub use identity::{get_identity, set_identity};
 pub use log::{get_commit_detail, get_commit_file_diff, get_log, get_refs};
 pub use ops::{
-    checkout_branch, commit, create_branch, create_tag, delete_tag, discard_file, fetch, init_repo,
-    pull, push, push_tag, rename_initial_branch, stage_all, stage_files, unstage_all,
-    unstage_files,
+    abort_merge, checkout_branch, commit, create_branch, create_tag, delete_branch, delete_tag,
+    discard_file, fetch, init_repo, merge_branch, pull, push, push_tag, rename_branch,
+    rename_initial_branch, stage_all, stage_files, unstage_all, unstage_files,
+};
+pub use stash::{
+    apply_stash, drop_stash, get_stash_detail, get_stash_file_diff, list_stashes, push_stash,
 };
 pub use status::{get_repo_summary, get_status, get_working_diff};
 pub use types::{
-    GitBranchItem, GitCommitDetail, GitCommitFile, GitDiffResponse, GitFileChange, GitIdentity,
-    GitIdentityScope, GitLogCommit, GitLogResponse, GitOpResult, GitRefsResponse, GitRepoSummary,
+    GitBranchItem, GitCommitDetail, GitCommitFile, GitCommitMessageDraft, GitDiffResponse,
+    GitFileChange, GitIdentity, GitIdentityScope, GitLogCommit, GitLogResponse, GitMergeResult,
+    GitMergeStatus, GitOpResult, GitRefsResponse, GitRepoSummary, GitStashDetail, GitStashItem,
     GitStatusResponse,
 };
 
@@ -409,6 +418,271 @@ mod tests {
         let detail = get_commit_detail(&work, &log_res.commits[0].hash).unwrap();
         assert_eq!(detail.files.len(), 1);
         assert_eq!(detail.files[0].path, "test");
+
+        let _ = std::fs::remove_dir_all(&work);
+    }
+
+    #[test]
+    fn branch_lifecycle_rename_merge_conflict_abort_and_delete() {
+        use super::identity::set_identity;
+        use super::log::get_refs;
+        use super::ops::{
+            abort_merge, checkout_branch, commit, create_branch, delete_branch, init_repo,
+            merge_branch, rename_branch, rename_initial_branch,
+        };
+        use super::runner::run_git;
+        use super::types::{GitIdentityScope, GitMergeStatus};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let work = std::env::temp_dir().join(format!(
+            "jarvis_git_branch_lifecycle_{}_{}",
+            std::process::id(),
+            stamp
+        ));
+        std::fs::create_dir_all(&work).unwrap();
+
+        init_repo(&work).unwrap();
+        rename_initial_branch(&work, "main").unwrap();
+        set_identity(
+            &work,
+            "JarvisTest",
+            "test@jarvis.local",
+            GitIdentityScope::Local,
+        )
+        .unwrap();
+
+        std::fs::write(work.join("base.txt"), b"line1\n").unwrap();
+        run_git(&work, &["add", "base.txt"]).unwrap();
+        commit(&work, "init: base").unwrap();
+
+        // 1. 新建分支 -> 重命名 -> 提交 -> 切回 main 合并 -> 再次合并返回 UpToDate
+        create_branch(&work, "feat/old", None, true).unwrap();
+        let renamed = rename_branch(&work, "feat/old", "feat/new").unwrap();
+        assert_eq!(renamed.summary.branch, "feat/new");
+
+        std::fs::write(work.join("feature.txt"), b"hello feature\n").unwrap();
+        run_git(&work, &["add", "feature.txt"]).unwrap();
+        commit(&work, "feat: add feature file").unwrap();
+
+        checkout_branch(&work, "main", false).unwrap();
+        let merge_ok = merge_branch(&work, "feat/new", false).unwrap();
+        assert_eq!(merge_ok.status, GitMergeStatus::Merged);
+        assert!(merge_ok.conflicted_files.is_empty());
+
+        let merge_again = merge_branch(&work, "feat/new", false).unwrap();
+        assert_eq!(merge_again.status, GitMergeStatus::UpToDate);
+
+        // 已合并的分支允许安全删除 (-d)
+        delete_branch(&work, "feat/new", false, false).unwrap();
+        let refs_after_del = get_refs(&work).unwrap();
+        assert!(!refs_after_del
+            .local_branches
+            .iter()
+            .any(|b| b.name == "feat/new"));
+
+        // 2. 构造冲突分支：两分支修改同一文件 -> 合并返回 Conflicted + 冲突文件清单 -> 放弃合并恢复干净
+        create_branch(&work, "feat/conflict", None, true).unwrap();
+        std::fs::write(work.join("base.txt"), b"conflict-from-feature\n").unwrap();
+        run_git(&work, &["add", "base.txt"]).unwrap();
+        commit(&work, "feat: edit base.txt").unwrap();
+
+        checkout_branch(&work, "main", false).unwrap();
+        std::fs::write(work.join("base.txt"), b"conflict-from-main\n").unwrap();
+        run_git(&work, &["add", "base.txt"]).unwrap();
+        commit(&work, "main: edit base.txt").unwrap();
+
+        let conflict_res = merge_branch(&work, "feat/conflict", false).unwrap();
+        assert_eq!(conflict_res.status, GitMergeStatus::Conflicted);
+        assert!(conflict_res
+            .conflicted_files
+            .iter()
+            .any(|f| f == "base.txt"));
+        assert!(conflict_res.summary.conflict_count > 0);
+
+        let aborted = abort_merge(&work).unwrap();
+        assert_eq!(aborted.summary.conflict_count, 0);
+
+        // 3. 未合并分支安全删除 (-d) 必须被 NOT_FULLY_MERGED 拦截，强制删除 (-D) 成功，且禁止删除当前分支
+        let safe_err = delete_branch(&work, "feat/conflict", false, false).unwrap_err();
+        assert!(safe_err.contains("NOT_FULLY_MERGED"));
+
+        delete_branch(&work, "feat/conflict", true, false).unwrap();
+        let del_cur_err = delete_branch(&work, "main", true, false).unwrap_err();
+        assert!(del_cur_err.contains("当前正在使用的分支"));
+
+        let _ = std::fs::remove_dir_all(&work);
+    }
+
+    #[test]
+    fn stash_lifecycle_push_list_apply_pop_and_drop() {
+        use super::identity::set_identity;
+        use super::ops::{commit, init_repo, rename_initial_branch};
+        use super::runner::run_git;
+        use super::stash::{
+            apply_stash, drop_stash, get_stash_detail, get_stash_file_diff, list_stashes,
+            parse_stash_records, push_stash,
+        };
+        use super::status::get_status;
+        use super::types::GitIdentityScope;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        // 1. 纯函数解析校验
+        let parsed = parse_stash_records(
+            "stash@{0}\x1fOn main: 临时保存表单\x1f1700000100\x1e\
+             stash@{1}\x1fWIP on feat/auth: 1234567 init\x1f1700000050\x1e",
+        );
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].index, 0);
+        assert_eq!(parsed[0].branch, "main");
+        assert_eq!(parsed[0].message, "临时保存表单");
+        assert_eq!(parsed[1].index, 1);
+        assert_eq!(parsed[1].branch, "feat/auth");
+
+        // 2. 真实临时仓库全生命周期校验
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let work = std::env::temp_dir().join(format!(
+            "jarvis_git_stash_lifecycle_{}_{}",
+            std::process::id(),
+            stamp
+        ));
+        std::fs::create_dir_all(&work).unwrap();
+
+        init_repo(&work).unwrap();
+        rename_initial_branch(&work, "main").unwrap();
+        set_identity(
+            &work,
+            "JarvisTest",
+            "test@jarvis.local",
+            GitIdentityScope::Local,
+        )
+        .unwrap();
+
+        std::fs::write(work.join("app.txt"), b"v1\n").unwrap();
+        run_git(&work, &["add", "app.txt"]).unwrap();
+        commit(&work, "init: v1").unwrap();
+
+        // 修改已跟踪文件 + 新增未跟踪文件，带 -u 储藏入栈
+        std::fs::write(work.join("app.txt"), b"v2-wip\n").unwrap();
+        std::fs::write(work.join("draft.txt"), b"untracked draft\n").unwrap();
+
+        let pushed = push_stash(&work, Some("WIP: 调试草稿"), true).unwrap();
+        assert_eq!(pushed.summary.total_changes, 0);
+        assert!(!work.join("draft.txt").exists());
+
+        let list = list_stashes(&work).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].index, 0);
+        assert!(list[0].message.contains("WIP: 调试草稿"));
+        // 列表摘要应同时统计已跟踪修改与 `-u` 未跟踪新文件
+        assert_eq!(list[0].file_count, 2);
+        assert_eq!(list[0].additions, 2);
+        assert_eq!(list[0].deletions, 1);
+        assert!(list[0].sample_files.iter().any(|p| p == "app.txt"));
+        assert!(list[0].sample_files.iter().any(|p| p == "draft.txt"));
+
+        // 详情接口应同时返回已跟踪文件（M）与未跟踪新建文件（A），且均可读取精确 Diff
+        let detail = get_stash_detail(&work, 0).unwrap();
+        assert_eq!(detail.files.len(), 2);
+        let tracked_entry = detail.files.iter().find(|f| f.path == "app.txt").unwrap();
+        assert_eq!(tracked_entry.status, "M");
+        let untracked_entry = detail.files.iter().find(|f| f.path == "draft.txt").unwrap();
+        assert_eq!(untracked_entry.status, "A");
+
+        let tracked_diff = get_stash_file_diff(&work, 0, "app.txt").unwrap();
+        assert!(tracked_diff.diff.contains("+v2-wip"));
+        let untracked_diff = get_stash_file_diff(&work, 0, "draft.txt").unwrap();
+        assert!(untracked_diff.diff.contains("+untracked draft"));
+
+        // apply（保留条目）后变更恢复且储藏仍在
+        apply_stash(&work, 0, false).unwrap();
+        assert!(work.join("draft.txt").exists());
+        assert_eq!(list_stashes(&work).unwrap().len(), 1);
+
+        // 清理工作区再 pop（恢复并移除条目）
+        run_git(&work, &["checkout", "--", "app.txt"]).unwrap();
+        std::fs::remove_file(work.join("draft.txt")).unwrap();
+        apply_stash(&work, 0, true).unwrap();
+        assert!(work.join("draft.txt").exists());
+        assert!(list_stashes(&work).unwrap().is_empty());
+
+        // 再存一条后 drop 丢弃
+        push_stash(&work, Some("待丢弃草稿"), true).unwrap();
+        assert_eq!(list_stashes(&work).unwrap().len(), 1);
+        drop_stash(&work, 0).unwrap();
+        assert!(list_stashes(&work).unwrap().is_empty());
+        assert_eq!(get_status(&work).unwrap().summary.total_changes, 0);
+
+        let _ = std::fs::remove_dir_all(&work);
+    }
+
+    #[test]
+    fn ai_commit_message_sanitizer_and_diff_context() {
+        use super::ai_commit::{build_commit_diff_context, sanitize_commit_message};
+        use super::identity::set_identity;
+        use super::ops::{commit, init_repo, rename_initial_branch};
+        use super::runner::run_git;
+        use super::types::GitIdentityScope;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        assert_eq!(
+            sanitize_commit_message("```gitcommit\nfeat(git): 新增分支删除功能\n```"),
+            "feat(git): 新增分支删除功能"
+        );
+        assert_eq!(
+            sanitize_commit_message("\"fix: 修复空仓库判断\"\r\n"),
+            "fix: 修复空仓库判断"
+        );
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let work = std::env::temp_dir().join(format!(
+            "jarvis_git_ai_commit_ctx_{}_{}",
+            std::process::id(),
+            stamp
+        ));
+        std::fs::create_dir_all(&work).unwrap();
+
+        init_repo(&work).unwrap();
+        rename_initial_branch(&work, "main").unwrap();
+        set_identity(
+            &work,
+            "JarvisTest",
+            "test@jarvis.local",
+            GitIdentityScope::Local,
+        )
+        .unwrap();
+
+        std::fs::write(work.join("src.rs"), b"fn a() {}\n").unwrap();
+        std::fs::write(work.join("pnpm-lock.yaml"), b"lockfileVersion: '9.0'\n").unwrap();
+        run_git(&work, &["add", "."]).unwrap();
+        commit(&work, "init").unwrap();
+
+        // 修改业务代码与锁文件：上下文应包含业务代码 diff，跳过锁文件大段正文噪音
+        std::fs::write(work.join("src.rs"), b"fn a() { println!(\"ok\"); }\n").unwrap();
+        std::fs::write(
+            work.join("pnpm-lock.yaml"),
+            b"lockfileVersion: '9.0'\nNOISY_LOCK_TOKEN_SHOULD_SKIP\n",
+        )
+        .unwrap();
+        let (ctx_work, staged_only) = build_commit_diff_context(&work).unwrap();
+        assert!(!staged_only);
+        assert!(ctx_work.contains("println!"));
+        assert!(!ctx_work.contains("NOISY_LOCK_TOKEN_SHOULD_SKIP"));
+
+        // 暂存 src.rs 后应进入 staged_only=true 模式
+        run_git(&work, &["add", "src.rs"]).unwrap();
+        let (ctx_staged, staged_flag) = build_commit_diff_context(&work).unwrap();
+        assert!(staged_flag);
+        assert!(ctx_staged.contains("println!"));
 
         let _ = std::fs::remove_dir_all(&work);
     }

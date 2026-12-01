@@ -1,7 +1,7 @@
 /**
  * # commands.ts — 前端强类型 Tauri IPC 命令契约层
  *
- * 集中定义 Rust 后端全部 140 个 `#[tauri::command]` 的「命令名 -> 入参类型 -> 返回类型」映射表 `CommandMap`，
+ * 集中定义 Rust 后端全部 `#[tauri::command]` 的「命令名 -> 入参类型 -> 返回类型」映射表 `CommandMap`，
  * 所有跨端 DTO 直接复用 `src/types`（由 Rust 侧 `ts-rs` 自动生成），并提供 `invokeTyped()` 统一调用入口。
  *
  * ## Key Exports
@@ -23,6 +23,7 @@ import type {
   AgentRun,
   AgentRunLoopEvent,
   AgentSandbox,
+  AiPrReviewResult,
   AppConfig,
   BackgroundTask,
   BatchOpResult,
@@ -33,16 +34,34 @@ import type {
   ConflictResolution,
   CustomWindowState,
   GitCommitDetail,
+  GitCommitMessageDraft,
   GitDiffResponse,
   GitHubAuthState,
   GitHubDeviceFlowView,
+  GitHubFailedJobLog,
+  GitHubInlineReviewComment,
+  GitHubIssueDetail,
+  GitHubIssueDraft,
+  GitHubIssueLabel,
+  GitHubIssueSummary,
+  GitHubPrDetail,
+  GitHubPrDraft,
+  GitHubPrSummary,
   GitHubPublishResult,
+  GitHubReleaseNotesDraft,
+  GitHubReleaseResult,
+  GitHubRepoItem,
+  GitHubRepoRef,
+  GitHubWorkflowRun,
   GitIdentity,
   GitIdentityScope,
   GitLogResponse,
+  GitMergeResult,
   GitOpResult,
   GitRefsResponse,
   GitRepoSummary,
+  GitStashDetail,
+  GitStashItem,
   GitStatusResponse,
   ImageCompressConfig,
   JarvisResult,
@@ -534,6 +553,10 @@ export interface CommandMap {
     result: GitOpResult;
   };
   git_commit: { args: { workingDir: string; message: string }; result: GitOpResult };
+  git_generate_commit_message: {
+    args: { workingDir: string };
+    result: GitCommitMessageDraft;
+  };
   git_checkout_branch: {
     args: { workingDir: string; branch: string; isRemote: boolean };
     result: GitOpResult;
@@ -551,6 +574,34 @@ export interface CommandMap {
     args: { workingDir: string; name: string };
     result: GitOpResult;
   };
+  git_rename_branch: {
+    args: { workingDir: string; oldName: string; newName: string };
+    result: GitOpResult;
+  };
+  git_delete_branch: {
+    args: { workingDir: string; name: string; force: boolean; deleteRemote: boolean };
+    result: GitOpResult;
+  };
+  git_merge_branch: {
+    args: { workingDir: string; sourceBranch: string; noFf: boolean };
+    result: GitMergeResult;
+  };
+  git_abort_merge: { args: { workingDir: string }; result: GitOpResult };
+  git_stash_list: { args: { workingDir: string }; result: GitStashItem[] };
+  git_stash_detail: { args: { workingDir: string; index: number }; result: GitStashDetail };
+  git_stash_file_diff: {
+    args: { workingDir: string; index: number; path: string };
+    result: GitDiffResponse;
+  };
+  git_stash_push: {
+    args: { workingDir: string; message?: string | null; includeUntracked: boolean };
+    result: GitOpResult;
+  };
+  git_stash_apply: {
+    args: { workingDir: string; index: number; dropAfter: boolean };
+    result: GitOpResult;
+  };
+  git_stash_drop: { args: { workingDir: string; index: number }; result: GitOpResult };
   git_create_tag: {
     args: {
       workingDir: string;
@@ -566,7 +617,7 @@ export interface CommandMap {
   git_pull: { args: { workingDir: string }; result: GitOpResult };
   git_fetch: { args: { workingDir: string }; result: GitOpResult };
 
-  // === GitHub 账号认证与仓库发布 ===
+  // === GitHub 账号认证、仓库发布与克隆 ===
   github_get_auth_state: { args: undefined; result: GitHubAuthState };
   github_set_client_id: { args: { clientId: string | null }; result: GitHubAuthState };
   github_start_device_login: { args: undefined; result: GitHubDeviceFlowView };
@@ -582,7 +633,113 @@ export interface CommandMap {
     };
     result: GitHubPublishResult;
   };
+  github_list_repos: {
+    args: { query?: string | null; page?: number | null; perPage?: number | null };
+    result: GitHubRepoItem[];
+  };
+  github_clone_repo: {
+    args: { cloneUrl: string; parentDir: string; folderName?: string | null };
+    result: ProjectMeta;
+  };
   github_open_url: { args: { url: string }; result: void };
+  github_parse_repo_from_dir: {
+    args: { workingDir: string };
+    result: GitHubRepoRef | null;
+  };
+  github_generate_pr_draft: {
+    args: { workingDir: string; baseBranch: string };
+    result: GitHubPrDraft;
+  };
+  github_create_pr: {
+    args: {
+      workingDir: string;
+      title: string;
+      body: string;
+      headBranch: string;
+      baseBranch: string;
+      draft: boolean;
+    };
+    result: GitHubPrSummary;
+  };
+  github_list_prs: {
+    args: { scope: string; repoFullName?: string | null };
+    result: GitHubPrSummary[];
+  };
+  github_get_pr_detail: {
+    args: { owner: string; repo: string; number: number };
+    result: GitHubPrDetail;
+  };
+  github_ai_review_pr: {
+    args: { owner: string; repo: string; number: number; focusPrompt?: string | null };
+    result: AiPrReviewResult;
+  };
+  github_submit_pr_review: {
+    args: {
+      owner: string;
+      repo: string;
+      number: number;
+      event: string;
+      body: string;
+      inlineComments: GitHubInlineReviewComment[];
+    };
+    result: void;
+  };
+  github_list_issues: {
+    args: { owner: string; repo: string; state?: string | null; assignee?: string | null };
+    result: GitHubIssueSummary[];
+  };
+  github_get_issue_detail: {
+    args: { owner: string; repo: string; number: number };
+    result: GitHubIssueDetail;
+  };
+  github_list_repo_labels: {
+    args: { owner: string; repo: string };
+    result: GitHubIssueLabel[];
+  };
+  github_generate_issue_draft: {
+    args: {
+      workingDir?: string | null;
+      rawIdea: string;
+      kind: string;
+      availableLabels?: string[] | null;
+    };
+    result: GitHubIssueDraft;
+  };
+  github_create_issue: {
+    args: {
+      owner: string;
+      repo: string;
+      title: string;
+      body: string;
+      labels: string[];
+      assignToSelf: boolean;
+    };
+    result: GitHubIssueSummary;
+  };
+  github_list_workflow_runs: {
+    args: { owner: string; repo: string; branch?: string | null };
+    result: GitHubWorkflowRun[];
+  };
+  github_get_failed_job_logs: {
+    args: { owner: string; repo: string; runId: number };
+    result: GitHubFailedJobLog;
+  };
+  github_generate_release_notes: {
+    args: { workingDir: string; targetTag: string; previousTag?: string | null };
+    result: GitHubReleaseNotesDraft;
+  };
+  github_create_release: {
+    args: {
+      owner: string;
+      repo: string;
+      tagName: string;
+      title: string;
+      body: string;
+      draft: boolean;
+      prerelease: boolean;
+    };
+    result: GitHubReleaseResult;
+  };
 }
 
 export type CommandName = keyof CommandMap;
