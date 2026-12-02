@@ -434,10 +434,8 @@ impl SessionSnapshotManager {
 
         drop(tree);
 
-        let fork_after_seq = Self::compute_fork_after_seq(
-            &self.session_id,
-            trigger_user_message_id.as_deref(),
-        );
+        let fork_after_seq =
+            Self::compute_fork_after_seq(&self.session_id, trigger_user_message_id.as_deref());
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -490,9 +488,7 @@ impl SessionSnapshotManager {
     fn is_real_user_turn_message(
         msg: &crate::core::session::repository::StoredSessionMessage,
     ) -> bool {
-        if msg.role != "user"
-            || msg.source != crate::infra::types::models::MessageSource::Chat
-        {
+        if msg.role != "user" || msg.source != crate::infra::types::models::MessageSource::Chat {
             return false;
         }
         match &msg.content {

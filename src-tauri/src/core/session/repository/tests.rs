@@ -1247,11 +1247,12 @@ mod branch_repository_tests {
         .unwrap();
 
         // 验证三级分支各自的可见消息集合完全精准隔离
-        let main_ids: Vec<String> = list_visible_session_messages_for_branch_in(&conn, "s1", "main")
-            .unwrap()
-            .into_iter()
-            .map(|m| m.message_id)
-            .collect();
+        let main_ids: Vec<String> =
+            list_visible_session_messages_for_branch_in(&conn, "s1", "main")
+                .unwrap()
+                .into_iter()
+                .map(|m| m.message_id)
+                .collect();
         assert_eq!(main_ids, vec!["m0", "m1", "m2", "m3", "m6", "m7"]);
 
         let feat_a_ids: Vec<String> =

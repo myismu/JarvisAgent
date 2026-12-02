@@ -214,7 +214,9 @@ pub(super) const SESSION_MESSAGE_COLUMNS: &str =
 pub fn list_visible_session_messages(
     session_id: &str,
 ) -> Result<Vec<StoredSessionMessage>, String> {
-    crate::infra::db::with_read_connection(|conn| list_visible_session_messages_in(conn, session_id))
+    crate::infra::db::with_read_connection(|conn| {
+        list_visible_session_messages_in(conn, session_id)
+    })
 }
 
 /// [`list_visible_session_messages`] 的 connection 版本（按当前分支祖先链过滤）。

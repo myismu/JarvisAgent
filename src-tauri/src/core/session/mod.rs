@@ -1324,7 +1324,9 @@ pub fn set_current_branch(session_id: &str, branch_name: &str) -> Result<(), Str
 }
 
 /// 列出指定会话的全部分支元数据
-pub fn list_session_branches(session_id: &str) -> Result<Vec<repository::SessionBranchMeta>, String> {
+pub fn list_session_branches(
+    session_id: &str,
+) -> Result<Vec<repository::SessionBranchMeta>, String> {
     repository::list_session_branches(session_id)
 }
 

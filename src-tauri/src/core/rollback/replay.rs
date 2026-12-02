@@ -745,7 +745,8 @@ impl ReplayEngine {
         // 计算从当前节点到最近公共祖先（LCA）之间新建/改名产生的路径：
         // 若这些路径在目标工作区中不存在，必须加入清理清单，避免跨分支切换留下孤儿文件。
         if !tree.current_snapshot_id.is_empty() && tree.current_snapshot_id != target_id {
-            let lca = self.find_lowest_common_ancestor(tree, &tree.current_snapshot_id, target_id)?;
+            let lca =
+                self.find_lowest_common_ancestor(tree, &tree.current_snapshot_id, target_id)?;
             let undo_patches = self.collect_undo_patches(tree, &tree.current_snapshot_id, &lca)?;
             for patch in &undo_patches {
                 let path = match patch {
