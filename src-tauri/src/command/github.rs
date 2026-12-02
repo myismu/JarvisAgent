@@ -6,7 +6,8 @@
 //! - `github_get_auth_state()` / `github_set_client_id()`
 //! - `github_start_device_login()` / `github_cancel_device_login()`
 //! - `github_refresh_profile()` / `github_logout()`
-//! - `github_publish_repo()` / `github_list_repos()` / `github_clone_repo()` / `github_open_url()`
+//! - `github_publish_repo()` / `github_list_repos()` / `github_open_url()`
+//! - `github_start_clone()` / `github_cancel_clone()` / `github_list_clone_tasks()` / `github_dismiss_clone_task()` / `github_clear_finished_clone_tasks()`
 //! - `github_parse_repo_from_dir()` / `github_generate_pr_draft()` / `github_create_pr()`
 //! - `github_list_prs()` / `github_get_pr_detail()` / `github_ai_review_pr()` / `github_submit_pr_review()`
 //! - `github_list_issues()` / `github_get_issue_detail()` / `github_list_repo_labels()` / `github_generate_issue_draft()` / `github_create_issue()`
@@ -15,24 +16,23 @@
 
 use std::path::PathBuf;
 
-use tauri::AppHandle;
+use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::core::git::runner::is_github_https_url;
 use crate::core::github::{
-    self, AiPrReviewResult, GitHubAuthState, GitHubDeviceFlowView, GitHubFailedJobLog,
-    GitHubInlineReviewComment, GitHubIssueDetail, GitHubIssueDraft, GitHubIssueLabel,
-    GitHubIssueSummary, GitHubPrDetail, GitHubPrDraft, GitHubPrSummary, GitHubPublishResult,
-    GitHubReleaseNotesDraft, GitHubReleaseResult, GitHubRepoItem, GitHubRepoRef, GitHubWorkflowRun,
+    self, AiPrReviewResult, CloneTaskManagerState, GitHubAuthState, GitHubCloneTask,
+    GitHubDeviceFlowView, GitHubFailedJobLog, GitHubInlineReviewComment, GitHubIssueDetail,
+    GitHubIssueDraft, GitHubIssueLabel, GitHubIssuePage, GitHubIssueSummary, GitHubPrDetail,
+    GitHubPrDraft, GitHubPrPage, GitHubPrSummary, GitHubPublishResult, GitHubReleaseNotesDraft,
+    GitHubReleaseResult, GitHubRepoItem, GitHubRepoRef, GitHubWorkflowRun,
 };
-use crate::core::session::ProjectMeta;
 use crate::infra::types::error::CommandError;
 
 #[tauri::command]
-pub async fn github_get_auth_state() -> Result<GitHubAuthState, CommandError> {
-    tokio::task::spawn_blocking(github::get_auth_state)
+pub async fn github_get_auth_state(app: AppHandle) -> Result<GitHubAuthState, CommandError> {
+    github::get_auth_state_hydrated(Some(&app))
         .await
-        .map_err(|e| CommandError::internal(format!("读取 GitHub 登录状态异常：{}", e)))?
         .map_err(CommandError::from)
 }
 
@@ -96,19 +96,65 @@ pub async fn github_list_repos(
         .map_err(CommandError::from)
 }
 
+/// 启动后台异步 Git 仓库克隆任务（预检通过后立即返回初始快照，进度通过 `github-clone-progress` 推送）
 #[tauri::command]
-pub async fn github_clone_repo(
+pub async fn github_start_clone(
+    app: AppHandle,
+    manager: State<'_, CloneTaskManagerState>,
     clone_url: String,
     parent_dir: String,
     folder_name: Option<String>,
-) -> Result<ProjectMeta, CommandError> {
-    let parent = PathBuf::from(parent_dir);
-    let target_dir = github::clone_repo(&clone_url, &parent, folder_name.as_deref())
+    shallow: Option<bool>,
+) -> Result<GitHubCloneTask, CommandError> {
+    manager
+        .0
+        .start_clone(
+            app,
+            clone_url,
+            PathBuf::from(parent_dir),
+            folder_name,
+            shallow.unwrap_or(false),
+        )
         .await
-        .map_err(CommandError::from)?;
-    // 在 command 层完成项目注册入库，保持 infra -> core -> command 严格单向分层
-    let target_str = target_dir.to_string_lossy().into_owned();
-    crate::command::project::open_project(target_str).await
+        .map_err(CommandError::from)
+}
+
+/// 取消指定的后台克隆任务（终止进程树并自动清理未完成的残留目录）
+#[tauri::command]
+pub async fn github_cancel_clone(
+    app: AppHandle,
+    manager: State<'_, CloneTaskManagerState>,
+    task_id: String,
+) -> Result<GitHubCloneTask, CommandError> {
+    manager
+        .0
+        .cancel_clone(&app, &task_id)
+        .map_err(CommandError::from)
+}
+
+/// 查询当前全部后台克隆任务快照（用于前端初始化或重载时同步实时状态）
+#[tauri::command]
+pub async fn github_list_clone_tasks(
+    manager: State<'_, CloneTaskManagerState>,
+) -> Result<Vec<GitHubCloneTask>, CommandError> {
+    Ok(manager.0.list_tasks())
+}
+
+/// 移除单条已结束的克隆任务记录
+#[tauri::command]
+pub async fn github_dismiss_clone_task(
+    manager: State<'_, CloneTaskManagerState>,
+    task_id: String,
+) -> Result<bool, CommandError> {
+    manager.0.dismiss_task(&task_id).map_err(CommandError::from)
+}
+
+/// 清空所有已结束（已完成 / 失败 / 已取消）的克隆任务记录
+#[tauri::command]
+pub async fn github_clear_finished_clone_tasks(
+    manager: State<'_, CloneTaskManagerState>,
+) -> Result<u32, CommandError> {
+    Ok(manager.0.clear_finished_tasks())
 }
 
 /// 通过系统默认浏览器打开 GitHub 网页（白名单仅放行 `https://github.com/...`，防止任意协议注入）
@@ -166,8 +212,10 @@ pub async fn github_create_pr(
 pub async fn github_list_prs(
     scope: String,
     repo_full_name: Option<String>,
-) -> Result<Vec<GitHubPrSummary>, CommandError> {
-    github::pr::list_prs(&scope, repo_full_name.as_deref())
+    page: Option<u32>,
+    per_page: Option<u32>,
+) -> Result<GitHubPrPage, CommandError> {
+    github::pr::list_prs(&scope, repo_full_name.as_deref(), page, per_page)
         .await
         .map_err(CommandError::from)
 }
@@ -215,10 +263,19 @@ pub async fn github_list_issues(
     repo: String,
     state: Option<String>,
     assignee: Option<String>,
-) -> Result<Vec<GitHubIssueSummary>, CommandError> {
-    github::automation::list_issues(&owner, &repo, state.as_deref(), assignee.as_deref())
-        .await
-        .map_err(CommandError::from)
+    page: Option<u32>,
+    per_page: Option<u32>,
+) -> Result<GitHubIssuePage, CommandError> {
+    github::automation::list_issues(
+        &owner,
+        &repo,
+        state.as_deref(),
+        assignee.as_deref(),
+        page,
+        per_page,
+    )
+    .await
+    .map_err(CommandError::from)
 }
 
 #[tauri::command]

@@ -12,7 +12,12 @@ import { createPinia, setActivePinia } from "pinia";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useGitHubStore } from "../github";
-import type { GitHubAuthChangedEvent, GitHubAuthState } from "../../types";
+import { clearToasts, toasts } from "../../composables/useToast";
+import type {
+  GitHubAuthChangedEvent,
+  GitHubAuthState,
+  GitHubCloneTask,
+} from "../../types";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -40,14 +45,21 @@ function makeAuthState(overrides: Partial<GitHubAuthState> = {}): GitHubAuthStat
 
 describe("useGitHubStore 认证与发布状态流", () => {
   let capturedHandler: ((ev: { payload: GitHubAuthChangedEvent }) => void) | null = null;
+  let capturedCloneHandler: ((ev: { payload: GitHubCloneTask }) => void) | null = null;
 
   beforeEach(() => {
     setActivePinia(createPinia());
+    clearToasts();
     mockedInvoke.mockReset();
     mockedListen.mockReset();
     capturedHandler = null;
-    mockedListen.mockImplementation(async (_event, cb) => {
-      capturedHandler = cb as (ev: { payload: GitHubAuthChangedEvent }) => void;
+    capturedCloneHandler = null;
+    mockedListen.mockImplementation(async (eventName, cb) => {
+      if (eventName === "github-auth-changed") {
+        capturedHandler = cb as (ev: { payload: GitHubAuthChangedEvent }) => void;
+      } else if (eventName === "github-clone-progress") {
+        capturedCloneHandler = cb as (ev: { payload: GitHubCloneTask }) => void;
+      }
       return () => {};
     });
   });
@@ -195,15 +207,46 @@ describe("useGitHubStore 认证与发布状态流", () => {
           },
         ];
       }
-      if (cmd === "github_clone_repo") {
+      if (cmd === "github_start_clone") {
         return {
-          id: "proj-1",
-          name: "JarvisAgent",
-          path: "E:/work/JarvisAgent",
-          createdAt: 1700000000,
-          updatedAt: 1700000000,
-        };
+          taskId: "clone-1-1700000000000",
+          repoName: "JarvisAgent",
+          cloneUrl: "https://github.com/myismu/JarvisAgent.git",
+          targetDir: "E:/work/JarvisAgent",
+          shallow: true,
+          status: "running",
+          phase: "preparing",
+          percent: null,
+          transferred: null,
+          speed: null,
+          detail: null,
+          error: null,
+          project: null,
+          startedAt: 1700000000000,
+          updatedAt: 1700000000000,
+        } satisfies GitHubCloneTask;
       }
+      if (cmd === "github_cancel_clone") {
+        return {
+          taskId: "clone-1-1700000000000",
+          repoName: "JarvisAgent",
+          cloneUrl: "https://github.com/myismu/JarvisAgent.git",
+          targetDir: "E:/work/JarvisAgent",
+          shallow: true,
+          status: "cancelling",
+          phase: "receiving",
+          percent: 64,
+          transferred: "42.30 MiB",
+          speed: null,
+          detail: null,
+          error: null,
+          project: null,
+          startedAt: 1700000000000,
+          updatedAt: 1700000002000,
+        } satisfies GitHubCloneTask;
+      }
+      if (cmd === "github_dismiss_clone_task") return true;
+      if (cmd === "github_clear_finished_clone_tasks") return 1;
       if (cmd === "github_logout") return makeAuthState();
       return null;
     });
@@ -218,17 +261,70 @@ describe("useGitHubStore 认证与发布状态流", () => {
       perPage: 50,
     });
 
-    const project = await github.cloneRepo(
+    const task = await github.startClone(
       "https://github.com/myismu/JarvisAgent.git",
       "E:/work",
       "JarvisAgent",
+      true,
     );
-    expect(project.id).toBe("proj-1");
-    expect(mockedInvoke).toHaveBeenCalledWith("github_clone_repo", {
+    expect(task.taskId).toBe("clone-1-1700000000000");
+    expect(github.activeCloneTasks).toHaveLength(1);
+    expect(mockedInvoke).toHaveBeenCalledWith("github_start_clone", {
       cloneUrl: "https://github.com/myismu/JarvisAgent.git",
       parentDir: "E:/work",
       folderName: "JarvisAgent",
+      shallow: true,
     });
+
+    // 推送实时进度与完成终态，验证乱序旧包不会覆盖终态且仅提示一次
+    capturedCloneHandler?.({
+      payload: {
+        ...task,
+        phase: "receiving",
+        percent: 64,
+        transferred: "42.30 MiB",
+        speed: "8.15 MiB/s",
+        updatedAt: 1700000001000,
+      },
+    });
+    expect(github.cloneTasks[0].percent).toBe(64);
+    expect(github.cloneTasks[0].speed).toBe("8.15 MiB/s");
+
+    capturedCloneHandler?.({
+      payload: {
+        ...task,
+        status: "completed",
+        phase: "done",
+        percent: 100,
+        project: {
+          id: "proj-1",
+          name: "JarvisAgent",
+          path: "E:/work/JarvisAgent",
+          createdAt: 1700000000,
+          updatedAt: 1700000000,
+          sessionCount: 0,
+        },
+        updatedAt: 1700000003000,
+      },
+    });
+    expect(github.activeCloneTasks).toHaveLength(0);
+    expect(github.finishedCloneTasks).toHaveLength(1);
+    expect(toasts.value.some((item) => item.message.includes("JarvisAgent"))).toBe(true);
+
+    // 乱序迟到的运行中进度包不得回退已完成的终态
+    capturedCloneHandler?.({
+      payload: {
+        ...task,
+        status: "running",
+        phase: "receiving",
+        percent: 80,
+        updatedAt: 1700000001500,
+      },
+    });
+    expect(github.cloneTasks[0].status).toBe("completed");
+
+    await github.clearFinishedCloneTasks();
+    expect(github.cloneTasks).toHaveLength(0);
 
     const next = await github.logout();
     expect(next.loggedIn).toBe(false);
@@ -273,7 +369,9 @@ describe("useGitHubStore 认证与发布状态流", () => {
         return { title: "feat: add PR review", body: "## 改动", model: "gpt-4o-mini" };
       }
       if (cmd === "github_create_pr") return prSummary;
-      if (cmd === "github_list_prs") return [prSummary];
+      if (cmd === "github_list_prs") {
+        return { items: [prSummary], page: 1, perPage: 30, hasMore: false };
+      }
       if (cmd === "github_get_pr_detail") {
         return {
           summary: prSummary,
@@ -368,7 +466,9 @@ describe("useGitHubStore 认证与发布状态流", () => {
     };
 
     mockedInvoke.mockImplementation(async (cmd: string) => {
-      if (cmd === "github_list_issues") return [issueSummary];
+      if (cmd === "github_list_issues") {
+        return { items: [issueSummary], page: 1, perPage: 30, hasMore: false };
+      }
       if (cmd === "github_get_issue_detail") {
         return { summary: issueSummary, body: "详细复现步骤", comments: [] };
       }
@@ -512,8 +612,12 @@ describe("useGitHubStore 认证与发布状态流", () => {
           remoteUrl: "https://github.com/myismu/test.git",
         });
       }
-      if (cmd === "github_list_prs") return Promise.resolve([repoAPr]);
-      if (cmd === "github_list_issues") return Promise.resolve([repoAIssue]);
+      if (cmd === "github_list_prs") {
+        return Promise.resolve({ items: [repoAPr], page: 1, perPage: 30, hasMore: true });
+      }
+      if (cmd === "github_list_issues") {
+        return Promise.resolve({ items: [repoAIssue], page: 1, perPage: 30, hasMore: true });
+      }
       if (cmd === "github_list_workflow_runs") {
         return Promise.resolve([
           {
@@ -685,5 +789,77 @@ describe("useGitHubStore 认证与发布状态流", () => {
     // 重置仓库态时应同步清空仓库标签缓存，避免切项目串台
     github.resetRepoScopedState();
     expect(github.repoLabels).toHaveLength(0);
+  });
+
+  it("loadPrs 与 loadIssues 支持分页续载并按唯一键去重", async () => {
+    const github = useGitHubStore();
+    mockedInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      const payload = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
+      if (cmd === "github_list_prs") {
+        const page = Number(payload.page ?? 1);
+        return {
+          items: [
+            {
+              number: page,
+              title: `PR #${page}`,
+              state: "open",
+              draft: false,
+              merged: false,
+              authorLogin: "alice",
+              authorAvatar: "",
+              repoFullName: "owner/repo",
+              headBranch: `feat/${page}`,
+              baseBranch: "main",
+              htmlUrl: `https://github.com/owner/repo/pull/${page}`,
+              updatedAt: "2026-12-02T03:00:00Z",
+              additions: 1,
+              deletions: 0,
+              changedFiles: 1,
+            },
+          ],
+          page,
+          perPage: Number(payload.perPage ?? 30),
+          hasMore: page === 1,
+        };
+      }
+      if (cmd === "github_list_issues") {
+        const page = Number(payload.page ?? 1);
+        return {
+          items: [
+            {
+              number: page * 10,
+              title: `Issue #${page * 10}`,
+              state: "open",
+              authorLogin: "bob",
+              authorAvatar: "",
+              assignees: [],
+              labels: [],
+              commentsCount: 0,
+              htmlUrl: `https://github.com/owner/repo/issues/${page * 10}`,
+              updatedAt: "2026-12-02T03:00:00Z",
+              suggestedBranch: `feat/issue-${page * 10}`,
+            },
+          ],
+          page,
+          perPage: Number(payload.perPage ?? 30),
+          hasMore: page === 1,
+        };
+      }
+      return null;
+    });
+
+    await github.loadPrs("repo", "owner/repo", false);
+    expect(github.prs.map((p) => p.number)).toEqual([1]);
+    expect(github.hasMorePrs).toBe(true);
+    await github.loadPrs("repo", "owner/repo", true);
+    expect(github.prs.map((p) => p.number)).toEqual([1, 2]);
+    expect(github.hasMorePrs).toBe(false);
+
+    await github.loadIssues("owner", "repo", "open", null, false);
+    expect(github.issues.map((i) => i.number)).toEqual([10]);
+    expect(github.hasMoreIssues).toBe(true);
+    await github.loadIssues("owner", "repo", "open", null, true);
+    expect(github.issues.map((i) => i.number)).toEqual([10, 20]);
+    expect(github.hasMoreIssues).toBe(false);
   });
 });

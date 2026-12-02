@@ -41,6 +41,47 @@ pub fn strip_extended_path_prefix(path: &str) -> &str {
     path.strip_prefix(r"\\?\").unwrap_or(path)
 }
 
+/// 注册或复活指定本地目录为项目（统一业务入口：供 `command::project::open_project` 与后台克隆完成后共用）。
+///
+/// 会完成目录合法性校验、规范化绝对路径、剥离 Windows `\\?\` 前缀、命中既有项目时自动复活归档状态，
+/// 避免不同调用路径各自拼接路径或重复 INSERT 产生孤儿会话。
+pub fn open_or_revive_project(path: &str) -> Result<ProjectMeta, String> {
+    let normalized = std::path::Path::new(path);
+    if !normalized.exists() || !normalized.is_dir() {
+        return Err(format!("目录不存在或不是文件夹: {}", path));
+    }
+    let abs_canonical = normalized
+        .canonicalize()
+        .map_err(|e| format!("解析路径失败: {}", e))?
+        .to_string_lossy()
+        .to_string();
+    let abs = strip_extended_path_prefix(&abs_canonical).to_string();
+
+    // 按「普通路径优先、含 \\?\ 前缀的存量路径兜底」查找既有项目
+    let existing = if let Some(project) = repository::get_project_by_path(&abs)? {
+        Some(project)
+    } else if abs != abs_canonical {
+        repository::get_project_by_path(&abs_canonical)?
+    } else {
+        None
+    };
+
+    if let Some(project) = existing {
+        if !repository::is_project_archived(&project.id)? {
+            return Ok(project);
+        }
+        repository::restore_project(&project.id)?;
+        return repository::get_project(&project.id)?.ok_or_else(|| "项目不存在".to_string());
+    }
+
+    let name = std::path::Path::new(&abs)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| abs.clone());
+
+    repository::create_project(&name, &abs)
+}
+
 /// 将 base64 图片数据解码后写入数据库，返回文件名。
 ///
 /// 图片本体存在 `<agent_home>/jarvis.sqlite3` 的 `session_attachments` 表

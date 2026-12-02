@@ -35,6 +35,7 @@ import type {
   ChatTurnStartEvent,
   CheckpointCreatedEvent,
   GitHubAuthChangedEvent,
+  GitHubCloneTask,
   LspInstallProgressEvent,
   McpServerStatusEvent,
   MemoryUpdatedEvent,
@@ -165,6 +166,7 @@ export interface EventMap {
   "mcp-server-status": McpServerStatusEvent;
   "lsp-install-progress": LspInstallProgressEvent;
   "github-auth-changed": GitHubAuthChangedEvent;
+  "github-clone-progress": GitHubCloneTask;
 
   // === 无载荷后端通知事件 ===
   "session-updated": void;

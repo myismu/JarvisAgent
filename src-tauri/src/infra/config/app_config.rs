@@ -218,6 +218,15 @@ pub struct UiPreferences {
     /// 代码块语法高亮风格："auto"（跟随主题）/ "github" / "one_dark" / "tokyo_night" / "catppuccin" / "nord" / "monokai"
     #[serde(default = "default_code_theme")]
     pub code_theme: String,
+    /// Git 变更页单批拉取文件数上限（防止大型开源项目上万变更一次性渲染卡顿，滚动到底自动续载）
+    #[serde(default = "default_git_status_limit")]
+    pub git_status_limit: u32,
+    /// Git 历史页提交记录每批拉取条数（滚动到底自动续载）
+    #[serde(default = "default_git_log_page_size")]
+    pub git_log_page_size: u32,
+    /// GitHub 审查（PR）与 Issues 列表每批拉取条数（遵循 GitHub REST API 1..=100 上限，滚动到底自动续载）
+    #[serde(default = "default_github_page_size")]
+    pub github_page_size: u32,
 }
 
 fn default_font_size() -> i32 {
@@ -299,6 +308,15 @@ fn default_dark_theme() -> ThemeColorConfig {
 fn default_code_theme() -> String {
     "auto".to_string()
 }
+fn default_git_status_limit() -> u32 {
+    300
+}
+fn default_git_log_page_size() -> u32 {
+    100
+}
+fn default_github_page_size() -> u32 {
+    30
+}
 
 impl Default for UiPreferences {
     fn default() -> Self {
@@ -335,6 +353,9 @@ impl Default for UiPreferences {
             light_theme: default_light_theme(),
             dark_theme: default_dark_theme(),
             code_theme: default_code_theme(),
+            git_status_limit: default_git_status_limit(),
+            git_log_page_size: default_git_log_page_size(),
+            github_page_size: default_github_page_size(),
         }
     }
 }
@@ -416,6 +437,25 @@ impl UiPreferences {
         self.image_max_width = default_image_max_width();
         self.image_max_height = default_image_max_height();
         self.image_quality = default_image_quality();
+    }
+
+    /// 归一化 Git 与 GitHub 拉取上限配置，兜底手改 app-config.json 导致的越界或 0 值
+    pub fn normalize_git_limits(&mut self) {
+        self.git_status_limit = if self.git_status_limit == 0 {
+            default_git_status_limit()
+        } else {
+            self.git_status_limit.clamp(50, 2000)
+        };
+        self.git_log_page_size = if self.git_log_page_size == 0 {
+            default_git_log_page_size()
+        } else {
+            self.git_log_page_size.clamp(20, 300)
+        };
+        self.github_page_size = if self.github_page_size == 0 {
+            default_github_page_size()
+        } else {
+            self.github_page_size.clamp(10, 100)
+        };
     }
 }
 
@@ -806,14 +846,16 @@ pub fn get_ui_preferences() -> UiPreferences {
     prefs.migrate_legacy_display_mode();
     prefs.migrate_legacy_work_mode();
     prefs.normalize_image_tier();
+    prefs.normalize_git_limits();
     prefs
 }
 
 pub fn save_ui_preferences(mut incoming: UiPreferences) -> Result<(), String> {
     // 前端只会送 edit / plan；出现 chat 说明是旧版界面，按只读保护落库
     incoming.migrate_legacy_work_mode();
-    // 落库前先自愈档位，防止前端漏送某一半字段时把不一致的状态写进磁盘
+    // 落库前先自愈档位与拉取上限，防止脏值写进磁盘
     incoming.normalize_image_tier();
+    incoming.normalize_git_limits();
     update_file(|file| {
         file.ui_preferences = incoming;
     })

@@ -1,17 +1,18 @@
 <!--
 # GitChangesTab.vue — Git 工作区变更检查、储藏与 AI 提交页
 
-左栏展示已暂存 / 未暂存文件列表、工作区储藏栈（Git Stash）与提交输入区（支持单文件暂存/取消暂存、
-放弃修改确认、全部暂存、储藏/恢复/丢弃、AI 生成提交说明草稿与 UTF-8 多行提交），右栏联动渲染选中文件的 Diff。
+左栏按需展示已暂存 / 未暂存文件列表（支持分组全选与单行多选，勾选后于底部浮现批量操作条）、
+工作区储藏栈（选中展开后显现弹出/应用/丢弃操作）与有变更时才显现的提交输入区；右栏联动渲染选中文件的 Diff。
 
 ## Key Exports
 - `GitChangesTab`: 工作区变更分页组件
 -->
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useGitStore } from '../../stores/git';
 import { showToast } from '../../composables/useToast';
+import { useInfiniteScroll } from '../../composables/useInfiniteScroll';
 import { extractCommandErrorCode, extractCommandErrorMessage } from '../../utils/commandError';
 import ConfirmModal from '../common/ConfirmModal.vue';
 import GitDiffViewer from './GitDiffViewer.vue';
@@ -31,7 +32,14 @@ const selectedKey = ref<string | null>(null);
 const selectedFile = ref<{ file: GitFileChange; stagedView: boolean } | null>(null);
 const currentDiff = ref<GitDiffResponse | null>(null);
 const diffLoading = ref(false);
-const discardTarget = ref<GitFileChange | null>(null);
+/** 统一承接单文件或批量放弃修改的待确认清单（非空即打开确认弹窗） */
+const discardTargets = ref<GitFileChange[]>([]);
+/** 多选勾选集合：沿用 S:/U: 前缀键，精确区分同一文件同时存在于已暂存与未暂存区（MM 状态） */
+const checkedKeys = ref<Set<string>>(new Set());
+/** 变更列表滚动容器与底部无限加载哨兵元素 */
+const changesListRef = ref<HTMLElement | null>(null);
+const changesSentinelRef = ref<HTMLElement | null>(null);
+let statusSearchTimer: ReturnType<typeof setTimeout> | null = null;
 
 // 工作区储藏（Git Stash）交互与预览状态
 const stashExpanded = ref(false);
@@ -62,11 +70,26 @@ const stagedFiles = computed(() => git.files.filter((f) => f.staged));
 const unstagedFiles = computed(() =>
   git.files.filter((f) => f.unstaged || f.untracked || f.conflicted),
 );
+/** 仓库是否确实存在未提交变更（即使当前搜索筛选结果为空或仅加载首批，仍以 summary 总数为准） */
+const hasAnyRepoChanges = computed(
+  () => (git.summary?.totalChanges ?? 0) > 0 || git.files.length > 0,
+);
+const totalChangesForCommit = computed(() =>
+  Math.max(git.summary?.totalChanges ?? 0, git.files.length),
+);
+const totalStagedForCommit = computed(() =>
+  Math.max(git.summary?.stagedCount ?? 0, stagedFiles.value.length),
+);
+const hasActiveStatusSearch = computed(() => git.statusSearch.trim().length > 0);
+/** 大仓库搜索框：有未提交变更或已输入检索词时显示，支持后端对全量变更直接过滤 */
+const showStatusSearchBar = computed(
+  () => hasAnyRepoChanges.value || hasActiveStatusSearch.value,
+);
 
 const canCommit = computed(
   () =>
     commitMessage.value.trim().length > 0 &&
-    git.files.length > 0 &&
+    hasAnyRepoChanges.value &&
     (git.summary?.conflictCount ?? 0) === 0 &&
     !git.busyAction &&
     !git.generatingCommit,
@@ -74,7 +97,7 @@ const canCommit = computed(
 
 const canGenerateCommit = computed(
   () =>
-    git.files.length > 0 &&
+    hasAnyRepoChanges.value &&
     (git.summary?.conflictCount ?? 0) === 0 &&
     !git.busyAction &&
     !git.generatingCommit,
@@ -82,24 +105,152 @@ const canGenerateCommit = computed(
 
 const canPushStash = computed(
   () =>
-    git.files.length > 0 &&
+    hasAnyRepoChanges.value &&
     !git.summary?.isUnborn &&
     (git.summary?.conflictCount ?? 0) === 0 &&
     !git.busyAction,
 );
 
-// 存在储藏记录时自动展开一次，方便用户看到已有储藏
+function handleStatusSearchInput(e: Event) {
+  git.statusSearch = (e.target as HTMLInputElement).value;
+  if (statusSearchTimer) clearTimeout(statusSearchTimer);
+  statusSearchTimer = setTimeout(() => {
+    void git.refreshStatus(false);
+  }, 240);
+}
+
+function clearStatusSearch() {
+  if (statusSearchTimer) {
+    clearTimeout(statusSearchTimer);
+    statusSearchTimer = null;
+  }
+  if (!git.statusSearch) return;
+  git.statusSearch = '';
+  void git.refreshStatus(false);
+}
+
+useInfiniteScroll(changesListRef, changesSentinelRef, {
+  canLoadMore: () => git.hasMoreFiles && !git.loadingStatus && !git.loadingMoreFiles,
+  onLoadMore: () => git.refreshStatus(true),
+});
+
+onBeforeUnmount(() => {
+  if (statusSearchTimer) {
+    clearTimeout(statusSearchTimer);
+    statusSearchTimer = null;
+  }
+});
+
+/** 仅当存在历史储藏、可新建储藏或正在填写储藏表单时展示储藏分组，干净工作区零死控件 */
+const showStashGroup = computed(
+  () => git.stashes.length > 0 || canPushStash.value || showStashForm.value,
+);
+
+const itemKey = (path: string, stagedView: boolean) => `${stagedView ? 'S' : 'U'}:${path}`;
+
+/** 多选派生集合：按已暂存 / 未暂存 / 可丢弃三类拆分，驱动底部悬浮上下文操作条 */
+const checkedStagedFiles = computed(() =>
+  stagedFiles.value.filter((f) => checkedKeys.value.has(itemKey(f.path, true))),
+);
+const checkedUnstagedFiles = computed(() =>
+  unstagedFiles.value.filter((f) => checkedKeys.value.has(itemKey(f.path, false))),
+);
+const checkedDiscardableFiles = computed(() =>
+  checkedUnstagedFiles.value.filter((f) => !f.conflicted),
+);
+const checkedTotalCount = computed(
+  () => checkedStagedFiles.value.length + checkedUnstagedFiles.value.length,
+);
+const hasSelection = computed(() => checkedTotalCount.value > 0);
+const allStagedChecked = computed(
+  () => stagedFiles.value.length > 0 && checkedStagedFiles.value.length === stagedFiles.value.length,
+);
+const stagedIndeterminate = computed(
+  () => checkedStagedFiles.value.length > 0 && checkedStagedFiles.value.length < stagedFiles.value.length,
+);
+const allUnstagedChecked = computed(
+  () =>
+    unstagedFiles.value.length > 0 &&
+    checkedUnstagedFiles.value.length === unstagedFiles.value.length,
+);
+const unstagedIndeterminate = computed(
+  () =>
+    checkedUnstagedFiles.value.length > 0 &&
+    checkedUnstagedFiles.value.length < unstagedFiles.value.length,
+);
+
+function isFileChecked(path: string, stagedView: boolean): boolean {
+  return checkedKeys.value.has(itemKey(path, stagedView));
+}
+
+function toggleFileCheck(path: string, stagedView: boolean, checked: boolean) {
+  const key = itemKey(path, stagedView);
+  const next = new Set(checkedKeys.value);
+  if (checked) {
+    next.add(key);
+  } else {
+    next.delete(key);
+  }
+  checkedKeys.value = next;
+}
+
+function toggleGroupCheck(stagedView: boolean, checked: boolean) {
+  const list = stagedView ? stagedFiles.value : unstagedFiles.value;
+  const next = new Set(checkedKeys.value);
+  for (const file of list) {
+    const key = itemKey(file.path, stagedView);
+    if (checked) {
+      next.add(key);
+    } else {
+      next.delete(key);
+    }
+  }
+  checkedKeys.value = next;
+}
+
+function clearSelection() {
+  if (checkedKeys.value.size === 0) return;
+  checkedKeys.value = new Set();
+}
+
+const discardModalTitle = computed(() =>
+  discardTargets.value.length > 1
+    ? t('git.discardBatchConfirmTitle', { count: discardTargets.value.length })
+    : t('git.discardConfirmTitle'),
+);
+
+const discardModalMessage = computed(() => {
+  const targets = discardTargets.value;
+  if (targets.length === 0) return '';
+  if (targets.length === 1) {
+    return t('git.discardConfirmMsg', { path: targets[0].path });
+  }
+  const preview = targets.slice(0, 5).map((f) => f.path);
+  const suffix =
+    targets.length > 5 ? `\n${t('git.discardBatchPreviewMore', { count: targets.length - 5 })}` : '';
+  return `${t('git.discardBatchConfirmMsg', { count: targets.length })}\n\n${preview.join('\n')}${suffix}`;
+});
+
+const discardModalWarning = computed(() => {
+  const targets = discardTargets.value;
+  if (targets.length === 0) return '';
+  if (targets.length === 1) {
+    return targets[0].untracked ? t('git.discardUntrackedWarn') : t('git.discardTrackedWarn');
+  }
+  const hasUntracked = targets.some((f) => f.untracked);
+  return hasUntracked ? t('git.discardBatchMixedWarn') : t('git.discardTrackedWarn');
+});
+
+// 仅在工作区干净且存在储藏记录时自动展开；存在未提交变更时保持单行停靠折叠，把可视高度留给变更列表
 watch(
   () => git.stashes.length,
   (len, prev) => {
-    if (len > 0 && (prev === undefined || prev === 0)) {
+    if (len > 0 && (prev === undefined || prev === 0) && !hasAnyRepoChanges.value) {
       stashExpanded.value = true;
     }
   },
   { immediate: true },
 );
-
-const itemKey = (path: string, stagedView: boolean) => `${stagedView ? 'S' : 'U'}:${path}`;
 
 async function selectFile(file: GitFileChange, stagedView: boolean) {
   const seq = ++diffSeq;
@@ -215,7 +366,8 @@ watch(
     commitMessage.value = '';
     stashMessage.value = '';
     showStashForm.value = false;
-    discardTarget.value = null;
+    discardTargets.value = [];
+    checkedKeys.value = new Set();
     pendingDropStash.value = null;
     expandedStashIndex.value = null;
     selectedStashDetail.value = null;
@@ -236,10 +388,29 @@ watch(
   },
 );
 
-// 文件列表刷新时自动保持或回退首项选中，避免展示已不存在的旧 Diff（用户主动预览储藏时不抢占右侧视图）
+// 文件列表刷新时同步裁剪失效勾选项，并自动保持或回退首项选中（用户主动预览储藏时不抢占右侧视图）
 watch(
   () => git.files,
   (nextFiles) => {
+    if (checkedKeys.value.size > 0) {
+      const validKeys = new Set<string>();
+      for (const f of nextFiles) {
+        if (f.staged) validKeys.add(itemKey(f.path, true));
+        if (f.unstaged || f.untracked || f.conflicted) validKeys.add(itemKey(f.path, false));
+      }
+      let changed = false;
+      const pruned = new Set<string>();
+      for (const key of checkedKeys.value) {
+        if (validKeys.has(key)) {
+          pruned.add(key);
+        } else {
+          changed = true;
+        }
+      }
+      if (changed) {
+        checkedKeys.value = pruned;
+      }
+    }
     if (selectedStashFilePath.value !== null) {
       return;
     }
@@ -301,16 +472,81 @@ async function handleUnstageAll() {
   }
 }
 
-async function confirmDiscard() {
-  const target = discardTarget.value;
-  if (!target) return;
+async function handleBatchStageSelected() {
+  const paths = checkedUnstagedFiles.value.map((f) => f.path);
+  if (paths.length === 0) return;
   try {
-    const res = await git.discardFile(target.path, target.untracked);
-    showToast(res.message, 'info');
+    await git.stageFiles(paths);
+    const next = new Set(checkedKeys.value);
+    for (const path of paths) {
+      next.delete(itemKey(path, false));
+    }
+    checkedKeys.value = next;
+  } catch (err) {
+    showToast(extractCommandErrorMessage(err), 'error');
+  }
+}
+
+async function handleBatchUnstageSelected() {
+  const paths = checkedStagedFiles.value.map((f) => f.path);
+  if (paths.length === 0) return;
+  try {
+    await git.unstageFiles(paths);
+    const next = new Set(checkedKeys.value);
+    for (const path of paths) {
+      next.delete(itemKey(path, true));
+    }
+    checkedKeys.value = next;
+  } catch (err) {
+    showToast(extractCommandErrorMessage(err), 'error');
+  }
+}
+
+function requestDiscardFiles(targets: GitFileChange[]) {
+  if (targets.length === 0) return;
+  discardTargets.value = [...targets];
+}
+
+async function confirmDiscard() {
+  const targets = discardTargets.value;
+  if (targets.length === 0) return;
+  try {
+    if (targets.length === 1) {
+      const target = targets[0];
+      const res = await git.discardFile(target.path, target.untracked);
+      showToast(res.message, 'info');
+      const next = new Set(checkedKeys.value);
+      next.delete(itemKey(target.path, false));
+      checkedKeys.value = next;
+    } else {
+      const res = await git.discardFiles(
+        targets.map((f) => ({ path: f.path, untracked: f.untracked })),
+      );
+      const failedPaths = new Set(res.failed.map((item) => item.path));
+      const next = new Set(checkedKeys.value);
+      for (const item of targets) {
+        if (!failedPaths.has(item.path)) {
+          next.delete(itemKey(item.path, false));
+        }
+      }
+      checkedKeys.value = next;
+      if (res.failed.length === 0) {
+        showToast(t('git.discardBatchSuccess', { count: res.succeededCount }), 'info');
+      } else {
+        showToast(
+          t('git.discardBatchPartial', {
+            succeeded: res.succeededCount,
+            failed: res.failed.length,
+            firstReason: res.failed[0].reason,
+          }),
+          'error',
+        );
+      }
+    }
   } catch (err) {
     showToast(extractCommandErrorMessage(err), 'error');
   } finally {
-    discardTarget.value = null;
+    discardTargets.value = [];
   }
 }
 
@@ -440,16 +676,69 @@ function fileBase(path: string): string {
 <template>
   <div class="git-changes-tab">
     <aside class="changes-sidebar">
-      <div class="changes-lists">
-        <!-- 已暂存分组 -->
-        <section class="change-group">
-          <div class="group-header">
+      <!-- 变更路径服务端检索框：面对数万改动的大仓可直接由后端精准定位任意文件 -->
+      <div v-if="showStatusSearchBar" class="changes-search-bar">
+        <input
+          type="text"
+          class="changes-search-input"
+          :value="git.statusSearch"
+          :placeholder="t('git.searchChangesPlaceholder')"
+          @input="handleStatusSearchInput"
+        />
+        <button
+          v-if="hasActiveStatusSearch"
+          type="button"
+          class="changes-search-clear"
+          :aria-label="t('git.clearSelection')"
+          @click="clearStatusSearch"
+        >
+          x
+        </button>
+      </div>
+
+      <div ref="changesListRef" class="changes-lists">
+        <!-- 工作区完全干净时的极简状态卡：收起空的暂存/未暂存分区与提交表单，避免死控件占位 -->
+        <section v-if="!hasAnyRepoChanges && !hasActiveStatusSearch" class="clean-workspace-card">
+          <div class="clean-workspace-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="20 6 9 17 4 12"></polyline>
+            </svg>
+          </div>
+          <div class="clean-workspace-text">
+            <div class="clean-workspace-title">{{ t('git.workingTreeClean') }}</div>
+            <div class="clean-workspace-sub">{{ t('git.workingTreeCleanSub') }}</div>
+          </div>
+        </section>
+
+        <!-- 搜索过滤无匹配结果时的轻量提示 -->
+        <section v-else-if="hasActiveStatusSearch && git.files.length === 0 && !git.loadingStatus" class="clean-workspace-card">
+          <div class="clean-workspace-text">
+            <div class="clean-workspace-title">{{ t('git.noMatchingChanges') }}</div>
+            <div class="clean-workspace-sub">{{ t('git.noMatchingChangesSub') }}</div>
+          </div>
+        </section>
+
+        <!-- 已暂存分组（仅存在已暂存文件时显现） -->
+        <section v-if="stagedFiles.length > 0" class="change-group">
+          <div class="group-header has-checkbox">
+            <input
+              type="checkbox"
+              class="file-checkbox"
+              :checked="allStagedChecked"
+              :indeterminate="stagedIndeterminate"
+              :aria-label="t('git.selectAllStaged')"
+              :title="t('git.selectAllStaged')"
+              @change="toggleGroupCheck(true, ($event.target as HTMLInputElement).checked)"
+            />
             <span class="group-title">
               {{ t('git.stagedChanges') }}
               <span class="group-count">{{ stagedFiles.length }}</span>
+              <span v-if="checkedStagedFiles.length > 0" class="group-selected-pill">
+                {{ t('git.groupSelectedShort', { count: checkedStagedFiles.length }) }}
+              </span>
             </span>
             <button
-              v-if="stagedFiles.length > 0"
+              v-if="!hasSelection"
               type="button"
               class="mini-action-btn"
               :disabled="!!git.busyAction"
@@ -459,16 +748,24 @@ function fileBase(path: string): string {
               {{ t('git.unstageAll') }}
             </button>
           </div>
-          <div v-if="stagedFiles.length === 0" class="group-empty">
-            {{ t('git.noStagedFiles') }}
-          </div>
           <div
             v-for="file in stagedFiles"
             :key="itemKey(file.path, true)"
             class="file-row"
-            :class="{ active: selectedKey === itemKey(file.path, true) }"
+            :class="{
+              active: selectedKey === itemKey(file.path, true),
+              checked: isFileChecked(file.path, true),
+            }"
             @click="selectFile(file, true)"
           >
+            <input
+              type="checkbox"
+              class="file-checkbox"
+              :checked="isFileChecked(file.path, true)"
+              :aria-label="file.path"
+              @click.stop
+              @change="toggleFileCheck(file.path, true, ($event.target as HTMLInputElement).checked)"
+            />
             <span class="status-pill" :class="`st-${(file.stagedStatus || file.status).toLowerCase()}`">
               {{ file.stagedStatus || file.status }}
             </span>
@@ -476,7 +773,7 @@ function fileBase(path: string): string {
               <span class="file-base">{{ fileBase(file.path) }}</span>
               <span v-if="fileDir(file.path)" class="file-dir">{{ fileDir(file.path) }}</span>
             </div>
-            <div class="row-actions" @click.stop>
+            <div v-if="!hasSelection" class="row-actions" @click.stop>
               <button
                 type="button"
                 class="row-icon-btn"
@@ -490,15 +787,27 @@ function fileBase(path: string): string {
           </div>
         </section>
 
-        <!-- 未暂存 / 新增分组 -->
-        <section class="change-group">
-          <div class="group-header">
+        <!-- 未暂存 / 新增分组（仅存在未暂存文件时显现） -->
+        <section v-if="unstagedFiles.length > 0" class="change-group">
+          <div class="group-header has-checkbox">
+            <input
+              type="checkbox"
+              class="file-checkbox"
+              :checked="allUnstagedChecked"
+              :indeterminate="unstagedIndeterminate"
+              :aria-label="t('git.selectAllUnstaged')"
+              :title="t('git.selectAllUnstaged')"
+              @change="toggleGroupCheck(false, ($event.target as HTMLInputElement).checked)"
+            />
             <span class="group-title">
               {{ t('git.unstagedChanges') }}
               <span class="group-count">{{ unstagedFiles.length }}</span>
+              <span v-if="checkedUnstagedFiles.length > 0" class="group-selected-pill">
+                {{ t('git.groupSelectedShort', { count: checkedUnstagedFiles.length }) }}
+              </span>
             </span>
             <button
-              v-if="unstagedFiles.length > 0"
+              v-if="!hasSelection"
               type="button"
               class="mini-action-btn"
               :disabled="!!git.busyAction"
@@ -508,16 +817,24 @@ function fileBase(path: string): string {
               {{ t('git.stageAll') }}
             </button>
           </div>
-          <div v-if="unstagedFiles.length === 0" class="group-empty">
-            {{ t('git.workingTreeClean') }}
-          </div>
           <div
             v-for="file in unstagedFiles"
             :key="itemKey(file.path, false)"
             class="file-row"
-            :class="{ active: selectedKey === itemKey(file.path, false) }"
+            :class="{
+              active: selectedKey === itemKey(file.path, false),
+              checked: isFileChecked(file.path, false),
+            }"
             @click="selectFile(file, false)"
           >
+            <input
+              type="checkbox"
+              class="file-checkbox"
+              :checked="isFileChecked(file.path, false)"
+              :aria-label="file.path"
+              @click.stop
+              @change="toggleFileCheck(file.path, false, ($event.target as HTMLInputElement).checked)"
+            />
             <span
               class="status-pill"
               :class="file.conflicted ? 'st-u' : `st-${(file.unstagedStatus || file.status).toLowerCase()}`"
@@ -528,14 +845,14 @@ function fileBase(path: string): string {
               <span class="file-base">{{ fileBase(file.path) }}</span>
               <span v-if="fileDir(file.path)" class="file-dir">{{ fileDir(file.path) }}</span>
             </div>
-            <div class="row-actions" @click.stop>
+            <div v-if="!hasSelection" class="row-actions" @click.stop>
               <button
                 v-if="!file.conflicted"
                 type="button"
                 class="row-icon-btn danger"
                 :title="t('git.discard')"
                 :disabled="!!git.busyAction"
-                @click="discardTarget = file"
+                @click="requestDiscardFiles([file])"
               >
                 <svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2" fill="none">
                   <path d="M3 7v6h6"></path>
@@ -555,52 +872,70 @@ function fileBase(path: string): string {
           </div>
         </section>
 
-        <!-- 工作区储藏（Git Stash）分组 -->
-        <section class="change-group stash-group">
-          <div class="group-header clickable" @click="stashExpanded = !stashExpanded">
-            <span class="group-title">
-              {{ t('git.stashTitle') }}
-              <span class="group-count">{{ git.stashes.length }}</span>
-            </span>
-            <span class="stash-header-right" @click.stop>
-              <button
-                type="button"
-                class="mini-action-btn"
-                :disabled="!canPushStash"
-                :title="
-                  git.summary?.isUnborn
-                    ? t('git.stashDisabledUnborn')
-                    : t('git.stashPushTooltip')
-                "
-                @click="openStashForm"
-              >
-                + {{ t('git.stashPushShort') }}
-              </button>
-              <button
-                type="button"
-                class="stash-fold-btn"
-                :class="{ expanded: stashExpanded }"
-                :aria-label="stashExpanded ? t('git.stashCollapse') : t('git.stashExpand')"
-                :title="stashExpanded ? t('git.stashCollapse') : t('git.stashExpand')"
-                @click="stashExpanded = !stashExpanded"
-              >
-                <svg
-                  viewBox="0 0 24 24"
-                  width="13"
-                  height="13"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <polyline points="9 6 15 12 9 18"></polyline>
-                </svg>
-              </button>
-            </span>
-          </div>
+        <!-- 无限滚动续载哨兵：仅当还有后续批次或正在续载时出现，滚到底自动拉取下一批 -->
+        <div
+          v-if="git.hasMoreFiles || git.loadingMoreFiles"
+          ref="changesSentinelRef"
+          class="infinite-sentinel"
+        >
+          {{
+            git.loadingMoreFiles
+              ? t('git.loadingMoreFiles')
+              : t('git.filesLoadedProgress', {
+                  loaded: git.files.length,
+                  total: git.statusTotalMatched,
+                })
+          }}
+        </div>
+      </div>
 
+      <!-- 工作区储藏（Git Stash）独立停靠区：脱离上方无限滚动流，默认单行折叠，展开自带内部滚动且限高 -->
+      <section v-if="showStashGroup" class="change-group stash-group">
+        <div class="group-header stash-header clickable" @click="stashExpanded = !stashExpanded">
+          <span class="group-title">
+            {{ t('git.stashTitle') }}
+            <span class="group-count">{{ git.stashes.length }}</span>
+          </span>
+          <span class="stash-header-right" @click.stop>
+            <button
+              v-if="canPushStash"
+              type="button"
+              class="mini-action-btn"
+              :title="t('git.stashPushTooltip')"
+              @click="openStashForm"
+            >
+              + {{ t('git.stashPushShort') }}
+            </button>
+            <button
+              type="button"
+              class="stash-fold-btn"
+              :class="{ expanded: stashExpanded }"
+              :aria-label="stashExpanded ? t('git.stashCollapse') : t('git.stashExpand')"
+              :title="stashExpanded ? t('git.stashCollapse') : t('git.stashExpand')"
+              @click="stashExpanded = !stashExpanded"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                width="13"
+                height="13"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <polyline points="9 6 15 12 9 18"></polyline>
+              </svg>
+            </button>
+          </span>
+        </div>
+
+        <div
+          v-if="showStashForm || stashExpanded"
+          class="stash-body"
+          :class="{ tall: !hasAnyRepoChanges }"
+        >
           <div v-if="showStashForm" class="stash-inline-form">
             <input
               v-model="stashMessage"
@@ -727,7 +1062,8 @@ function fileBase(path: string): string {
                 </button>
               </div>
 
-              <div class="stash-row-actions" @click.stop>
+              <!-- 仅当点击选中并展开该条储藏时才显现弹出/应用/丢弃操作按钮，平时保持摘要清爽 -->
+              <div v-if="expandedStashIndex === item.index" class="stash-row-actions" @click.stop>
                 <button
                   type="button"
                   class="stash-op-btn"
@@ -758,11 +1094,11 @@ function fileBase(path: string): string {
               </div>
             </div>
           </template>
-        </section>
-      </div>
+        </div>
+      </section>
 
-      <!-- 提交操作区 -->
-      <div class="commit-box">
+      <!-- 提交操作区：仅存在待提交文件改动时显现，工作区干净时不占底部空间 -->
+      <div v-if="hasAnyRepoChanges" class="commit-box">
         <div class="commit-box-header">
           <span class="commit-box-label">{{ t('git.commitMessageLabel') }}</span>
           <button
@@ -797,9 +1133,9 @@ function fileBase(path: string): string {
           {{
             git.busyAction === 'commit'
               ? t('git.committing')
-              : stagedFiles.length > 0
-                ? t('git.commitStaged', { count: stagedFiles.length })
-                : t('git.commitAll', { count: git.files.length })
+              : totalStagedForCommit > 0
+                ? t('git.commitStaged', { count: totalStagedForCommit })
+                : t('git.commitAll', { count: totalChangesForCommit })
           }}
         </button>
       </div>
@@ -865,18 +1201,98 @@ function fileBase(path: string): string {
           :empty-hint="git.files.length === 0 ? t('git.workingTreeClean') : t('git.selectFileToDiff')"
         />
       </div>
+
+      <!-- 底部上下文浮动批量操作条：对齐归档管理页交互，仅勾选 >= 1 个变更文件时滑入 -->
+      <Transition name="batch-dock">
+        <div
+          v-if="hasSelection"
+          class="floating-batch-bar"
+          role="region"
+          :aria-label="t('git.selectedFilesCount', { count: checkedTotalCount })"
+        >
+          <span class="dock-count">
+            {{ t('git.selectedFilesCount', { count: checkedTotalCount }) }}
+          </span>
+          <button
+            type="button"
+            class="dock-clear-btn"
+            :disabled="!!git.busyAction"
+            @click="clearSelection"
+          >
+            {{ t('git.clearSelection') }}
+          </button>
+          <span class="dock-divider" aria-hidden="true"></span>
+          <button
+            v-if="checkedUnstagedFiles.length > 0"
+            type="button"
+            class="dock-btn primary"
+            :disabled="!!git.busyAction"
+            @click="handleBatchStageSelected"
+          >
+            <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="12" y1="5" x2="12" y2="19"></line>
+              <line x1="5" y1="12" x2="19" y2="12"></line>
+            </svg>
+            <span>
+              {{
+                checkedStagedFiles.length > 0
+                  ? t('git.batchStageCount', { count: checkedUnstagedFiles.length })
+                  : t('git.batchStage')
+              }}
+            </span>
+          </button>
+          <button
+            v-if="checkedStagedFiles.length > 0"
+            type="button"
+            class="dock-btn"
+            :class="checkedUnstagedFiles.length === 0 ? 'primary' : 'secondary'"
+            :disabled="!!git.busyAction"
+            @click="handleBatchUnstageSelected"
+          >
+            <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="5" y1="12" x2="19" y2="12"></line>
+            </svg>
+            <span>
+              {{
+                checkedUnstagedFiles.length > 0
+                  ? t('git.batchUnstageCount', { count: checkedStagedFiles.length })
+                  : t('git.batchUnstage')
+              }}
+            </span>
+          </button>
+          <button
+            v-if="checkedDiscardableFiles.length > 0"
+            type="button"
+            class="dock-btn danger"
+            :disabled="!!git.busyAction"
+            @click="requestDiscardFiles(checkedDiscardableFiles)"
+          >
+            <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 7v6h6"></path>
+              <path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"></path>
+            </svg>
+            <span>
+              {{
+                checkedDiscardableFiles.length !== checkedTotalCount
+                  ? t('git.batchDiscardCount', { count: checkedDiscardableFiles.length })
+                  : t('git.batchDiscard')
+              }}
+            </span>
+          </button>
+        </div>
+      </Transition>
     </main>
 
     <ConfirmModal
-      :open="!!discardTarget"
-      :title="t('git.discardConfirmTitle')"
-      :message="t('git.discardConfirmMsg', { path: discardTarget?.path ?? '' })"
-      :warning="discardTarget?.untracked ? t('git.discardUntrackedWarn') : t('git.discardTrackedWarn')"
+      :open="discardTargets.length > 0"
+      :title="discardModalTitle"
+      :message="discardModalMessage"
+      :warning="discardModalWarning"
       :confirm-text="t('git.discard')"
       :cancel-text="t('settings.actions.cancel')"
       confirm-kind="danger"
       :loading="git.busyAction === 'discard'"
-      @cancel="discardTarget = null"
+      @cancel="discardTargets = []"
       @confirm="confirmDiscard"
     />
 
@@ -916,8 +1332,60 @@ function fileBase(path: string): string {
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   min-height: 0;
+}
+
+.changes-search-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.changes-search-input {
+  width: 100%;
+  height: 28px;
+  padding: 0 24px 0 9px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--text-main);
+  font-size: 0.76rem;
+}
+
+.changes-search-input:focus {
+  outline: none;
+  border-color: var(--accent-blue);
+}
+
+.changes-search-clear {
+  position: absolute;
+  right: 5px;
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.74rem;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.changes-search-clear:hover {
+  background: var(--surface-1);
+  color: var(--text-main);
+}
+
+.infinite-sentinel {
+  padding: 8px 6px 10px;
+  text-align: center;
+  font-size: 0.71rem;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
 }
 
 .changes-lists {
@@ -930,14 +1398,60 @@ function fileBase(path: string): string {
   padding-right: 2px;
 }
 
+.clean-workspace-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 12px;
+  background: var(--bg-panel);
+  border: 1px solid var(--glass-border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.clean-workspace-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  background: rgba(22, 163, 74, 0.12);
+  color: #16a34a;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.clean-workspace-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.clean-workspace-title {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.clean-workspace-sub {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
 .change-group {
   background: var(--bg-panel);
   border: 1px solid var(--glass-border-subtle);
   border-radius: var(--radius-md);
-  padding: 8px;
+  padding: 0 8px 8px;
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.change-group.stash-group {
+  flex-shrink: 0;
+  padding: 6px 8px;
 }
 
 .group-header {
@@ -945,6 +1459,43 @@ function fileBase(path: string): string {
   align-items: center;
   justify-content: space-between;
   padding: 2px 4px 6px;
+}
+
+.group-header.stash-header {
+  padding: 2px 4px;
+}
+
+.stash-body {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--glass-border-subtle);
+  max-height: min(32vh, 220px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.stash-body.tall {
+  max-height: min(56vh, 420px);
+}
+
+.group-header.has-checkbox {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg-panel);
+  justify-content: flex-start;
+  gap: 7px;
+  padding: 9px 6px 7px;
+  margin-bottom: 3px;
+  border-bottom: 1px solid var(--glass-border-subtle);
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+}
+
+.group-header.has-checkbox .group-title {
+  flex: 1;
+  min-width: 0;
 }
 
 .group-title {
@@ -963,6 +1514,25 @@ function fileBase(path: string): string {
   border-radius: 999px;
   background: var(--surface-1);
   color: var(--text-main);
+}
+
+.group-selected-pill {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent-blue) 12%, transparent);
+  color: var(--accent-blue);
+  font-size: 0.67rem;
+  font-weight: 600;
+}
+
+.file-checkbox {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: var(--btn-primary-bg);
+  cursor: pointer;
 }
 
 .mini-action-btn {
@@ -1002,6 +1572,15 @@ function fileBase(path: string): string {
 
 .file-row.active {
   background: color-mix(in srgb, var(--accent-blue) 11%, transparent);
+}
+
+.file-row.checked {
+  background: var(--surface-1);
+  box-shadow: inset 2px 0 0 var(--text-main);
+}
+
+.file-row.checked.active {
+  background: color-mix(in srgb, var(--accent-blue) 12%, var(--surface-1));
 }
 
 .status-pill {
@@ -1481,6 +2060,7 @@ function fileBase(path: string): string {
 }
 
 .changes-diff-pane {
+  position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -1537,5 +2117,114 @@ function fileBase(path: string): string {
 .diff-viewer-wrap {
   flex: 1;
   min-height: 0;
+}
+
+/* ── 底部上下文浮动批量操作条（对齐 ArchiveManager 归档管理页设计语言） ── */
+.floating-batch-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 25;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-radius: 12px;
+  background: var(--surface-overlay);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-lg);
+  white-space: nowrap;
+}
+
+.dock-count {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+}
+
+.dock-clear-btn {
+  padding: 2px 6px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.74rem;
+  cursor: pointer;
+}
+
+.dock-clear-btn:hover:not(:disabled) {
+  color: var(--text-main);
+  background: var(--surface-1);
+}
+
+.dock-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--border-color);
+}
+
+.dock-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 7px;
+  font-size: 0.76rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.dock-btn.primary {
+  background: var(--btn-primary-bg);
+  border: 1px solid transparent;
+  color: var(--btn-primary-fg);
+}
+
+.dock-btn.primary:hover:not(:disabled) {
+  background: var(--btn-primary-bg-hover);
+}
+
+.dock-btn.secondary {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-color);
+  color: var(--text-main);
+}
+
+.dock-btn.secondary:hover:not(:disabled) {
+  background: var(--surface-1);
+  border-color: var(--border-strong);
+}
+
+.dock-btn.danger {
+  background: transparent;
+  border: 1px solid var(--border-danger);
+  color: var(--accent-red);
+}
+
+.dock-btn.danger:hover:not(:disabled) {
+  background: var(--surface-danger);
+  border-color: var(--surface-danger);
+  color: var(--text-on-danger);
+}
+
+.dock-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.batch-dock-enter-active,
+.batch-dock-leave-active {
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.batch-dock-enter-from,
+.batch-dock-leave-to {
+  opacity: 0;
+  transform: translate(-50%, 10px);
 }
 </style>

@@ -14,7 +14,6 @@ import { ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useSessionSidebar } from '../../composables/sidebar/useSessionSidebar';
 import GitHubCloneModal from '../git/GitHubCloneModal.vue';
-import type { ProjectMeta } from '../../types';
 
 defineProps<{
   collapsed: boolean;
@@ -67,16 +66,16 @@ const {
   deleteSession,
 } = useSessionSidebar();
 
-async function handleClonedProject(project: ProjectMeta) {
-  await openProjectByMeta(project);
-}
+defineExpose({
+  openProjectByMeta,
+});
 </script>
 
 <template>
   <div class="sidebar" :class="{ collapsed }">
     <div v-if="!collapsed" class="sidebar-content">
-      <div class="sidebar-main">
-      <div class="sidebar-section">
+      <!-- 1. 顶部固定功能区：高频入口始终停留在视口顶部，不随对话列表滚动 -->
+      <div class="sidebar-top">
         <div class="session-btn-group">
           <button type="button" class="new-session-btn primary-new-btn" @click.stop="createNewSession()">
             <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2" fill="none">
@@ -132,103 +131,177 @@ async function handleClonedProject(project: ProjectMeta) {
             <span v-if="archivedCount > 0" class="archive-count">{{ archivedCount }}</span>
           </button>
         </div>
+      </div>
+
+      <!-- 2. 中间独立滚动区：支持一级分区眉标与二级展开项目行双层吸顶 -->
+      <div class="sidebar-main">
+      <div class="sidebar-section">
         <div v-if="sessions.length === 0 && projects.length === 0" class="session-empty-state">
           {{ t('sidebar.noSessions') }}
         </div>
 
-        <!-- 一级分区标题：项目（极简眉标风格，无冗余图标与灰底胶囊，与二级具体项目清晰拉分层级） -->
-        <div
-          v-if="projects.length > 0"
-          class="sidebar-section-eyebrow"
-          @click="projectsSectionCollapsed = !projectsSectionCollapsed"
-        >
-          <svg
-            viewBox="0 0 24 24" width="9" height="9" stroke="currentColor" stroke-width="2.4" fill="none"
-            class="project-chevron"
-            :class="{ collapsed: projectsSectionCollapsed }"
-          >
-            <polyline points="9 18 15 12 9 6"></polyline>
-          </svg>
-          <span class="eyebrow-label">{{ t('sidebar.projectsSection') }}</span>
-          <span class="eyebrow-count">{{ projects.length }}</span>
-        </div>
-
-        <template v-if="!projectsSectionCollapsed">
-        <template v-for="group in projectSessions" :key="group.project.id">
+        <!-- 项目分区：独立 section 容器约束「项目」眉标仅在项目区范围内吸顶 -->
+        <section v-if="projects.length > 0" class="sidebar-group-section projects-group-section">
+          <!-- 一级分区标题：项目（吸顶在滚动区顶部，滚到独立会话时自然顶出） -->
           <div
-            class="project-header project-group-header"
-            :class="{
-              'is-git-active': isGitActiveProject(group.project),
-              'is-chat-active': isChatActiveProject(group.project),
-            }"
-            @click="toggleProject(group.project.id)"
+            class="sidebar-section-eyebrow sticky-eyebrow"
+            @click="projectsSectionCollapsed = !projectsSectionCollapsed"
           >
             <svg
-              viewBox="0 0 24 24" width="8" height="8" stroke="currentColor" stroke-width="2.5" fill="none"
+              viewBox="0 0 24 24" width="9" height="9" stroke="currentColor" stroke-width="2.4" fill="none"
               class="project-chevron"
-              :class="{ collapsed: collapsedProjects.has(group.project.id) }"
+              :class="{ collapsed: projectsSectionCollapsed }"
             >
               <polyline points="9 18 15 12 9 6"></polyline>
             </svg>
-            <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="1.9" fill="none" stroke-linecap="round" stroke-linejoin="round" class="project-icon">
-              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-            </svg>
-            <input v-if="editingProjectId === group.project.id" v-model="editingProjectName" class="session-title-input" maxlength="40" @click.stop @keydown.enter.prevent="submitRenameProject(group.project.id)" @keydown.esc.prevent="cancelRenameProject" @blur="submitRenameProject(group.project.id)" />
-            <span v-else class="project-name" :title="group.project.path">{{ group.project.name }}</span>
-            <span class="project-count">{{ group.sessions.length }}</span>
-            <button
-              type="button"
-              class="project-git-btn"
-              :class="{ active: isGitActiveProject(group.project) }"
-              @click.stop="openProjectGit(group.project, $event)"
-              :title="t('sidebar.openProjectGit')"
-            >
-              <svg viewBox="0 0 24 24" width="11" height="11" stroke="currentColor" stroke-width="2.1" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <line x1="6" y1="3" x2="6" y2="15"></line>
-                <circle cx="18" cy="6" r="3"></circle>
-                <circle cx="6" cy="18" r="3"></circle>
-                <path d="M18 9a9 9 0 0 1-9 9"></path>
-              </svg>
-            </button>
-            <button class="project-rename-btn" @click.stop="startRenameProject(group.project, $event)" :title="t('sidebar.renameProject')">
-              <svg viewBox="0 0 24 24" width="11" height="11" stroke="currentColor" stroke-width="2" fill="none">
-                <path d="M12 20h9"></path>
-                <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z"></path>
-              </svg>
-            </button>
-            <button class="project-new-btn" @click.stop="createProjectSession(group.project.id)" :title="t('sidebar.newProjectSession')">
-              <svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2" fill="none">
-                <line x1="12" y1="5" x2="12" y2="19"></line>
-                <line x1="5" y1="12" x2="19" y2="12"></line>
-              </svg>
-            </button>
-            <button
-              class="project-delete-btn"
-              :class="{ confirming: confirmingDeleteProjectId === group.project.id }"
-              @click="deleteProject(group.project.id, $event)"
-              :title="confirmingDeleteProjectId === group.project.id ? t('common.confirm') : t('sidebar.deleteProjectHint')"
-            >
-              <svg viewBox="0 0 24 24" width="11" height="11" stroke="currentColor" stroke-width="2" fill="none">
-                <line x1="18" y1="6" x2="6" y2="18"></line>
-                <line x1="6" y1="6" x2="18" y2="18"></line>
-              </svg>
-              <span v-if="confirmingDeleteProjectId === group.project.id" class="confirm-label">{{ t('common.confirm') }}</span>
-            </button>
+            <span class="eyebrow-label">{{ t('sidebar.projectsSection') }}</span>
+            <span class="eyebrow-count">{{ projects.length }}</span>
           </div>
-          <Transition name="project-expand">
-            <ul v-if="!collapsedProjects.has(group.project.id)" class="session-list project-session-list">
-              <li
-                v-for="session in group.sessions"
+
+          <div v-if="!projectsSectionCollapsed" class="projects-group-body">
+            <!-- 每个项目独占 .project-block：展开多条会话向下滚动时，项目标题行吸顶在「项目」眉标正下方 -->
+            <div v-for="group in projectSessions" :key="group.project.id" class="project-block">
+              <div class="project-sticky-wrap">
+                <div
+                  class="project-header project-group-header"
+                  :class="{
+                    'is-git-active': isGitActiveProject(group.project),
+                    'is-chat-active': isChatActiveProject(group.project),
+                  }"
+                  @click="toggleProject(group.project.id)"
+                >
+                  <svg
+                    viewBox="0 0 24 24" width="8" height="8" stroke="currentColor" stroke-width="2.5" fill="none"
+                    class="project-chevron"
+                    :class="{ collapsed: collapsedProjects.has(group.project.id) }"
+                  >
+                    <polyline points="9 18 15 12 9 6"></polyline>
+                  </svg>
+                  <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="1.9" fill="none" stroke-linecap="round" stroke-linejoin="round" class="project-icon">
+                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+                  </svg>
+                  <input v-if="editingProjectId === group.project.id" v-model="editingProjectName" class="session-title-input" maxlength="40" @click.stop @keydown.enter.prevent="submitRenameProject(group.project.id)" @keydown.esc.prevent="cancelRenameProject" @blur="submitRenameProject(group.project.id)" />
+                  <span v-else class="project-name" :title="group.project.path">{{ group.project.name }}</span>
+                  <span class="project-count">{{ group.sessions.length }}</span>
+                  <button
+                    type="button"
+                    class="project-git-btn"
+                    :class="{ active: isGitActiveProject(group.project) }"
+                    @click.stop="openProjectGit(group.project, $event)"
+                    :title="t('sidebar.openProjectGit')"
+                  >
+                    <svg viewBox="0 0 24 24" width="11" height="11" stroke="currentColor" stroke-width="2.1" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <line x1="6" y1="3" x2="6" y2="15"></line>
+                      <circle cx="18" cy="6" r="3"></circle>
+                      <circle cx="6" cy="18" r="3"></circle>
+                      <path d="M18 9a9 9 0 0 1-9 9"></path>
+                    </svg>
+                  </button>
+                  <button class="project-rename-btn" @click.stop="startRenameProject(group.project, $event)" :title="t('sidebar.renameProject')">
+                    <svg viewBox="0 0 24 24" width="11" height="11" stroke="currentColor" stroke-width="2" fill="none">
+                      <path d="M12 20h9"></path>
+                      <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z"></path>
+                    </svg>
+                  </button>
+                  <button class="project-new-btn" @click.stop="createProjectSession(group.project.id)" :title="t('sidebar.newProjectSession')">
+                    <svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2" fill="none">
+                      <line x1="12" y1="5" x2="12" y2="19"></line>
+                      <line x1="5" y1="12" x2="19" y2="12"></line>
+                    </svg>
+                  </button>
+                  <button
+                    class="project-delete-btn"
+                    :class="{ confirming: confirmingDeleteProjectId === group.project.id }"
+                    @click="deleteProject(group.project.id, $event)"
+                    :title="confirmingDeleteProjectId === group.project.id ? t('common.confirm') : t('sidebar.deleteProjectHint')"
+                  >
+                    <svg viewBox="0 0 24 24" width="11" height="11" stroke="currentColor" stroke-width="2" fill="none">
+                      <line x1="18" y1="6" x2="6" y2="18"></line>
+                      <line x1="6" y1="6" x2="18" y2="18"></line>
+                    </svg>
+                    <span v-if="confirmingDeleteProjectId === group.project.id" class="confirm-label">{{ t('common.confirm') }}</span>
+                  </button>
+                </div>
+              </div>
+              <Transition name="project-expand">
+                <ul v-if="!collapsedProjects.has(group.project.id)" class="session-list project-session-list">
+                  <li
+                    v-for="session in group.sessions"
+                  :key="session.id"
+                  :class="['session-item', { active: appView.isChatView && session.id === sessionStore.activeSessionId }]"
+                  @click="editingSessionId !== session.id && switchToSession(session.id)"
+                >
+                  <div class="session-main-row">
+                    <span
+                    v-if="sessionLightStates[session.id]"
+                    class="session-state-light state-light"
+                    :class="`is-${sessionLightStates[session.id]}`"
+                  ></span>
+                    <input
+                      v-if="editingSessionId === session.id"
+                      v-model="editingTitle"
+                      class="session-title-input"
+                      maxlength="30"
+                      @click.stop
+                      @keydown.enter.prevent="submitRenameSession(session.id)"
+                      @keydown.esc.prevent="cancelRenameSession"
+                      @blur="submitRenameSession(session.id)"
+                    />
+                    <span v-else class="session-title">{{ session.title }}</span>
+                                    <button class="rename-btn" @click="startRenameSession(session, $event)" :title="t('sidebar.rename')">
+                      <svg viewBox="0 0 24 24" width="11" height="11" stroke="currentColor" stroke-width="2" fill="none">
+                        <path d="M12 20h9"></path>
+                        <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z"></path>
+                      </svg>
+                    </button>
+                    <button
+                      class="delete-btn"
+                      @click="deleteSession(session, $event)"
+                      :title="t('sidebar.delete')"
+                    >
+                      <svg viewBox="0 0 24 24" width="11" height="11" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round">
+                        <rect width="20" height="5" x="2" y="3" rx="1"></rect>
+                        <path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"></path>
+                        <path d="M10 12h4"></path>
+                      </svg>
+                    </button>
+                  </div>
+                  <div class="session-meta-row">
+                    <span>{{ formatSessionTime(session.updatedAt) }}</span>
+                    <span v-if="formatSessionTokens(session)" class="session-tokens">{{ formatSessionTokens(session) }}</span>
+                  </div>
+                </li>
+              </ul>
+              </Transition>
+            </div>
+          </div>
+        </section>
+
+        <!-- 独立会话分区：上方带分隔线与项目区隔，滚动至此区时「独立会话」眉标自然接管吸顶 -->
+        <section class="sidebar-group-section standalone-group-section" :class="{ 'has-divider': projects.length > 0 }">
+          <div
+            class="sidebar-section-eyebrow sticky-eyebrow"
+            @click="standaloneCollapsed = !standaloneCollapsed"
+          >
+            <svg viewBox="0 0 24 24" width="9" height="9" stroke="currentColor" stroke-width="2.4" fill="none" class="project-chevron" :class="{ collapsed: standaloneCollapsed }">
+              <polyline points="9 18 15 12 9 6"></polyline>
+            </svg>
+            <span class="eyebrow-label">{{ t('sidebar.standaloneSessions') }}</span>
+            <span class="eyebrow-count">{{ standaloneSessions.length }}</span>
+          </div>
+          <ul v-if="!standaloneCollapsed && standaloneSessions.length > 0" class="session-list standalone-session-list">
+            <li
+              v-for="session in standaloneSessions"
               :key="session.id"
               :class="['session-item', { active: appView.isChatView && session.id === sessionStore.activeSessionId }]"
               @click="editingSessionId !== session.id && switchToSession(session.id)"
             >
               <div class="session-main-row">
                 <span
-                v-if="sessionLightStates[session.id]"
-                class="session-state-light state-light"
-                :class="`is-${sessionLightStates[session.id]}`"
-              ></span>
+                  v-if="sessionLightStates[session.id]"
+                  class="session-state-light state-light"
+                  :class="`is-${sessionLightStates[session.id]}`"
+                ></span>
                 <input
                   v-if="editingSessionId === session.id"
                   v-model="editingTitle"
@@ -240,7 +313,7 @@ async function handleClonedProject(project: ProjectMeta) {
                   @blur="submitRenameSession(session.id)"
                 />
                 <span v-else class="session-title">{{ session.title }}</span>
-                                <button class="rename-btn" @click="startRenameSession(session, $event)" :title="t('sidebar.rename')">
+                              <button class="rename-btn" @click="startRenameSession(session, $event)" :title="t('sidebar.rename')">
                   <svg viewBox="0 0 24 24" width="11" height="11" stroke="currentColor" stroke-width="2" fill="none">
                     <path d="M12 20h9"></path>
                     <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z"></path>
@@ -264,69 +337,7 @@ async function handleClonedProject(project: ProjectMeta) {
               </div>
             </li>
           </ul>
-          </Transition>
-        </template>
-        </template>
-
-        <!-- 一级分区标题：独立会话（上方带分隔线，与项目工作区明确区隔） -->
-        <div
-          class="sidebar-section-eyebrow standalone-section-eyebrow"
-          @click="standaloneCollapsed = !standaloneCollapsed"
-        >
-          <svg viewBox="0 0 24 24" width="9" height="9" stroke="currentColor" stroke-width="2.4" fill="none" class="project-chevron" :class="{ collapsed: standaloneCollapsed }">
-            <polyline points="9 18 15 12 9 6"></polyline>
-          </svg>
-          <span class="eyebrow-label">{{ t('sidebar.standaloneSessions') }}</span>
-          <span class="eyebrow-count">{{ standaloneSessions.length }}</span>
-        </div>
-        <ul v-if="!standaloneCollapsed && standaloneSessions.length > 0" class="session-list standalone-session-list">
-          <li
-            v-for="session in standaloneSessions"
-            :key="session.id"
-            :class="['session-item', { active: appView.isChatView && session.id === sessionStore.activeSessionId }]"
-            @click="editingSessionId !== session.id && switchToSession(session.id)"
-          >
-            <div class="session-main-row">
-              <span
-                v-if="sessionLightStates[session.id]"
-                class="session-state-light state-light"
-                :class="`is-${sessionLightStates[session.id]}`"
-              ></span>
-              <input
-                v-if="editingSessionId === session.id"
-                v-model="editingTitle"
-                class="session-title-input"
-                maxlength="30"
-                @click.stop
-                @keydown.enter.prevent="submitRenameSession(session.id)"
-                @keydown.esc.prevent="cancelRenameSession"
-                @blur="submitRenameSession(session.id)"
-              />
-              <span v-else class="session-title">{{ session.title }}</span>
-                            <button class="rename-btn" @click="startRenameSession(session, $event)" :title="t('sidebar.rename')">
-                <svg viewBox="0 0 24 24" width="11" height="11" stroke="currentColor" stroke-width="2" fill="none">
-                  <path d="M12 20h9"></path>
-                  <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z"></path>
-                </svg>
-              </button>
-              <button
-                class="delete-btn"
-                @click="deleteSession(session, $event)"
-                :title="t('sidebar.delete')"
-              >
-                <svg viewBox="0 0 24 24" width="11" height="11" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round">
-                  <rect width="20" height="5" x="2" y="3" rx="1"></rect>
-                  <path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"></path>
-                  <path d="M10 12h4"></path>
-                </svg>
-              </button>
-            </div>
-            <div class="session-meta-row">
-              <span>{{ formatSessionTime(session.updatedAt) }}</span>
-              <span v-if="formatSessionTokens(session)" class="session-tokens">{{ formatSessionTokens(session) }}</span>
-            </div>
-          </li>
-        </ul>
+        </section>
       </div>
       </div>
 
@@ -344,7 +355,6 @@ async function handleClonedProject(project: ProjectMeta) {
     <GitHubCloneModal
       :open="showCloneModal"
       @close="showCloneModal = false"
-      @cloned="handleClonedProject"
     />
   </div>
 
@@ -378,12 +388,19 @@ async function handleClonedProject(project: ProjectMeta) {
   flex-direction: column;
 }
 
+/* 顶部固定功能区：与中间滚动列表分离，底部用 1px 细线收口 */
+.sidebar-top {
+  flex-shrink: 0;
+  padding: 0 2px 8px;
+  border-bottom: 1px solid var(--glass-border-subtle);
+}
+
 .sidebar-main {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding-right: 2px;
+  padding: 0 2px 12px 0;
 }
 
 .sidebar-main::-webkit-scrollbar {
@@ -436,7 +453,7 @@ async function handleClonedProject(project: ProjectMeta) {
 .sidebar-section {
   display: flex;
   flex-direction: column;
-  margin-bottom: 16px;
+  margin-bottom: 8px;
 }
 
 .sidebar-section + .sidebar-section {
@@ -460,8 +477,8 @@ async function handleClonedProject(project: ProjectMeta) {
 .session-btn-group {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  margin: 2px 4px 12px;
+  gap: 1px;
+  margin: 0 2px;
 }
 
 .new-session-btn {
@@ -469,13 +486,13 @@ async function handleClonedProject(project: ProjectMeta) {
   border: 1px solid transparent;
   color: var(--text-soft);
   cursor: pointer;
-  padding: 7px 10px;
+  padding: 6px 9px;
   display: flex;
   align-items: center;
   gap: 9px;
   width: 100%;
   border-radius: var(--radius-md);
-  font-size: 0.84rem;
+  font-size: 0.82rem;
   font-weight: 500;
   transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
   -webkit-app-region: no-drag;
@@ -488,7 +505,7 @@ async function handleClonedProject(project: ProjectMeta) {
   border-color: var(--glass-border-subtle);
   color: var(--text-main);
   font-weight: 600;
-  margin-bottom: 6px;
+  margin-bottom: 5px;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
 }
 
@@ -713,16 +730,57 @@ body.dark-mode .project-header {
   cursor: pointer;
 }
 
-/* ── 会话列表三级视觉层级 ─────────────────────────────────────
-   一级（分区眉标：项目 / 独立会话）：无图标、无胶囊、弱对比追踪小字 + 区块顶部分隔线；
-   二级（具体项目实体：cc-switch / JarvisAgent）：文件夹图标 + 清晰主体对比 + 计数徽标 + 当前态高亮；
+/* ── 会话列表三级视觉层级与双层吸顶 ────────────────────────────
+   一级（分区眉标：项目 / 独立会话）：height 固定 28px，sticky top: 0、z-index: 4、实心侧栏底遮挡下方滚动条目；
+   二级（具体项目实体：cc-switch / JarvisAgent）：外包 .project-sticky-wrap 吸顶在 top: 28px、z-index: 3，
+     在展开长会话列表向下滚动时始终清晰指明所属项目，滚至下一项目时自然顶出替换；
    三级（会话条目）：项目会话带左侧竖向导引树线，独立会话平铺展示。 */
+.sidebar-group-section {
+  display: flex;
+  flex-direction: column;
+}
+
+.projects-group-section {
+  padding-top: 4px;
+}
+
+.standalone-group-section.has-divider {
+  margin-top: 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--glass-border-subtle);
+}
+
+.projects-group-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.project-block {
+  display: flex;
+  flex-direction: column;
+}
+
+.project-block + .project-block {
+  padding-top: 2px;
+}
+
+/* 二级吸顶遮罩壳：全宽实心 --bg-sidebar 彻底遮挡滚过其下的白底会话卡片，避免圆角缝隙透底 */
+.project-sticky-wrap {
+  position: sticky;
+  top: 28px;
+  z-index: 3;
+  background: var(--bg-sidebar);
+  padding: 1px 0;
+}
+
 .sidebar-section-eyebrow {
   display: flex;
   align-items: center;
   gap: 5px;
-  margin: 10px 4px 4px;
-  padding: 4px 6px;
+  margin: 0;
+  padding: 0 8px;
+  height: 28px;
+  box-sizing: border-box;
   color: var(--text-faint);
   font-size: 0.69rem;
   font-weight: 600;
@@ -733,14 +791,15 @@ body.dark-mode .project-header {
   transition: color var(--transition-fast);
 }
 
-.sidebar-section-eyebrow:hover {
-  color: var(--text-muted);
+.sidebar-section-eyebrow.sticky-eyebrow {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  background: var(--bg-sidebar);
 }
 
-.standalone-section-eyebrow {
-  margin-top: 16px;
-  padding-top: 12px;
-  border-top: 1px solid var(--glass-border-subtle);
+.sidebar-section-eyebrow:hover {
+  color: var(--text-muted);
 }
 
 .eyebrow-label {
@@ -761,7 +820,7 @@ body.dark-mode .project-header {
 
 .project-header.project-group-header {
   padding: 6px 8px;
-  margin: 2px 2px;
+  margin: 0 2px;
   font-size: 0.82rem;
   font-weight: 500;
   color: var(--text-soft);

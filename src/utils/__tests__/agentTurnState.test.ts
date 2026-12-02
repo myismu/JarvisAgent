@@ -6,7 +6,8 @@
  * 2. 同名工具调用通过 toolCallId 精确匹配（防止结果串台）
  * 3. 收尾快照的正文合并（mergeFinalText 四种分支）与临时标注隔离
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+import { buildDeveloperTimeline } from "../agentTurnRender";
 import {
   createEmptyAgentCurrentTurn,
   beginAgentLoop,
@@ -173,6 +174,39 @@ describe("buildAgentTurnSnapshot 正文合并与临时状态隔离", () => {
     expect(snap.durationMs).toBe(1234);
     expect(snap.logs).toHaveLength(1);
     expect(snap.logs[0].content).toBe("兜底执行摘要");
+    // 兜底执行摘要必须严格排在最终正文之前，防止最终正文被吞进折叠区
+    expect(snap.logs[0].timestamp).toBeLessThan(snap.textBlocks[0].timestamp);
+  });
+
+  it("实时流式严格按后端 seq 保序，同毫秒内到达的并行工具与最终正文永不倒挂", () => {
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
+    try {
+      const view = { currentTurn: createEmptyAgentCurrentTurn() };
+      beginAgentLoop(view, 4);
+      appendAgentThinking(view, "核实文件编码", 4, 101);
+      markAgentToolActivity(view, 4);
+      upsertAgentToolCall(view, "call_read", "ReadFile", "pending", 4, 102);
+      upsertAgentToolCall(view, "call_cmd", "RunCommand", "pending", 4, 103);
+
+      // 第 5 轮返回最终正文，即使浏览器处于同一毫秒仍严格按后端 seq 排在末尾
+      beginAgentLoop(view, 5);
+      appendAgentText(view, "复核完成，首字节 e8 bf 99。", "assistant", 5, 104);
+
+      const timeline = buildDeveloperTimeline(
+        {
+          textBlocks: view.currentTurn.textBlocks,
+          thinkingBlocks: view.currentTurn.thinkingBlocks,
+          toolCalls: view.currentTurn.toolCalls,
+          logs: view.currentTurn.logs,
+        },
+        false,
+      );
+
+      expect(timeline.map((item) => item.type)).toEqual(["thinking", "tool", "tool", "text"]);
+      expect(timeline.map((item) => item.timestamp)).toEqual([101, 102, 103, 104]);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });
 

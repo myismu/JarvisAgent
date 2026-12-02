@@ -22,9 +22,24 @@ use super::types::{
 /// 记录分隔符（ASCII RS 0x1E）与字段分隔符（ASCII US 0x1F），避免被提交正文中的普通字符误拆
 const RECORD_SEP: char = '\x1e';
 const FIELD_SEP: char = '\x1f';
+/// 大型开源项目默认远程分支与标签拉取上限（按最近创建时间倒序保留最新条目）
+pub const DEFAULT_REFS_LIMIT: usize = 200;
+/// 单次提交详情默认改动文件数上限（防止万文件初始化或大合并提交卡死右栏）
+pub const DEFAULT_COMMIT_FILES_LIMIT: usize = 300;
 
-/// 查询仓库内全部本地分支、远程分支与标签
+/// 查询仓库内本地分支（全量）及默认上限保护的远程分支与标签
 pub fn get_refs(dir: &Path) -> Result<GitRefsResponse, String> {
+    get_refs_limited(dir, Some(DEFAULT_REFS_LIMIT), Some(DEFAULT_REFS_LIMIT))
+}
+
+/// 查询仓库引用总览，支持为远程分支与标签分别指定返回上限（本地分支始终全量返回）
+pub fn get_refs_limited(
+    dir: &Path,
+    remote_limit: Option<usize>,
+    tag_limit: Option<usize>,
+) -> Result<GitRefsResponse, String> {
+    let safe_remote_limit = remote_limit.unwrap_or(DEFAULT_REFS_LIMIT).clamp(20, 2000);
+    let safe_tag_limit = tag_limit.unwrap_or(DEFAULT_REFS_LIMIT).clamp(20, 2000);
     let root = resolve_repo_root(dir).ok_or_else(|| "当前目录不是有效的 Git 仓库".to_string())?;
     // 附注标签用 *objectname:short 解引用拿到指向的真实提交短哈希；普通分支/轻量标签退回 objectname:short
     const FORMAT_ARG: &str = "--format=%(refname)%1f%(refname:short)%1f%(HEAD)%1f%(upstream:short)%1f%(upstream:track)%1f%(if)%(*objectname:short)%(then)%(*objectname:short)%(else)%(objectname:short)%(end)%1f%(subject)%1e";
@@ -43,6 +58,8 @@ pub fn get_refs(dir: &Path) -> Result<GitRefsResponse, String> {
     let mut local_branches = Vec::new();
     let mut remote_branches = Vec::new();
     let mut tags = Vec::new();
+    let mut remote_branches_total: u32 = 0;
+    let mut tags_total: u32 = 0;
 
     for rec in raw.split(RECORD_SEP) {
         let trimmed = rec.trim();
@@ -54,11 +71,23 @@ pub fn get_refs(dir: &Path) -> Result<GitRefsResponse, String> {
             continue;
         }
         let full_ref = cols[0];
-        let short_name = cols[1].to_string();
         // 跳过 origin/HEAD 这类符号指针，避免远程树里多出冗余项
         if full_ref.ends_with("/HEAD") {
             continue;
         }
+        if full_ref.starts_with("refs/remotes/") {
+            remote_branches_total = remote_branches_total.saturating_add(1);
+            if remote_branches.len() >= safe_remote_limit {
+                continue;
+            }
+        } else if full_ref.starts_with("refs/tags/") {
+            tags_total = tags_total.saturating_add(1);
+            if tags.len() >= safe_tag_limit {
+                continue;
+            }
+        }
+
+        let short_name = cols[1].to_string();
         let is_current = cols[2].trim() == "*";
         let upstream = {
             let u = cols[3].trim();
@@ -123,6 +152,8 @@ pub fn get_refs(dir: &Path) -> Result<GitRefsResponse, String> {
         local_branches,
         remote_branches,
         tags,
+        remote_branches_total,
+        tags_total,
     })
 }
 
@@ -255,8 +286,20 @@ pub fn parse_log_records(raw: &str, head_hash: &str) -> Vec<GitLogCommit> {
     commits
 }
 
-/// 查询某次提交的详情与全部改动文件清单（含增删行数统计）
+/// 查询某次提交的详情与默认上限保护的改动文件清单
 pub fn get_commit_detail(dir: &Path, hash: &str) -> Result<GitCommitDetail, String> {
+    get_commit_detail_limited(dir, hash, Some(DEFAULT_COMMIT_FILES_LIMIT))
+}
+
+/// 查询某次提交的详情与改动文件清单，超过 `file_limit` 时截断保护并回传真实文件总数
+pub fn get_commit_detail_limited(
+    dir: &Path,
+    hash: &str,
+    file_limit: Option<usize>,
+) -> Result<GitCommitDetail, String> {
+    let safe_limit = file_limit
+        .unwrap_or(DEFAULT_COMMIT_FILES_LIMIT)
+        .clamp(50, 2000);
     let root = resolve_repo_root(dir).ok_or_else(|| "当前目录不是有效的 Git 仓库".to_string())?;
     let clean_hash = hash.trim();
     if clean_hash.is_empty() || clean_hash.starts_with('-') {
@@ -317,12 +360,17 @@ pub fn get_commit_detail(dir: &Path, hash: &str) -> Result<GitCommitDetail, Stri
     }
 
     let mut files = Vec::new();
+    let mut total_files: u32 = 0;
     for line in status_raw.lines() {
         if line.trim().is_empty() {
             continue;
         }
         let cols: Vec<&str> = line.split('\t').collect();
         if cols.len() < 2 {
+            continue;
+        }
+        total_files = total_files.saturating_add(1);
+        if files.len() >= safe_limit {
             continue;
         }
         let raw_status = cols[0].trim();
@@ -342,7 +390,14 @@ pub fn get_commit_detail(dir: &Path, hash: &str) -> Result<GitCommitDetail, Stri
         });
     }
 
-    Ok(GitCommitDetail { commit, files })
+    let files_truncated = (total_files as usize) > files.len();
+
+    Ok(GitCommitDetail {
+        commit,
+        files,
+        total_files,
+        files_truncated,
+    })
 }
 
 /// 查询某次提交中指定文件的 unified diff

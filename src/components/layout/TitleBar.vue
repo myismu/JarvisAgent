@@ -10,7 +10,9 @@ import { useI18n } from 'vue-i18n';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import { useWindow } from '../../composables/useWindow';
-import type { GitRepoSummary } from '../../types';
+import TitlebarCloneMenu from './TitlebarCloneMenu.vue';
+import TitlebarUpdateMenu from './TitlebarUpdateMenu.vue';
+import type { GitRepoSummary, ProjectMeta } from '../../types';
 
 const { t } = useI18n();
 const { closeWindow, minimizeWindow, maximizeWindow } = useWindow();
@@ -27,6 +29,7 @@ const emit = defineEmits<{
   (e: 'toggle-sidebar'): void;
   (e: 'toggle-git'): void;
   (e: 'init-git'): void;
+  (e: 'open-project', project: ProjectMeta): void;
 }>();
 
 const isMaximized = ref(false);
@@ -133,8 +136,11 @@ onBeforeUnmount(() => {
       <span class="label-char" style="--i:5">S</span>
     </div>
 
-    <!-- 标准 Windows 右侧窗口控制按钮：贴紧右上角，符合桌面端操作习惯 -->
-    <div class="window-controls">
+    <!-- 右侧区域：后台克隆微标 + 应用更新微标（均在有状态时显现，零布局跳动）+ 标准 Windows 窗口控制按钮 -->
+    <div class="header-right-actions">
+      <TitlebarCloneMenu @open-project="emit('open-project', $event)" />
+      <TitlebarUpdateMenu />
+      <div class="window-controls">
       <button
         type="button"
         class="win-btn minimize"
@@ -172,6 +178,7 @@ onBeforeUnmount(() => {
           <path d="M1 1l8 8M9 1l-8 8" stroke="currentColor" stroke-width="1.1" fill="none" />
         </svg>
       </button>
+      </div>
     </div>
   </div>
 </template>
@@ -179,6 +186,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .editor-header {
   position: relative;
+  z-index: 200;
   height: var(--header-height);
   background: var(--glass-bg);
   border-bottom: 1px solid var(--glass-border);
@@ -350,8 +358,15 @@ onBeforeUnmount(() => {
   50% { opacity: 1; }
 }
 
-.window-controls {
+.header-right-actions {
   margin-left: auto;
+  display: flex;
+  align-items: center;
+  height: 100%;
+  -webkit-app-region: no-drag;
+}
+
+.window-controls {
   display: flex;
   align-items: stretch;
   height: 100%;

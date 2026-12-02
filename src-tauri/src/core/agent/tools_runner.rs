@@ -143,6 +143,7 @@ pub async fn execute_tool_calls(
                                 content: Some(format!("\n> ↻ 参数已自动修复: `{}`\n", name)),
                                 session_id: sid.to_string(),
                                 loop_count,
+                                seq: crate::infra::types::events::next_timeline_seq(),
                             },
                         );
                     }
@@ -158,15 +159,18 @@ pub async fn execute_tool_calls(
                             content: None,
                             session_id: sid.to_string(),
                             loop_count,
+                            seq: crate::infra::types::events::next_timeline_seq(),
                         },
                     );
                     let _ = app.emit(
                         "agent-step",
                         crate::infra::types::events::AgentStepEvent::ToolCall {
                             tool: name.clone(),
+                            tool_call_id: id.clone(),
                             content: input.to_string(),
                             session_id: sid.to_string(),
                             loop_count,
+                            seq: crate::infra::types::events::next_timeline_seq(),
                         },
                     );
 
@@ -227,6 +231,7 @@ pub async fn execute_tool_calls(
                             )),
                             session_id: sid.to_string(),
                             loop_count,
+                            seq: crate::infra::types::events::next_timeline_seq(),
                         },
                     );
                     let _ = app.emit(
@@ -424,6 +429,7 @@ pub async fn execute_tool_calls(
                 content: None,
                 session_id: sid.to_string(),
                 loop_count,
+                seq: crate::infra::types::events::next_timeline_seq(),
             },
         );
 

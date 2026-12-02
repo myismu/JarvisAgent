@@ -586,6 +586,7 @@ pub async fn process_stream(
                                 content: text.clone(),
                                 session_id: sid.to_string(),
                                 loop_count,
+                                seq: crate::infra::types::events::next_timeline_seq(),
                             },
                         );
                         // 崩溃保护帧级通道（攒批；未开启时无操作）
@@ -647,6 +648,7 @@ pub async fn process_stream(
                                     session_id: sid.to_string(),
                                     loop_count: Some(loop_count),
                                     is_sub_agent: None,
+                                    seq: crate::infra::types::events::next_timeline_seq(),
                                 },
                             );
                             // 崩溃保护帧级通道（思考与正文共用同一条文本流）
@@ -679,6 +681,7 @@ pub async fn process_stream(
                                 loop_count,
                                 tool_call_id: id,
                                 tool: name,
+                                seq: crate::infra::types::events::next_timeline_seq(),
                             },
                         );
                         // 结构事件：工具调用开始。先 flush 攒批文本（保证落盘顺序），
@@ -718,6 +721,7 @@ pub async fn process_stream(
                                         loop_count,
                                         tool_call_id: String::new(),
                                         tool: String::new(),
+                                        seq: crate::infra::types::events::next_timeline_seq(),
                                     },
                                 );
                                 // 结构事件：同上（非标准实现的 map-miss 兜底路径）

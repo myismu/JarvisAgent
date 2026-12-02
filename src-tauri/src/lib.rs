@@ -11,6 +11,7 @@ pub mod infra;
 #[cfg(test)]
 mod ts_bindings;
 
+use crate::core::github::{CloneTaskManager, CloneTaskManagerState};
 use crate::core::lsp::{LspManager, LspManagerState};
 use crate::core::mcp::{McpManager, McpManagerState};
 use crate::core::orchestration::subagents::SubAgentMonitorState;
@@ -148,6 +149,7 @@ pub fn run() {
     let mcp_manager = McpManager::new_arc();
     let mcp_manager_setup = mcp_manager.clone();
     let lsp_manager = LspManager::new_arc();
+    let clone_manager = CloneTaskManager::new_arc();
 
     tauri::Builder::default()
         .manage(SessionManager::new())
@@ -161,6 +163,7 @@ pub fn run() {
         )))
         .manage(McpManagerState(mcp_manager))
         .manage(LspManagerState(lsp_manager))
+        .manage(CloneTaskManagerState(clone_manager))
         .setup(move |app| {
             let handle = app.handle().clone();
             let mgr = mcp_manager_setup.clone();
@@ -337,7 +340,11 @@ pub fn run() {
             command::github::github_logout,
             command::github::github_publish_repo,
             command::github::github_list_repos,
-            command::github::github_clone_repo,
+            command::github::github_start_clone,
+            command::github::github_cancel_clone,
+            command::github::github_list_clone_tasks,
+            command::github::github_dismiss_clone_task,
+            command::github::github_clear_finished_clone_tasks,
             command::github::github_open_url,
             command::github::github_parse_repo_from_dir,
             command::github::github_generate_pr_draft,
@@ -455,6 +462,9 @@ pub fn run() {
                     if count > 0 {
                         println!("[System] 已清理 {} 个 LSP 语言服务进程", count);
                     }
+                }
+                if let Some(clone_mgr) = handle.try_state::<CloneTaskManagerState>() {
+                    clone_mgr.0.cancel_all_on_exit();
                 }
                 // 退出收尾：内存态会话落库 + 活跃 run 标记 Interrupted + 排空异步调试日志队列。
                 // 事件驱动检查点没有"进程退出"这一落库时机，此前直接关窗

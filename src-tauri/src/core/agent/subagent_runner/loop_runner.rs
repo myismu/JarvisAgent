@@ -196,6 +196,7 @@ pub async fn run_subagent(params: SubagentRunParams) -> (String, u64, u64) {
             session_id: session_id.clone(),
             loop_count: None,
             is_sub_agent: Some(true),
+            seq: crate::infra::types::events::next_timeline_seq(),
         },
     );
     let _ = app.emit(
@@ -714,6 +715,7 @@ pub async fn run_subagent(params: SubagentRunParams) -> (String, u64, u64) {
             session_id: session_id.clone(),
             loop_count: None,
             is_sub_agent: Some(true),
+            seq: crate::infra::types::events::next_timeline_seq(),
         },
     );
     let _ = app.emit(

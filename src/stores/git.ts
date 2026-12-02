@@ -52,6 +52,8 @@ import {
   gitUnstageFiles,
   gitWorkingDiff,
 } from "../api";
+import { extractCommandErrorMessage } from "../utils/commandError";
+import { getGitLimitPrefs } from "../composables/usePreferences";
 import type {
   GitCommitDetail,
   GitCommitMessageDraft,
@@ -70,8 +72,6 @@ import type {
 
 export type GitIdentityModalReason = "manage" | "commit" | "tag" | "merge";
 
-const LOG_PAGE_SIZE = 100;
-
 export const useGitStore = defineStore("git", () => {
   /** 当前绑定的工作目录路径 */
   const workingDir = ref<string | null>(null);
@@ -79,15 +79,23 @@ export const useGitStore = defineStore("git", () => {
   const workingDirLabel = ref<string | null>(null);
   /** 标题栏与顶栏共享的轻量仓库摘要 */
   const summary = ref<GitRepoSummary | null>(null);
-  /** 工作区未提交文件清单 */
+  /** 工作区未提交文件清单（按配置上限分批加载，无限滚动自动追加） */
   const files = ref<GitFileChange[]>([]);
+  /** 变更页服务端路径搜索关键词 */
+  const statusSearch = ref("");
+  /** 命中当前筛选条件（或全部未提交变更）的文件总数 */
+  const statusTotalMatched = ref(0);
+  /** 变更列表是否还有后续未加载条目 */
+  const hasMoreFiles = ref(false);
   /** 工作区储藏栈（Git Stash）清单 */
   const stashes = ref<GitStashItem[]>([]);
-  /** 本地分支、远程分支与 Tags */
+  /** 本地分支、远程分支与 Tags（附带远程分支与标签真实总数） */
   const refs = ref<GitRefsResponse>({
     localBranches: [],
     remoteBranches: [],
     tags: [],
+    remoteBranchesTotal: 0,
+    tagsTotal: 0,
   });
   /** 提交历史列表 */
   const commits = ref<GitLogCommit[]>([]);
@@ -108,6 +116,7 @@ export const useGitStore = defineStore("git", () => {
 
   const loadingSummary = ref(false);
   const loadingStatus = ref(false);
+  const loadingMoreFiles = ref(false);
   const loadingLog = ref(false);
   const loadingDetail = ref(false);
   const loadingIdentity = ref(false);
@@ -127,8 +136,18 @@ export const useGitStore = defineStore("git", () => {
     workingDirLabel.value = null;
     summary.value = null;
     files.value = [];
+    statusSearch.value = "";
+    statusTotalMatched.value = 0;
+    hasMoreFiles.value = false;
+    loadingMoreFiles.value = false;
     stashes.value = [];
-    refs.value = { localBranches: [], remoteBranches: [], tags: [] };
+    refs.value = {
+      localBranches: [],
+      remoteBranches: [],
+      tags: [],
+      remoteBranchesTotal: 0,
+      tagsTotal: 0,
+    };
     commits.value = [];
     hasMoreCommits.value = false;
     filterBranch.value = null;
@@ -186,20 +205,39 @@ export const useGitStore = defineStore("git", () => {
     }
   }
 
-  async function refreshStatus() {
+  async function refreshStatus(append = false) {
     const dir = workingDir.value;
     if (!dir) return;
+    if (append && (!hasMoreFiles.value || loadingStatus.value || loadingMoreFiles.value)) {
+      return;
+    }
     const seq = ++statusSeq;
-    loadingStatus.value = true;
+    const limit = getGitLimitPrefs().gitStatusLimit;
+    const offset = append ? files.value.length : 0;
+    const search = statusSearch.value.trim() || null;
+    if (append) {
+      loadingMoreFiles.value = true;
+    } else {
+      loadingStatus.value = true;
+    }
     try {
-      const res = await gitStatus(dir);
+      const res = await gitStatus(dir, { limit, offset, search });
       if (seq === statusSeq && workingDir.value === dir) {
         summary.value = res.summary.isRepo ? res.summary : null;
-        files.value = res.files;
+        if (append) {
+          const seen = new Set(files.value.map((f) => f.path));
+          const extra = res.files.filter((f) => !seen.has(f.path));
+          files.value = [...files.value, ...extra];
+        } else {
+          files.value = res.files;
+        }
+        statusTotalMatched.value = res.totalMatched ?? files.value.length;
+        hasMoreFiles.value = Boolean(res.hasMore);
       }
     } finally {
       if (seq === statusSeq) {
         loadingStatus.value = false;
+        loadingMoreFiles.value = false;
       }
     }
   }
@@ -209,21 +247,31 @@ export const useGitStore = defineStore("git", () => {
     if (!dir) return;
     const res = await gitRefs(dir);
     if (workingDir.value === dir) {
-      refs.value = res;
+      refs.value = {
+        localBranches: res.localBranches,
+        remoteBranches: res.remoteBranches,
+        tags: res.tags,
+        remoteBranchesTotal: res.remoteBranchesTotal ?? res.remoteBranches.length,
+        tagsTotal: res.tagsTotal ?? res.tags.length,
+      };
     }
   }
 
   async function refreshLog(append = false) {
     const dir = workingDir.value;
     if (!dir) return;
+    if (append && (!hasMoreCommits.value || loadingLog.value)) {
+      return;
+    }
     const seq = ++logSeq;
+    const limit = getGitLimitPrefs().gitLogPageSize;
     loadingLog.value = true;
     try {
       const skip = append ? commits.value.length : 0;
       const res = await gitLog(dir, {
         branch: filterBranch.value,
         search: searchQuery.value,
-        limit: LOG_PAGE_SIZE,
+        limit,
         skip,
       });
       if (seq === logSeq && workingDir.value === dir) {
@@ -370,9 +418,10 @@ export const useGitStore = defineStore("git", () => {
     const dir = workingDir.value;
     if (!dir) return;
     const seq = ++detailSeq;
+    const fileLimit = getGitLimitPrefs().gitStatusLimit;
     loadingDetail.value = true;
     try {
-      const detail = await gitCommitDetail(dir, hash);
+      const detail = await gitCommitDetail(dir, hash, fileLimit);
       if (seq === detailSeq && workingDir.value === dir) {
         selectedCommitDetail.value = detail;
       }
@@ -477,6 +526,44 @@ export const useGitStore = defineStore("git", () => {
   const unstageAll = () => runWriteOp("unstageAll", (dir) => gitUnstageAll(dir));
   const discardFile = (path: string, untracked: boolean) =>
     runWriteOp("discard", (dir) => gitDiscardFile(dir, path, untracked));
+
+  /**
+   * 批量放弃多个工作区文件改动（单次加锁、逐条执行并汇总失败项，结束后统一刷新状态）
+   * 避免循环单次调用导致反复闪烁 busyAction 或多次冗余刷新 git status。
+   */
+  async function discardFiles(
+    targets: Array<{ path: string; untracked: boolean }>,
+  ): Promise<{ succeededCount: number; failed: Array<{ path: string; reason: string }> }> {
+    const dir = workingDir.value;
+    if (!dir) {
+      throw new Error("未绑定项目目录");
+    }
+    if (targets.length === 0) {
+      return { succeededCount: 0, failed: [] };
+    }
+    busyAction.value = "discard";
+    let succeededCount = 0;
+    const failed: Array<{ path: string; reason: string }> = [];
+    try {
+      for (const item of targets) {
+        try {
+          const res = await gitDiscardFile(dir, item.path, item.untracked);
+          if (workingDir.value === dir) {
+            summary.value = res.summary.isRepo ? res.summary : null;
+          }
+          succeededCount += 1;
+        } catch (err) {
+          failed.push({ path: item.path, reason: extractCommandErrorMessage(err) });
+        }
+      }
+      if (workingDir.value === dir) {
+        await refreshStatus();
+      }
+      return { succeededCount, failed };
+    } finally {
+      busyAction.value = null;
+    }
+  }
   const commit = (message: string) =>
     runWriteOp("commit", (dir) => gitCommit(dir, message), true);
   const checkoutBranch = (branch: string, isRemote: boolean) =>
@@ -510,6 +597,9 @@ export const useGitStore = defineStore("git", () => {
     workingDirLabel,
     summary,
     files,
+    statusSearch,
+    statusTotalMatched,
+    hasMoreFiles,
     stashes,
     refs,
     commits,
@@ -522,6 +612,7 @@ export const useGitStore = defineStore("git", () => {
     identityModalReason,
     loadingSummary,
     loadingStatus,
+    loadingMoreFiles,
     loadingLog,
     loadingDetail,
     loadingIdentity,
@@ -554,6 +645,7 @@ export const useGitStore = defineStore("git", () => {
     stageAll,
     unstageAll,
     discardFile,
+    discardFiles,
     commit,
     checkoutBranch,
     createBranch,

@@ -16,6 +16,10 @@ use super::types::{GitDiffResponse, GitFileChange, GitRepoSummary, GitStatusResp
 
 /// 单个 Diff 返回的最大字节数（约 400KB），超过后截断保护防止前端渲染卡顿
 pub(super) const MAX_DIFF_BYTES: usize = 400_000;
+/// 变更列表默认单批拉取上限（兼顾常规项目完整展示与万级变更大仓防卡顿）
+pub const DEFAULT_STATUS_LIMIT: usize = 300;
+/// 变更列表单批硬上限，防止前端误传极大值压垮 IPC 与渲染进程
+pub const MAX_STATUS_LIMIT: usize = 2000;
 
 /// 统计 unified diff 的新增/删除行数，并检测是否为二进制文件差异
 pub(super) fn analyze_diff(path: &str, raw_diff: String) -> GitDiffResponse {
@@ -59,15 +63,52 @@ pub(super) fn analyze_diff(path: &str, raw_diff: String) -> GitDiffResponse {
     }
 }
 
-/// 纯函数：解析 `git status --porcelain=v2 --branch -z` 的原始 NUL 分隔字节流
+/// 纯函数：解析 `git status --porcelain=v2 --branch -z` 的原始 NUL 分隔字节流（全量返回，供内部调用与单测复用）
 pub fn parse_porcelain_v2_z(repo_root: &str, raw: &[u8]) -> GitStatusResponse {
+    parse_porcelain_v2_z_paged(repo_root, raw, usize::MAX, 0, None)
+}
+
+/// 纯函数：分页与关键词过滤解析 `git status --porcelain=v2 --branch -z`。
+///
+/// 设计要点：
+/// 1. `summary` 始终反映仓库全量精确统计（即使 `limit = 0` 或仅拉取前 300 条，标题栏徽标数字依然准确）；
+/// 2. 当 `limit == 0` 时不分配任何 `GitFileChange` 结构体（专供标题栏轻量摘要 `get_repo_summary`）；
+/// 3. 返回列表按「冲突 -> 已暂存 -> 未暂存/未跟踪」三档优先级稳定排布，确保关键改动绝不会被海量未暂存文件挤出首页；
+/// 4. 支持在后端基于全量记录做大小写不敏感的路径关键词检索，再按 `offset + limit` 切片返回。
+pub fn parse_porcelain_v2_z_paged(
+    repo_root: &str,
+    raw: &[u8],
+    limit: usize,
+    offset: usize,
+    search: Option<&str>,
+) -> GitStatusResponse {
     let mut summary = GitRepoSummary {
         is_repo: true,
         repo_root: repo_root.to_string(),
         ..Default::default()
     };
-    let mut files: Vec<GitFileChange> = Vec::new();
+    let collect_files = limit > 0;
+    let search_lower = search
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_lowercase());
+    let mut conflicted_files: Vec<GitFileChange> = Vec::new();
+    let mut staged_files: Vec<GitFileChange> = Vec::new();
+    let mut unstaged_files: Vec<GitFileChange> = Vec::new();
+    let mut total_changes: u32 = 0;
     let mut head_oid_short = String::new();
+
+    let matches_search = |path: &str, orig_path: Option<&str>| -> bool {
+        let Some(ref kw) = search_lower else {
+            return true;
+        };
+        if path.to_lowercase().contains(kw) {
+            return true;
+        }
+        orig_path
+            .map(|o| o.to_lowercase().contains(kw))
+            .unwrap_or(false)
+    };
 
     // 以 NUL (\0) 拆分成令牌流；重命名记录 (`2 ...`) 会在自身之后额外占用一个令牌存放原路径
     let tokens: Vec<&[u8]> = raw.split(|b| *b == 0).collect();
@@ -124,24 +165,39 @@ pub fn parse_porcelain_v2_z(repo_root: &str, raw: &[u8]) -> GitStatusResponse {
         // 未跟踪文件：`? <path>`
         if let Some(path) = line.strip_prefix("? ") {
             summary.untracked_count += 1;
-            files.push(GitFileChange {
-                path: path.to_string(),
-                orig_path: None,
-                status: "?".to_string(),
-                staged_status: None,
-                unstaged_status: Some("?".to_string()),
-                staged: false,
-                unstaged: true,
-                untracked: true,
-                conflicted: false,
-            });
+            total_changes += 1;
+            if collect_files && matches_search(path, None) {
+                unstaged_files.push(GitFileChange {
+                    path: path.to_string(),
+                    orig_path: None,
+                    status: "?".to_string(),
+                    staged_status: None,
+                    unstaged_status: Some("?".to_string()),
+                    staged: false,
+                    unstaged: true,
+                    untracked: true,
+                    conflicted: false,
+                });
+            }
             continue;
         }
 
         // 普通变更：`1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>`（前 8 个空格分隔字段后是完整路径）
         if line.starts_with("1 ") {
             if let Some((xy, path)) = split_porcelain_entry(&line, 8) {
-                push_tracked_change(&mut summary, &mut files, xy, path, None, false);
+                total_changes += 1;
+                let matched = collect_files && matches_search(&path, None);
+                push_tracked_change(
+                    &mut summary,
+                    &mut conflicted_files,
+                    &mut staged_files,
+                    &mut unstaged_files,
+                    xy,
+                    path,
+                    None,
+                    false,
+                    matched,
+                );
             }
             continue;
         }
@@ -156,7 +212,19 @@ pub fn parse_porcelain_v2_z(repo_root: &str, raw: &[u8]) -> GitStatusResponse {
                 None
             };
             if let Some((xy, path)) = split_porcelain_entry(&line, 9) {
-                push_tracked_change(&mut summary, &mut files, xy, path, orig_path, false);
+                total_changes += 1;
+                let matched = collect_files && matches_search(&path, orig_path.as_deref());
+                push_tracked_change(
+                    &mut summary,
+                    &mut conflicted_files,
+                    &mut staged_files,
+                    &mut unstaged_files,
+                    xy,
+                    path,
+                    orig_path,
+                    false,
+                    matched,
+                );
             }
             continue;
         }
@@ -164,7 +232,19 @@ pub fn parse_porcelain_v2_z(repo_root: &str, raw: &[u8]) -> GitStatusResponse {
         // 合并冲突：`u <XY> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>`（10 个字段后是路径）
         if line.starts_with("u ") {
             if let Some((xy, path)) = split_porcelain_entry(&line, 10) {
-                push_tracked_change(&mut summary, &mut files, xy, path, None, true);
+                total_changes += 1;
+                let matched = collect_files && matches_search(&path, None);
+                push_tracked_change(
+                    &mut summary,
+                    &mut conflicted_files,
+                    &mut staged_files,
+                    &mut unstaged_files,
+                    xy,
+                    path,
+                    None,
+                    true,
+                    matched,
+                );
             }
         }
     }
@@ -176,9 +256,33 @@ pub fn parse_porcelain_v2_z(repo_root: &str, raw: &[u8]) -> GitStatusResponse {
             head_oid_short
         };
     }
-    summary.total_changes = files.len() as u32;
+    summary.total_changes = total_changes;
 
-    GitStatusResponse { summary, files }
+    if !collect_files {
+        return GitStatusResponse {
+            summary,
+            files: Vec::new(),
+            total_matched: total_changes,
+            has_more: total_changes > 0,
+        };
+    }
+
+    let total_matched = conflicted_files.len() + staged_files.len() + unstaged_files.len();
+    let files: Vec<GitFileChange> = conflicted_files
+        .into_iter()
+        .chain(staged_files)
+        .chain(unstaged_files)
+        .skip(offset)
+        .take(limit)
+        .collect();
+    let has_more = offset.saturating_add(files.len()) < total_matched;
+
+    GitStatusResponse {
+        summary,
+        files,
+        total_matched: total_matched as u32,
+        has_more,
+    }
 }
 
 /// 从 porcelain v2 记录行中提取 `<XY>` 与完整文件路径（路径本身可能包含空格）
@@ -193,13 +297,17 @@ fn split_porcelain_entry(line: &str, fields_before_path: usize) -> Option<(&str,
     Some((xy, path.to_string()))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_tracked_change(
     summary: &mut GitRepoSummary,
-    files: &mut Vec<GitFileChange>,
+    conflicted_files: &mut Vec<GitFileChange>,
+    staged_files: &mut Vec<GitFileChange>,
+    unstaged_files: &mut Vec<GitFileChange>,
     xy: &str,
     path: String,
     orig_path: Option<String>,
     conflicted: bool,
+    collect_entry: bool,
 ) {
     let mut chars = xy.chars();
     let x = chars.next().unwrap_or('.');
@@ -219,6 +327,10 @@ fn push_tracked_change(
         }
     }
 
+    if !collect_entry {
+        return;
+    }
+
     let status = if conflicted {
         "U".to_string()
     } else if x != '.' {
@@ -227,7 +339,7 @@ fn push_tracked_change(
         y.to_string()
     };
 
-    files.push(GitFileChange {
+    let item = GitFileChange {
         path,
         orig_path,
         status,
@@ -237,15 +349,48 @@ fn push_tracked_change(
         unstaged,
         untracked: false,
         conflicted,
-    });
+    };
+
+    if conflicted {
+        conflicted_files.push(item);
+    } else if staged {
+        staged_files.push(item);
+    } else {
+        unstaged_files.push(item);
+    }
 }
 
-/// 获取指定目录所属 Git 仓库的完整工作区变更
+/// 内部全量工作区变更查询（供合并冲突检测、AI 提交说明采集等后端流程使用）
 pub fn get_status(dir: &Path) -> Result<GitStatusResponse, String> {
+    get_status_paged_raw(dir, usize::MAX, 0, None)
+}
+
+/// 分页与搜索版工作区变更查询（供前端变更页按上限拉取与无限滚动续载）
+pub fn get_status_paged(
+    dir: &Path,
+    limit: Option<usize>,
+    offset: Option<usize>,
+    search: Option<&str>,
+) -> Result<GitStatusResponse, String> {
+    let safe_limit = limit
+        .unwrap_or(DEFAULT_STATUS_LIMIT)
+        .clamp(1, MAX_STATUS_LIMIT);
+    let safe_offset = offset.unwrap_or(0);
+    get_status_paged_raw(dir, safe_limit, safe_offset, search)
+}
+
+fn get_status_paged_raw(
+    dir: &Path,
+    limit: usize,
+    offset: usize,
+    search: Option<&str>,
+) -> Result<GitStatusResponse, String> {
     let Some(root) = resolve_repo_root(dir) else {
         return Ok(GitStatusResponse {
             summary: GitRepoSummary::default(),
             files: Vec::new(),
+            total_matched: 0,
+            has_more: false,
         });
     };
     // 加上 --untracked-files=all：将新建未跟踪目录展开为逐个真实文件，
@@ -260,16 +405,16 @@ pub fn get_status(dir: &Path) -> Result<GitStatusResponse, String> {
             "-z",
         ],
     )?;
-    let mut res = parse_porcelain_v2_z(&root.to_string_lossy(), &raw);
+    let mut res = parse_porcelain_v2_z_paged(&root.to_string_lossy(), &raw, limit, offset, search);
     let remote_url = resolve_primary_remote_url(&root);
     res.summary.has_remote = remote_url.is_some();
     res.summary.remote_url = remote_url;
     Ok(res)
 }
 
-/// 获取指定目录所属 Git 仓库的轻量摘要（供标题栏微标使用）
+/// 获取指定目录所属 Git 仓库的轻量摘要（供标题栏微标使用，零文件列表分配）
 pub fn get_repo_summary(dir: &Path) -> Result<GitRepoSummary, String> {
-    Ok(get_status(dir)?.summary)
+    Ok(get_status_paged_raw(dir, 0, 0, None)?.summary)
 }
 
 /// 获取工作区或暂存区单文件的 unified diff

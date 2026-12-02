@@ -470,7 +470,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useWindow } from '../../composables/useWindow'
 import { useProfilesEditor } from '../../composables/settings/useProfilesEditor'
@@ -487,15 +487,28 @@ import AboutTab from './AboutTab.vue'
 const { t } = useI18n()
 const { resetWindowStates } = useWindow()
 
+export type SettingsTabId = 'general' | 'appearance' | 'presets' | 'prompts' | 'tools' | 'lsp' | 'account' | 'about'
+
 const props = defineProps<{
   modelValue: boolean
+  /** 可选初始分页：从模型选择器等入口直达「模型预设」等指定页签 */
+  initialTab?: SettingsTabId | null
 }>()
 
 const emit = defineEmits<{
   (e: 'update:modelValue', value: boolean): void
 }>()
 
-const activeTab = ref<'general' | 'appearance' | 'presets' | 'prompts' | 'tools' | 'lsp' | 'account' | 'about'>('general')
+const activeTab = ref<SettingsTabId>('general')
+
+watch(
+  () => props.modelValue,
+  (open) => {
+    if (open && props.initialTab) {
+      activeTab.value = props.initialTab
+    }
+  },
+)
 
 const {
   savedConfig,

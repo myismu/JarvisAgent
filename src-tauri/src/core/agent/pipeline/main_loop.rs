@@ -597,6 +597,7 @@ impl PipelineState {
                             session_id: self.sid.clone(),
                             loop_count: Some(self.total_loop_count + 1),
                             is_sub_agent: None,
+                            seq: crate::infra::types::events::next_timeline_seq(),
                         },
                     );
 

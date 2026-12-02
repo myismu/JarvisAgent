@@ -6,7 +6,8 @@
 //! ## Key Exports
 //! - `types::*`: 所有 GitHub 跨端 DTO 与事件结构
 //! - `get_auth_state()` / `set_client_id()` / `start_device_login()` / `cancel_device_login()`
-//! - `refresh_profile()` / `logout()` / `publish_repo()` / `list_repos()` / `clone_repo()`
+//! - `refresh_profile()` / `logout()` / `publish_repo()` / `list_repos()`
+//! - `clone_manager::*`: 后台异步 Git 克隆任务调度、实时进度流与取消清理
 //! - `pr::*`: PR 仓库解析、AI 起草描述、一键创建 PR、PR 列表/详情、AI 代码审查与评论回写
 //! - `automation::*`: Issues 列表/详情/创建与 AI 起草、Actions CI 状态与失败日志、AI Release 发版日志与发布
 //! - `get_valid_repo_access_token_sync()`: 供 `core::git::runner` 在 HTTPS 推拉 GitHub 仓库时获取有效令牌
@@ -17,6 +18,7 @@
 
 pub mod automation;
 pub mod client;
+pub mod clone_manager;
 pub mod oauth;
 pub mod pr;
 pub mod types;
@@ -24,23 +26,25 @@ pub mod types;
 use std::fs;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::core::git;
 use crate::infra::config::data_paths;
 
+pub use clone_manager::{CloneTaskManager, CloneTaskManagerState, GITHUB_CLONE_PROGRESS_EVENT};
 pub use types::{
     AiPrReviewResult, AiReviewFinding, AiReviewSeverity, GitHubAccountProfile,
-    GitHubAuthChangedEvent, GitHubAuthState, GitHubDeviceFlowView, GitHubEmailItem,
-    GitHubFailedJobLog, GitHubInlineReviewComment, GitHubIssueDetail, GitHubIssueDraft,
-    GitHubIssueLabel, GitHubIssueSummary, GitHubPrComment, GitHubPrDetail, GitHubPrDraft,
-    GitHubPrFile, GitHubPrSummary, GitHubPublishResult, GitHubReleaseNotesDraft,
-    GitHubReleaseResult, GitHubRepoItem, GitHubRepoRef, GitHubWorkflowJob, GitHubWorkflowJobStep,
-    GitHubWorkflowRun,
+    GitHubAuthChangedEvent, GitHubAuthState, GitHubClonePhase, GitHubCloneStatus, GitHubCloneTask,
+    GitHubDeviceFlowView, GitHubEmailItem, GitHubFailedJobLog, GitHubInlineReviewComment,
+    GitHubIssueDetail, GitHubIssueDraft, GitHubIssueLabel, GitHubIssuePage, GitHubIssueSummary,
+    GitHubPrComment, GitHubPrDetail, GitHubPrDraft, GitHubPrFile, GitHubPrPage, GitHubPrSummary,
+    GitHubPublishResult, GitHubReleaseNotesDraft, GitHubReleaseResult, GitHubRepoItem,
+    GitHubRepoRef, GitHubWorkflowJob, GitHubWorkflowJobStep, GitHubWorkflowRun,
 };
 
 /// Tauri 事件名：GitHub 登录/轮询/登出状态变更通知
@@ -68,6 +72,15 @@ struct ActiveDeviceFlow {
 static META_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static ACTIVE_FLOW: OnceLock<Mutex<Option<ActiveDeviceFlow>>> = OnceLock::new();
 static FLOW_SEQ: OnceLock<std::sync::atomic::AtomicU64> = OnceLock::new();
+/// 串行化「凭据已存在但本地资料缓存缺失」时的自动回源拉取（Single-Flight 防并发重复请求）
+static PROFILE_HYDRATE_LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
+/// 自动回源失败冷却时间记录：离线或网络异常时避免每次切换页面都反复等待超时
+static PROFILE_HYDRATE_LAST_FAIL: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+
+/// 静默自动回源等待上限（避免离线环境下阻塞账号页打开过久）
+const AUTO_HYDRATE_TIMEOUT: Duration = Duration::from_secs(6);
+/// 自动回源失败后的退避冷却窗口（显式点击「同步资料」不受此限制）
+const AUTO_HYDRATE_FAIL_COOLDOWN: Duration = Duration::from_secs(30);
 
 fn meta_lock() -> &'static Mutex<()> {
     META_LOCK.get_or_init(|| Mutex::new(()))
@@ -75,6 +88,35 @@ fn meta_lock() -> &'static Mutex<()> {
 
 fn active_flow_slot() -> &'static Mutex<Option<ActiveDeviceFlow>> {
     ACTIVE_FLOW.get_or_init(|| Mutex::new(None))
+}
+
+fn profile_hydrate_lock() -> &'static AsyncMutex<()> {
+    PROFILE_HYDRATE_LOCK.get_or_init(|| AsyncMutex::new(()))
+}
+
+fn profile_hydrate_fail_slot() -> &'static Mutex<Option<Instant>> {
+    PROFILE_HYDRATE_LAST_FAIL.get_or_init(|| Mutex::new(None))
+}
+
+fn is_auto_hydrate_cooling_down(now: Instant, last_fail: Option<Instant>) -> bool {
+    match last_fail {
+        Some(prev) => now.saturating_duration_since(prev) < AUTO_HYDRATE_FAIL_COOLDOWN,
+        None => false,
+    }
+}
+
+fn clear_auto_hydrate_cooldown() {
+    let mut guard = profile_hydrate_fail_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    *guard = None;
+}
+
+fn mark_auto_hydrate_failed() {
+    let mut guard = profile_hydrate_fail_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    *guard = Some(Instant::now());
 }
 
 fn next_flow_id() -> u64 {
@@ -168,6 +210,53 @@ pub fn get_auth_state() -> Result<GitHubAuthState, String> {
         custom_client_id,
         has_repo_scope,
     })
+}
+
+/// 查询当前 GitHub 登录态，并在检测到「系统凭据存在但当前数据目录缺少账号资料缓存」时自动回源补齐。
+///
+/// 典型场景：在开发版（dev）登录过 GitHub 后首次打开正式安装版（或切换便携版 / 清空本地缓存），
+/// Windows 凭据管理器里已有有效令牌，但当前 `data_root()/github-account.json` 尚未落盘 `profile`。
+/// 此处通过单飞异步锁 + 6 秒超时 + 30 秒失败冷却实现无感自愈，且绝不在离线时卡死界面。
+pub async fn get_auth_state_hydrated(app: Option<&AppHandle>) -> Result<GitHubAuthState, String> {
+    let initial = tokio::task::spawn_blocking(get_auth_state)
+        .await
+        .map_err(|e| format!("读取 GitHub 登录状态异常：{}", e))??;
+
+    // 正常快路径：未登录或本地已有资料缓存时零网络开销直接返回
+    if !initial.logged_in || initial.profile.is_some() {
+        return Ok(initial);
+    }
+
+    // 冷却期内不再重复发起静默网络请求，由前端兜底卡片引导用户显式重试
+    let cooling_down = {
+        let guard = profile_hydrate_fail_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        is_auto_hydrate_cooling_down(Instant::now(), *guard)
+    };
+    if cooling_down {
+        return Ok(initial);
+    }
+
+    let _hydrate_guard = profile_hydrate_lock().lock().await;
+    // 双重检查：若并发请求中已有先行者补齐了缓存或用户已登出，直接返回最新快照
+    let rechecked = tokio::task::spawn_blocking(get_auth_state)
+        .await
+        .map_err(|e| format!("读取 GitHub 登录状态异常：{}", e))??;
+    if !rechecked.logged_in || rechecked.profile.is_some() {
+        return Ok(rechecked);
+    }
+
+    match tokio::time::timeout(AUTO_HYDRATE_TIMEOUT, refresh_profile(app)).await {
+        Ok(Ok(hydrated)) => {
+            clear_auto_hydrate_cooldown();
+            Ok(hydrated)
+        }
+        Ok(Err(_)) | Err(_) => {
+            mark_auto_hydrate_failed();
+            Ok(rechecked)
+        }
+    }
 }
 
 /// 设置或重置自定义 GitHub OAuth Client ID（传 None 或空串时恢复为内置默认 Client ID）
@@ -285,6 +374,7 @@ pub async fn start_device_login(app: AppHandle) -> Result<GitHubDeviceFlowView, 
                             let mut meta = read_meta();
                             meta.profile = Some(profile.clone());
                             let _ = write_meta(&meta);
+                            clear_auto_hydrate_cooldown();
                             clear_flow_if_matches(flow_id);
                             emit_auth_changed(
                                 &app,
@@ -352,6 +442,7 @@ pub async fn refresh_profile(app: Option<&AppHandle>) -> Result<GitHubAuthState,
     let mut meta = read_meta();
     meta.profile = Some(profile);
     write_meta(&meta)?;
+    clear_auto_hydrate_cooldown();
 
     if let Some(handle) = app {
         emit_auth_changed(handle, "authorized", None);
@@ -363,6 +454,7 @@ pub async fn refresh_profile(app: Option<&AppHandle>) -> Result<GitHubAuthState,
 /// 并自动停止依赖 GitHub 令牌桥接的运行中 MCP 服务实例，确保权限回收即时生效。
 pub fn logout(app: &AppHandle) -> Result<GitHubAuthState, String> {
     cancel_active_flow_internal();
+    clear_auto_hydrate_cooldown();
     oauth::clear_tokens()?;
     let mut meta = read_meta();
     meta.profile = None;
@@ -381,12 +473,32 @@ pub fn logout(app: &AppHandle) -> Result<GitHubAuthState, String> {
     get_auth_state()
 }
 
-/// 读取本地缓存的当前登录 GitHub 用户名（供 PR 检索视角 `created` / `review_requested` 复用）
+/// 读取本地缓存的当前登录 GitHub 用户名（同步快路径）
 pub(super) fn get_cached_login() -> Option<String> {
     read_meta()
         .profile
         .map(|p| p.login.trim().to_string())
         .filter(|s| !s.is_empty())
+}
+
+/// 确保获取当前已登录 GitHub 账号登录名：优先命中本地缓存，缺失时自动回源拉取并落盘，
+/// 供 PR 检索视角（`created` / `review_requested`）与 Issue「指派给我」统一复用。
+pub(super) async fn ensure_cached_login() -> Result<String, String> {
+    if let Some(login) = get_cached_login() {
+        return Ok(login);
+    }
+    let _hydrate_guard = profile_hydrate_lock().lock().await;
+    if let Some(login) = get_cached_login() {
+        return Ok(login);
+    }
+    let state = refresh_profile(None).await?;
+    state
+        .profile
+        .map(|p| p.login.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "尚未获取到 GitHub 账号登录名，请在设置 -> 账号中点击「同步资料」".to_string()
+        })
 }
 
 /// 供 `core::git::runner` 在同步 Git 网络命令中透明获取有效 GitHub Token（仅在已授 `repo` 权限时返回）
@@ -590,7 +702,7 @@ pub fn derive_repo_folder_name(clone_url: &str) -> String {
 }
 
 /// 校验目标文件夹名，防止路径穿越（禁止 `/`、`\`、`..` 及非法文件名字符）
-fn validate_folder_name(raw: &str) -> Result<String, String> {
+pub(crate) fn validate_folder_name(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
         return Err("目标文件夹名称不合法".to_string());
@@ -641,60 +753,6 @@ pub async fn list_repos(
     } else {
         Ok(repos)
     }
-}
-
-/// 克隆远程仓库到指定父目录（对 GitHub HTTPS 私有/公开仓自动注入临时安全令牌），返回克隆完成后的本地目录路径
-pub async fn clone_repo(
-    clone_url: &str,
-    parent_dir: &Path,
-    folder_name: Option<&str>,
-) -> Result<std::path::PathBuf, String> {
-    let clean_url = validate_clone_url(clone_url)?;
-    if !parent_dir.exists() || !parent_dir.is_dir() {
-        return Err(format!(
-            "目标父目录不存在或不是文件夹：{}",
-            parent_dir.display()
-        ));
-    }
-
-    let chosen_folder = match folder_name.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(custom) => validate_folder_name(custom)?,
-        None => validate_folder_name(&derive_repo_folder_name(&clean_url))?,
-    };
-
-    let target_dir = parent_dir.join(&chosen_folder);
-    if target_dir.exists() {
-        return Err(format!(
-            "目标目录「{}」已存在，请更换文件夹名称或选择其他父目录",
-            target_dir.display()
-        ));
-    }
-
-    // 仅当目标地址为 https://github.com/... 且当前已登录并具备 repo 权限时注入短期访问令牌
-    let token = if git::runner::is_github_https_url(&clean_url) {
-        match oauth::ensure_valid_access_token(false).await {
-            Ok(t) if t.has_scope("repo") => Some(t.access_token),
-            _ => None,
-        }
-    } else {
-        None
-    };
-
-    let parent_buf = parent_dir.to_path_buf();
-    let url_clone = clean_url.clone();
-    let folder_clone = chosen_folder.clone();
-    tokio::task::spawn_blocking(move || -> Result<(), String> {
-        git::runner::run_git_network_with_token(
-            &parent_buf,
-            &["clone", "--", &url_clone, &folder_clone],
-            token.as_deref(),
-        )?;
-        Ok(())
-    })
-    .await
-    .map_err(|e| format!("克隆仓库后台任务异常：{}", e))??;
-
-    Ok(target_dir)
 }
 
 #[cfg(test)]
@@ -1107,5 +1165,19 @@ mod tests {
         );
         assert_eq!(parsed_labels[1].name, "P0");
         assert_eq!(parsed_labels[1].description, None);
+    }
+
+    #[test]
+    fn auto_hydrate_cooldown_respects_window_boundaries() {
+        use super::{is_auto_hydrate_cooling_down, AUTO_HYDRATE_FAIL_COOLDOWN};
+        use std::time::{Duration, Instant};
+
+        let now = Instant::now();
+        assert!(!is_auto_hydrate_cooling_down(now, None));
+        assert!(is_auto_hydrate_cooling_down(now, Some(now)));
+        let expired = now
+            .checked_sub(AUTO_HYDRATE_FAIL_COOLDOWN + Duration::from_secs(1))
+            .unwrap();
+        assert!(!is_auto_hydrate_cooling_down(now, Some(expired)));
     }
 }

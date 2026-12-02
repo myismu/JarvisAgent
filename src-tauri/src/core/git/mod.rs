@@ -22,7 +22,10 @@ pub mod types;
 
 pub use ai_commit::generate_commit_message;
 pub use identity::{get_identity, set_identity};
-pub use log::{get_commit_detail, get_commit_file_diff, get_log, get_refs};
+pub use log::{
+    get_commit_detail, get_commit_detail_limited, get_commit_file_diff, get_log, get_refs,
+    get_refs_limited,
+};
 pub use ops::{
     abort_merge, checkout_branch, commit, create_branch, create_tag, delete_branch, delete_tag,
     discard_file, fetch, init_repo, merge_branch, pull, push, push_tag, rename_branch,
@@ -31,7 +34,7 @@ pub use ops::{
 pub use stash::{
     apply_stash, drop_stash, get_stash_detail, get_stash_file_diff, list_stashes, push_stash,
 };
-pub use status::{get_repo_summary, get_status, get_working_diff};
+pub use status::{get_repo_summary, get_status, get_status_paged, get_working_diff};
 pub use types::{
     GitBranchItem, GitCommitDetail, GitCommitFile, GitCommitMessageDraft, GitDiffResponse,
     GitFileChange, GitIdentity, GitIdentityScope, GitLogCommit, GitLogResponse, GitMergeResult,
@@ -68,10 +71,63 @@ mod tests {
         assert_eq!(res.summary.unstaged_count, 1);
         assert_eq!(res.summary.untracked_count, 1);
         assert_eq!(res.summary.total_changes, 4);
+        assert_eq!(res.total_matched, 4);
+        assert!(!res.has_more);
+        // 优先级顺序：已暂存优先于未暂存与未跟踪
         assert_eq!(res.files[0].path, "src/中文 文件.ts");
-        assert_eq!(res.files[2].path, "new name.rs");
-        assert_eq!(res.files[2].orig_path.as_deref(), Some("old name.rs"));
+        assert_eq!(res.files[1].path, "new name.rs");
+        assert_eq!(res.files[1].orig_path.as_deref(), Some("old name.rs"));
+        assert_eq!(res.files[2].path, "README.md");
         assert!(res.files[3].untracked);
+    }
+
+    #[test]
+    fn porcelain_v2_paged_priority_search_and_zero_alloc_summary() {
+        use super::status::parse_porcelain_v2_z_paged;
+
+        let sample = concat!(
+            "# branch.oid 1234567890abcdef1234567890abcdef12345678\0",
+            "# branch.head main\0",
+            "1 .M N... 100644 100644 100644 aaa bbb unstaged-1.java\0",
+            "1 .M N... 100644 100644 100644 aaa bbb unstaged-2.java\0",
+            "1 M. N... 100644 100644 100644 aaa bbb staged-alpha.ts\0",
+            "u UU N... 100644 100644 100644 100644 aaa bbb ccc conflict-top.rs\0",
+            "? untracked-z.txt\0",
+        );
+
+        // 1. 分页第一页：冲突 -> 已暂存 优先排前，总统计仍为 5
+        let page1 = parse_porcelain_v2_z_paged("E:/demo/repo", sample.as_bytes(), 2, 0, None);
+        assert_eq!(page1.summary.total_changes, 5);
+        assert_eq!(page1.total_matched, 5);
+        assert!(page1.has_more);
+        assert_eq!(page1.files.len(), 2);
+        assert_eq!(page1.files[0].path, "conflict-top.rs");
+        assert_eq!(page1.files[1].path, "staged-alpha.ts");
+
+        // 2. 分页第二页：继续续载未暂存条目
+        let page2 = parse_porcelain_v2_z_paged("E:/demo/repo", sample.as_bytes(), 2, 2, None);
+        assert!(page2.has_more);
+        assert_eq!(page2.files.len(), 2);
+        assert_eq!(page2.files[0].path, "unstaged-1.java");
+        assert_eq!(page2.files[1].path, "unstaged-2.java");
+
+        // 3. 关键词大小写不敏感检索：可跨分页直接定位匹配文件，摘要总数不受影响
+        let searched =
+            parse_porcelain_v2_z_paged("E:/demo/repo", sample.as_bytes(), 10, 0, Some("JAVA"));
+        assert_eq!(searched.summary.total_changes, 5);
+        assert_eq!(searched.total_matched, 2);
+        assert!(!searched.has_more);
+        assert_eq!(searched.files.len(), 2);
+
+        // 4. limit = 0 专供轻量摘要：不构造 files 数组但计数完全准确
+        let summary_only =
+            parse_porcelain_v2_z_paged("E:/demo/repo", sample.as_bytes(), 0, 0, None);
+        assert_eq!(summary_only.summary.total_changes, 5);
+        assert_eq!(summary_only.summary.conflict_count, 1);
+        assert_eq!(summary_only.summary.staged_count, 1);
+        assert_eq!(summary_only.summary.unstaged_count, 2);
+        assert_eq!(summary_only.summary.untracked_count, 1);
+        assert!(summary_only.files.is_empty());
     }
 
     #[test]

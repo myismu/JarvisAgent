@@ -342,4 +342,101 @@ describe("useGitStore 空仓库与提交者身份闭环", () => {
       deleteRemote: false,
     });
   });
+
+  it("discardFiles 单次加锁批量丢弃并在部分失败时汇总失败项，结束后仅刷新一次状态", async () => {
+    const git = useGitStore();
+    let statusRefreshCount = 0;
+
+    mockedInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "git_repo_summary") return makeSummary({ isUnborn: false, totalChanges: 2 });
+      if (cmd === "git_discard_file") {
+        const payload = args as { path: string };
+        if (payload.path === "bad.ts") {
+          throw new Error("permission denied");
+        }
+        return { message: "ok", summary: makeSummary({ isUnborn: false, totalChanges: 1 }) };
+      }
+      if (cmd === "git_status") {
+        statusRefreshCount += 1;
+        return { summary: makeSummary({ isUnborn: false, totalChanges: 1 }), files: [] };
+      }
+      return null;
+    });
+
+    await git.syncWorkingDir("E:/demo/test-repo");
+    const result = await git.discardFiles([
+      { path: "ok.ts", untracked: false },
+      { path: "bad.ts", untracked: true },
+    ]);
+
+    expect(result.succeededCount).toBe(1);
+    expect(result.failed).toEqual([{ path: "bad.ts", reason: "permission denied" }]);
+    expect(statusRefreshCount).toBe(1);
+    expect(git.busyAction).toBeNull();
+  });
+
+  it("refreshStatus 支持分批续载与服务端搜索过滤，防止万级变更仓库卡顿", async () => {
+    const git = useGitStore();
+
+    mockedInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      const payload = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
+      if (cmd === "git_repo_summary") return makeSummary({ isUnborn: false, totalChanges: 28134 });
+      if (cmd === "git_status") {
+        const offset = Number(payload.offset ?? 0);
+        if (payload.search === "Affine") {
+          return {
+            summary: makeSummary({ isUnborn: false, totalChanges: 28134 }),
+            files: [
+              {
+                path: "java/AffineCipher.java",
+                status: "M",
+                staged: false,
+                unstaged: true,
+                unstagedStatus: "M",
+                untracked: false,
+                conflicted: false,
+              },
+            ],
+            totalMatched: 1,
+            hasMore: false,
+          };
+        }
+        return {
+          summary: makeSummary({ isUnborn: false, totalChanges: 28134 }),
+          files: [
+            {
+              path: offset === 0 ? "src/file1.ts" : "src/file2.ts",
+              status: "M",
+              staged: false,
+              unstaged: true,
+              unstagedStatus: "M",
+              untracked: false,
+              conflicted: false,
+            },
+          ],
+          totalMatched: 28134,
+          hasMore: offset === 0,
+        };
+      }
+      return null;
+    });
+
+    await git.syncWorkingDir("E:/demo/test-repo");
+    await git.refreshStatus(false);
+    expect(git.files.map((f) => f.path)).toEqual(["src/file1.ts"]);
+    expect(git.statusTotalMatched).toBe(28134);
+    expect(git.hasMoreFiles).toBe(true);
+
+    // 滚动到底追加下一批
+    await git.refreshStatus(true);
+    expect(git.files.map((f) => f.path)).toEqual(["src/file1.ts", "src/file2.ts"]);
+    expect(git.hasMoreFiles).toBe(false);
+
+    // 服务端关键词搜索
+    git.statusSearch = "Affine";
+    await git.refreshStatus(false);
+    expect(git.files.map((f) => f.path)).toEqual(["java/AffineCipher.java"]);
+    expect(git.statusTotalMatched).toBe(1);
+    expect(git.hasMoreFiles).toBe(false);
+  });
 });

@@ -402,7 +402,19 @@ darkTheme: ThemeColorConfig,
 /**
  * 代码块语法高亮风格："auto"（跟随主题）/ "github" / "one_dark" / "tokyo_night" / "catppuccin" / "nord" / "monokai"
  */
-codeTheme: string, };
+codeTheme: string,
+/**
+ * Git 变更页单批拉取文件数上限（防止大型开源项目上万变更一次性渲染卡顿，滚动到底自动续载）
+ */
+gitStatusLimit: number,
+/**
+ * Git 历史页提交记录每批拉取条数（滚动到底自动续载）
+ */
+gitLogPageSize: number,
+/**
+ * GitHub 审查（PR）与 Issues 列表每批拉取条数（遵循 GitHub REST API 1..=100 上限，滚动到底自动续载）
+ */
+githubPageSize: number, };
 
 export type PromptMeta = { path: string, displayName: string, description: string,
 /**
@@ -1024,15 +1036,15 @@ export type ChatTurnStartEvent = { sessionId: string, loopCount: number, };
 
 export type ChatTurnEndEvent = { has_tool: boolean, sessionId: string, loopCount: number, };
 
-export type ChatContentEvent = { content: string, sessionId: string, loopCount: number, };
+export type ChatContentEvent = { content: string, sessionId: string, loopCount: number, seq: number, };
 
-export type ChatThinkingEvent = { content: string, sessionId: string, loopCount?: number, isSubAgent?: boolean, };
+export type ChatThinkingEvent = { content: string, sessionId: string, loopCount?: number, isSubAgent?: boolean, seq: number, };
 
-export type ChatStreamEvent = { content: string, sessionId: string, loopCount?: number, isSubAgent?: boolean, };
+export type ChatStreamEvent = { content: string, sessionId: string, loopCount?: number, isSubAgent?: boolean, seq: number, };
 
-export type ChatToolStartEvent = { sessionId: string, loopCount: number, toolCallId: string, tool: string, };
+export type ChatToolStartEvent = { sessionId: string, loopCount: number, toolCallId: string, tool: string, seq: number, };
 
-export type ChatToolDebugEvent = { kind?: string, status?: string, tool?: string, toolCallId?: string, content?: string, sessionId: string, loopCount: number, };
+export type ChatToolDebugEvent = { kind?: string, status?: string, tool?: string, toolCallId?: string, content?: string, sessionId: string, loopCount: number, seq: number, };
 
 export type FileDiffView = {
 /**
@@ -1060,7 +1072,7 @@ truncated: boolean,
  */
 hunks: Array<DiffHunk>, };
 
-export type AgentStepEvent = { "type": "tool_call", tool: string, content: string, sessionId: string, loopCount: number, } | { "type": "tool_result", tool: string, toolCallId: string, content: string, error: string | null, diffs?: Array<FileDiffView>, sessionId: string, loopCount: number, } | { "type": "tool_error", tool: string, toolCallId: string, error: string | null, content: string, outputSummary?: string, sessionId: string, loopCount: number, } | { "type": "notice_clear", kinds: Array<string>, sessionId: string, loopCount?: number, } | { "type": "waiting_hint", silentSecs: number, remainSecs: number, sessionId: string, loopCount: number, } | { "type": "retry", attempt: number, max: number, waitSecs: number, sessionId: string, } | { "type": "reflection", sessionId: string, loopCount: number, judgment: string, reason?: string, suggestion?: string, } | { "type": "interrupted", reason: string, sessionId: string, loopCount: number, } | { "type": "cancelled", sessionId: string, loopCount: number, } | { "type": "task_scheduled", taskId: number, subject: string, sessionId: string, } | { "type": "task_completed", taskId: number, status: string, sessionId: string, } | { "type": "subagent_start", task: string, sessionId: string, isSubAgent: boolean, } | { "type": "subagent_end", sessionId: string, isSubAgent: boolean, };
+export type AgentStepEvent = { "type": "tool_call", tool: string, toolCallId: string, content: string, sessionId: string, loopCount: number, seq: number, } | { "type": "tool_result", tool: string, toolCallId: string, content: string, error: string | null, diffs?: Array<FileDiffView>, sessionId: string, loopCount: number, } | { "type": "tool_error", tool: string, toolCallId: string, error: string | null, content: string, outputSummary?: string, sessionId: string, loopCount: number, } | { "type": "notice_clear", kinds: Array<string>, sessionId: string, loopCount?: number, } | { "type": "waiting_hint", silentSecs: number, remainSecs: number, sessionId: string, loopCount: number, } | { "type": "retry", attempt: number, max: number, waitSecs: number, sessionId: string, } | { "type": "reflection", sessionId: string, loopCount: number, judgment: string, reason?: string, suggestion?: string, } | { "type": "interrupted", reason: string, sessionId: string, loopCount: number, } | { "type": "cancelled", sessionId: string, loopCount: number, } | { "type": "task_scheduled", taskId: number, subject: string, sessionId: string, seq: number, } | { "type": "task_completed", taskId: number, status: string, sessionId: string, } | { "type": "subagent_start", task: string, sessionId: string, isSubAgent: boolean, } | { "type": "subagent_end", sessionId: string, isSubAgent: boolean, };
 
 export type PermissionRequestEvent = { id: string, message: string, sessionId: string, kind: string, allowSession: boolean, warning: string | null, };
 
@@ -1410,7 +1422,15 @@ untracked: boolean,
  */
 conflicted: boolean, };
 
-export type GitStatusResponse = { summary: GitRepoSummary, files: Array<GitFileChange>, };
+export type GitStatusResponse = { summary: GitRepoSummary, files: Array<GitFileChange>,
+/**
+ * 命中当前筛选条件（无筛选时即全部未提交变更）的文件总数
+ */
+totalMatched: number,
+/**
+ * 是否还有后续未加载条目（供前端无限滚动自动续载）
+ */
+hasMore: boolean, };
 
 export type GitDiffResponse = { path: string,
 /**
@@ -1472,7 +1492,15 @@ commitHash: string,
  */
 subject: string, };
 
-export type GitRefsResponse = { localBranches: Array<GitBranchItem>, remoteBranches: Array<GitBranchItem>, tags: Array<GitBranchItem>, };
+export type GitRefsResponse = { localBranches: Array<GitBranchItem>, remoteBranches: Array<GitBranchItem>, tags: Array<GitBranchItem>,
+/**
+ * 仓库中远程跟踪分支的真实总数（用于大型开源项目截断提示）
+ */
+remoteBranchesTotal: number,
+/**
+ * 仓库中标签的真实总数（用于大型开源项目截断提示）
+ */
+tagsTotal: number, };
 
 export type GitLogCommit = {
 /**
@@ -1520,7 +1548,15 @@ export type GitCommitFile = { path: string, origPath?: string | null,
  */
 status: string, additions: number, deletions: number, };
 
-export type GitCommitDetail = { commit: GitLogCommit, files: Array<GitCommitFile>, };
+export type GitCommitDetail = { commit: GitLogCommit, files: Array<GitCommitFile>,
+/**
+ * 该次提交实际涉及的改动文件总数
+ */
+totalFiles: number,
+/**
+ * 是否因单次大提交文件数超过上限而做了截断保护
+ */
+filesTruncated: boolean, };
 
 export type GitIdentityScope = "global" | "local";
 
@@ -1876,6 +1912,20 @@ deletions: number,
  */
 changedFiles: number, };
 
+export type GitHubPrPage = { items: Array<GitHubPrSummary>,
+/**
+ * 当前拉取页码（从 1 开始）
+ */
+page: number,
+/**
+ * 本次生效的单批上限（1..=100）
+ */
+perPage: number,
+/**
+ * 是否可能存在后续页（供前端无限滚动触发下一页）
+ */
+hasMore: boolean, };
+
 export type GitHubPrFile = {
 /**
  * 相对仓库根目录的文件路径
@@ -1966,6 +2016,20 @@ export type GitHubIssueSummary = { number: number, title: string, state: string,
  */
 suggestedBranch: string, };
 
+export type GitHubIssuePage = { items: Array<GitHubIssueSummary>,
+/**
+ * 实际拉取到的末页页码（若某页全为 PR 而自动向前推进，返回推进后的页码）
+ */
+page: number,
+/**
+ * 本次生效的单批上限（1..=100）
+ */
+perPage: number,
+/**
+ * 是否可能存在后续页
+ */
+hasMore: boolean, };
+
 export type GitHubIssueDetail = { summary: GitHubIssueSummary, body: string, comments: Array<GitHubPrComment>, };
 
 export type GitHubIssueDraft = { title: string, body: string,
@@ -1997,6 +2061,72 @@ export type GitHubFailedJobLog = { runId: number, jobId: number, jobName: string
 export type GitHubReleaseNotesDraft = { title: string, body: string, previousTag?: string | null, model: string, };
 
 export type GitHubReleaseResult = { id: number, tagName: string, name: string, htmlUrl: string, draft: boolean, prerelease: boolean, };
+
+export type GitHubCloneStatus = "running" | "cancelling" | "completed" | "failed" | "cancelled";
+
+export type GitHubClonePhase = "preparing" | "counting" | "compressing" | "receiving" | "resolving" | "updating" | "registering" | "done";
+
+export type GitHubCloneTask = {
+/**
+ * 任务唯一标识
+ */
+taskId: string,
+/**
+ * 仓库/目标目录显示名（如 `Codewhale`）
+ */
+repoName: string,
+/**
+ * 远程仓库地址（绝不携带访问令牌）
+ */
+cloneUrl: string,
+/**
+ * 克隆目标目录完整路径
+ */
+targetDir: string,
+/**
+ * 是否启用了浅克隆（`--depth=1`）
+ */
+shallow: boolean,
+/**
+ * 当前任务状态
+ */
+status: GitHubCloneStatus,
+/**
+ * 当前克隆阶段
+ */
+phase: GitHubClonePhase,
+/**
+ * 当前阶段百分比（0..=100），无法确定百分比的阶段为 null
+ */
+percent?: number | null,
+/**
+ * 已接收体积文本（如 `42.30 MiB`）
+ */
+transferred?: string | null,
+/**
+ * 实时下载速率文本（如 `8.15 MiB/s`）
+ */
+speed?: string | null,
+/**
+ * 最近一行可读进度摘要
+ */
+detail?: string | null,
+/**
+ * 失败时的错误原因
+ */
+error?: string | null,
+/**
+ * 克隆成功并入库后的项目元数据
+ */
+project?: ProjectMeta | null,
+/**
+ * 任务启动时间戳（Unix 毫秒，统一由后端生成）
+ */
+startedAt: number,
+/**
+ * 最近一次状态更新时间戳（Unix 毫秒）
+ */
+updatedAt: number, };
 
 export type GitHubAuthChangedEvent = {
 /**

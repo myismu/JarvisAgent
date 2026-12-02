@@ -264,6 +264,46 @@ function emailOptionLabel(email: string, primary: boolean, isNoReply: boolean): 
         </div>
       </div>
 
+      <!-- 状态 1.5：系统凭据已存在但当前数据目录尚未同步到资料（例如跨环境首次打开或离线启动） -->
+      <div v-else-if="github.loggedIn" class="profile-section">
+        <div class="profile-row">
+          <div class="profile-meta">
+            <div class="profile-name-line">
+              <span class="profile-name">{{ t('github.profileMissingTitle') }}</span>
+              <span v-if="github.hasRepoScope" class="scope-badge ok">
+                {{ t('github.scopeRepoReady') }}
+              </span>
+              <span v-else class="scope-badge warn">
+                {{ t('github.scopeRepoMissing') }}
+              </span>
+            </div>
+            <div class="profile-sub">{{ t('github.profileMissingDesc') }}</div>
+          </div>
+          <div class="profile-actions">
+            <button
+              type="button"
+              class="acct-btn primary"
+              :disabled="!!github.busyAction"
+              @click="handleRefreshProfile"
+            >
+              {{
+                github.busyAction === 'refreshProfile'
+                  ? t('common.processing')
+                  : t('github.syncProfileNowBtn')
+              }}
+            </button>
+            <button
+              type="button"
+              class="acct-btn danger"
+              :disabled="!!github.busyAction"
+              @click="handleLogout"
+            >
+              {{ t('github.logoutBtn') }}
+            </button>
+          </div>
+        </div>
+      </div>
+
       <!-- 状态 2：Device Flow 设备码等待浏览器确认 -->
       <div v-else-if="github.pendingFlow" class="device-flow-box">
         <p class="flow-guide">{{ t('github.deviceFlowGuide') }}</p>

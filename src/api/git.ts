@@ -34,8 +34,20 @@ export const gitSetIdentity = (
   scope: GitIdentityScope,
 ) => invokeTyped("git_set_identity", { workingDir, name, email, scope });
 
-export const gitStatus = (workingDir: string) =>
-  invokeTyped("git_status", { workingDir });
+export const gitStatus = (
+  workingDir: string,
+  options?: {
+    limit?: number;
+    offset?: number;
+    search?: string | null;
+  },
+) =>
+  invokeTyped("git_status", {
+    workingDir,
+    limit: options?.limit ?? null,
+    offset: options?.offset ?? null,
+    search: options?.search ?? null,
+  });
 
 export const gitWorkingDiff = (
   workingDir: string,
@@ -44,8 +56,18 @@ export const gitWorkingDiff = (
   untracked: boolean,
 ) => invokeTyped("git_working_diff", { workingDir, path, staged, untracked });
 
-export const gitRefs = (workingDir: string) =>
-  invokeTyped("git_refs", { workingDir });
+export const gitRefs = (
+  workingDir: string,
+  options?: {
+    remoteLimit?: number;
+    tagLimit?: number;
+  },
+) =>
+  invokeTyped("git_refs", {
+    workingDir,
+    remoteLimit: options?.remoteLimit ?? null,
+    tagLimit: options?.tagLimit ?? null,
+  });
 
 export const gitLog = (
   workingDir: string,
@@ -64,8 +86,8 @@ export const gitLog = (
     skip: options?.skip ?? 0,
   });
 
-export const gitCommitDetail = (workingDir: string, hash: string) =>
-  invokeTyped("git_commit_detail", { workingDir, hash });
+export const gitCommitDetail = (workingDir: string, hash: string, fileLimit?: number) =>
+  invokeTyped("git_commit_detail", { workingDir, hash, fileLimit: fileLimit ?? null });
 
 export const gitCommitFileDiff = (workingDir: string, hash: string, path: string) =>
   invokeTyped("git_commit_file_diff", { workingDir, hash, path });

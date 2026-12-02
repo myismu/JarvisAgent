@@ -25,25 +25,7 @@ pub async fn open_project(path: String) -> Result<session::ProjectMeta, CommandE
             path
         )));
     }
-    let abs_canonical = normalized
-        .canonicalize()
-        .map_err(|e| CommandError::invalid_input(format!("解析路径失败: {}", e)))?
-        .to_string_lossy()
-        .to_string();
-    // 剥离 \\?\ 前缀后再入库：展示美观，且与用户输入的普通路径一致
-    let abs = session::strip_extended_path_prefix(&abs_canonical).to_string();
-
-    // 已存在（含已归档项目）则直接复用并自动复活，绝不重复 INSERT 产生孤儿会话
-    if let Some(project) = find_project_by_path(&abs, &abs_canonical)? {
-        return revive_project_if_archived(project).map_err(CommandError::from);
-    }
-
-    let name = std::path::Path::new(&abs)
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| abs.clone());
-
-    session::repository::create_project(&name, &abs).map_err(CommandError::from)
+    session::open_or_revive_project(&path).map_err(CommandError::from)
 }
 
 #[tauri::command]
@@ -52,31 +34,6 @@ pub async fn list_projects() -> Result<Vec<session::ProjectMeta>, CommandError> 
         .await
         .map_err(|e| CommandError::internal(format!("查询项目列表后台任务异常: {}", e)))?
         .map_err(CommandError::from)
-}
-
-/// 按「普通路径优先、含 `\\?\` 前缀的存量路径兜底」的顺序查项目。
-fn find_project_by_path(
-    abs: &str,
-    abs_canonical: &str,
-) -> Result<Option<session::ProjectMeta>, String> {
-    if let Some(project) = session::repository::get_project_by_path(abs)? {
-        return Ok(Some(project));
-    }
-    if abs != abs_canonical {
-        return session::repository::get_project_by_path(abs_canonical);
-    }
-    Ok(None)
-}
-
-/// 打开项目时，如果该项目处于**归档**状态，先取消归档并重读真实 `session_count` 再返回。
-fn revive_project_if_archived(
-    project: session::ProjectMeta,
-) -> Result<session::ProjectMeta, String> {
-    if !session::repository::is_project_archived(&project.id)? {
-        return Ok(project);
-    }
-    session::repository::restore_project(&project.id)?;
-    session::repository::get_project(&project.id)?.ok_or_else(|| "项目不存在".to_string())
 }
 
 /// 归档项目（软删）：项目本身 + 名下所有未归档会话，在同一事务里打上同一时间戳。

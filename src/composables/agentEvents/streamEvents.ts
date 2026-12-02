@@ -36,6 +36,14 @@ function payloadLoop(
   return Number.isFinite(value) && value > 0 ? value : null;
 }
 
+/** 提取后端事件携带的严格单调时间线顺序号，前端仅据此保序渲染 */
+function payloadSeq(
+  payload: { seq?: number } | null | undefined,
+): number | null {
+  const value = Number(payload?.seq);
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
 function commitTempBuffer(view: { contentBuffer: string; tempBuffer: string }): void {
   if (!view.tempBuffer) return;
   view.contentBuffer += view.tempBuffer;
@@ -90,7 +98,13 @@ export async function registerStreamEvents(
     if (!event.payload?.isSubAgent) session.markRequestFirstDelta(sessionId, Date.now());
     const view = session.getSessionView(sessionId);
     view.tempBuffer += content;
-    appendAgentText(view, content, "assistant", payloadLoop(event.payload));
+    appendAgentText(
+      view,
+      content,
+      "assistant",
+      payloadLoop(event.payload),
+      payloadSeq(event.payload),
+    );
     view.streamActive = true;
     session.markSessionReady(sessionId);
     syncActiveSessionView(sessionId, true);
@@ -107,7 +121,7 @@ export async function registerStreamEvents(
     session.markRequestFirstDelta(sessionId, Date.now());
     const view = session.getSessionView(sessionId);
     view.thinkingBuffer += content;
-    appendAgentThinking(view, content, payloadLoop(event.payload));
+    appendAgentThinking(view, content, payloadLoop(event.payload), payloadSeq(event.payload));
     view.streamActive = true;
     session.markSessionReady(sessionId);
     syncActiveSessionView(sessionId, true);
@@ -129,6 +143,7 @@ export async function registerStreamEvents(
         String(event.payload.tool),
         "pending",
         payloadLoop(event.payload),
+        payloadSeq(event.payload),
       );
     }
     view.streamActive = true;
@@ -149,10 +164,11 @@ export async function registerStreamEvents(
         String(tool),
         String(status),
         payloadLoop(event.payload),
+        payloadSeq(event.payload),
       );
     } else if (content) {
       view.toolBuffer += content;
-      appendAgentExecutionLog(view, content, payloadLoop(event.payload));
+      appendAgentExecutionLog(view, content, payloadLoop(event.payload), payloadSeq(event.payload));
     }
     view.streamActive = true;
     session.markSessionReady(sessionId);
@@ -168,7 +184,7 @@ export async function registerStreamEvents(
     if (!content) return;
     const view = session.getSessionView(sessionId);
     view.toolBuffer += content;
-    appendAgentExecutionLog(view, content, payloadLoop(event.payload));
+    appendAgentExecutionLog(view, content, payloadLoop(event.payload), payloadSeq(event.payload));
     view.streamActive = true;
     session.markSessionReady(sessionId);
     syncActiveSessionView(sessionId, true);

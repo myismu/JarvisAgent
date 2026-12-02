@@ -333,10 +333,14 @@ async function handleOpenCreatedRepo() {
               />
               <span>
                 {{
-                  t('github.publishTargetAccount', {
-                    login: github.profile?.login ?? '',
-                    branch: git.summary?.branch ?? '',
-                  })
+                  github.profile?.login
+                    ? t('github.publishTargetAccount', {
+                        login: github.profile.login,
+                        branch: git.summary?.branch ?? '',
+                      })
+                    : t('github.publishTargetAccountFallback', {
+                        branch: git.summary?.branch ?? '',
+                      })
                 }}
               </span>
             </div>

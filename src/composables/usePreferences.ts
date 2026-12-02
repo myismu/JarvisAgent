@@ -159,6 +159,12 @@ interface UiPreferences {
    * 键 `__new__` 表示尚未落库的新会话。
    */
   inputDrafts: Record<string, string>;
+  /** Git 变更页单批拉取文件数上限（滚动到底自动续载下一批） */
+  gitStatusLimit: number;
+  /** Git 历史页提交记录每批拉取条数（滚动到底自动续载） */
+  gitLogPageSize: number;
+  /** GitHub 审查（PR）与 Issues 列表每批拉取条数（滚动到底自动续载） */
+  githubPageSize: number;
 }
 
 /**
@@ -166,6 +172,12 @@ interface UiPreferences {
  * 默认基准为 15px。
  */
 export const FONT_SIZE_PRESETS = [12, 13, 14, 15, 16, 17, 18] as const;
+/** Git 变更文件单批上限挡位（与设置面板、后端 clamp 范围对齐） */
+export const GIT_STATUS_LIMIT_PRESETS = [100, 300, 500, 1000] as const;
+/** Git 提交历史单批拉取条数挡位 */
+export const GIT_LOG_PAGE_SIZE_PRESETS = [50, 100, 200] as const;
+/** GitHub PR / Issues 单批拉取条数挡位（受 GitHub API 单页最多 100 条约束） */
+export const GITHUB_PAGE_SIZE_PRESETS = [20, 30, 50, 100] as const;
 
 // 曾经还有一档「代码字体大小」（CODE_FONT_SIZE_PRESETS = [11, 13, 15, 17]），已移除：
 // 它存绝对 px、与界面字号脱钩，而且只覆盖 9 条 CSS 规则 —— diff 视图、权限弹窗的命令
@@ -215,6 +227,9 @@ const defaults: UiPreferences = {
   imageMaxHeight: IMAGE_COMPRESS_TIERS.standard.maxHeight,
   imageQuality: IMAGE_COMPRESS_TIERS.standard.quality,
   inputDrafts: {},
+  gitStatusLimit: 300,
+  gitLogPageSize: 100,
+  githubPageSize: 30,
 };
 
 /**
@@ -279,6 +294,18 @@ function normalizePrefs(value: RawUiPreferencesInput): UiPreferences {
   result.darkTheme = normalizeThemeColorConfig(result.darkTheme, DEFAULT_DARK_THEME, DARK_THEME_PRESETS);
   result.codeTheme = normalizeCodeThemePreset(result.codeTheme);
   normalizeInputDrafts(result);
+  result.gitStatusLimit = snapToNearestPreset(
+    Number(result.gitStatusLimit) || defaults.gitStatusLimit,
+    GIT_STATUS_LIMIT_PRESETS,
+  );
+  result.gitLogPageSize = snapToNearestPreset(
+    Number(result.gitLogPageSize) || defaults.gitLogPageSize,
+    GIT_LOG_PAGE_SIZE_PRESETS,
+  );
+  result.githubPageSize = snapToNearestPreset(
+    Number(result.githubPageSize) || defaults.githubPageSize,
+    GITHUB_PAGE_SIZE_PRESETS,
+  );
   return result;
 }
 
@@ -547,6 +574,9 @@ function startWatchers() {
   watch(() => prefs.value.lightTheme, () => { applyAppearance(prefs.value); scheduleSave(); });
   watch(() => prefs.value.darkTheme, () => { applyAppearance(prefs.value); scheduleSave(); });
   watch(() => prefs.value.codeTheme, () => { applyAppearance(prefs.value); scheduleSave(); });
+  watch(() => prefs.value.gitStatusLimit, () => scheduleSave());
+  watch(() => prefs.value.gitLogPageSize, () => scheduleSave());
+  watch(() => prefs.value.githubPageSize, () => scheduleSave());
   // 图片压缩档位是唯一"档位→数值"的写入点：改档位必须同时把三组数值写进去，
   // 否则后端拿到的是旧数值、界面显示的是新档位。
   // 档位与数值是两个独立字段，两者都会随 prefs 整体落库。
@@ -605,6 +635,23 @@ function ensureInit() {
 }
 
 // ── 同步 API ──
+
+/**
+ * 零副作用读取当前生效的 Git / GitHub 单批拉取上限（供 Pinia Store 与后台刷新读取）。
+ * 不触发 `ensureInit()`，确保纯 Store 单测不会发出额外的 `get_ui_preferences` IPC 请求；
+ * 应用运行期由 App 启动时初始化 `usePreferences()` 同步落盘值。
+ */
+export function getGitLimitPrefs(): {
+  gitStatusLimit: number;
+  gitLogPageSize: number;
+  githubPageSize: number;
+} {
+  return {
+    gitStatusLimit: prefs.value.gitStatusLimit,
+    gitLogPageSize: prefs.value.gitLogPageSize,
+    githubPageSize: prefs.value.githubPageSize,
+  };
+}
 
 export function usePreferences() {
   ensureInit();
@@ -720,5 +767,17 @@ export function usePreferences() {
     get imageMaxWidth() { return prefs.value.imageMaxWidth; },
     get imageMaxHeight() { return prefs.value.imageMaxHeight; },
     get imageQuality() { return prefs.value.imageQuality; },
+    get gitStatusLimit() { return prefs.value.gitStatusLimit; },
+    setGitStatusLimit: (val: number) => {
+      prefs.value.gitStatusLimit = snapToNearestPreset(val, GIT_STATUS_LIMIT_PRESETS);
+    },
+    get gitLogPageSize() { return prefs.value.gitLogPageSize; },
+    setGitLogPageSize: (val: number) => {
+      prefs.value.gitLogPageSize = snapToNearestPreset(val, GIT_LOG_PAGE_SIZE_PRESETS);
+    },
+    get githubPageSize() { return prefs.value.githubPageSize; },
+    setGithubPageSize: (val: number) => {
+      prefs.value.githubPageSize = snapToNearestPreset(val, GITHUB_PAGE_SIZE_PRESETS);
+    },
   };
 }

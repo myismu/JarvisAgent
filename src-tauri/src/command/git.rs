@@ -65,9 +65,17 @@ pub async fn git_set_identity(
 }
 
 #[tauri::command]
-pub async fn git_status(working_dir: String) -> Result<GitStatusResponse, CommandError> {
+pub async fn git_status(
+    working_dir: String,
+    limit: Option<u32>,
+    offset: Option<u32>,
+    search: Option<String>,
+) -> Result<GitStatusResponse, CommandError> {
     let dir = PathBuf::from(working_dir);
-    run_blocking(move || git::get_status(&dir)).await
+    let limit_usize = limit.map(|v| v as usize);
+    let offset_usize = offset.map(|v| v as usize);
+    run_blocking(move || git::get_status_paged(&dir, limit_usize, offset_usize, search.as_deref()))
+        .await
 }
 
 #[tauri::command]
@@ -82,9 +90,15 @@ pub async fn git_working_diff(
 }
 
 #[tauri::command]
-pub async fn git_refs(working_dir: String) -> Result<GitRefsResponse, CommandError> {
+pub async fn git_refs(
+    working_dir: String,
+    remote_limit: Option<u32>,
+    tag_limit: Option<u32>,
+) -> Result<GitRefsResponse, CommandError> {
     let dir = PathBuf::from(working_dir);
-    run_blocking(move || git::get_refs(&dir)).await
+    let r_lim = remote_limit.map(|v| v as usize);
+    let t_lim = tag_limit.map(|v| v as usize);
+    run_blocking(move || git::get_refs_limited(&dir, r_lim, t_lim)).await
 }
 
 #[tauri::command]
@@ -114,9 +128,11 @@ pub async fn git_log(
 pub async fn git_commit_detail(
     working_dir: String,
     hash: String,
+    file_limit: Option<u32>,
 ) -> Result<GitCommitDetail, CommandError> {
     let dir = PathBuf::from(working_dir);
-    run_blocking(move || git::get_commit_detail(&dir, &hash)).await
+    let limit_usize = file_limit.map(|v| v as usize);
+    run_blocking(move || git::get_commit_detail_limited(&dir, &hash, limit_usize)).await
 }
 
 #[tauri::command]

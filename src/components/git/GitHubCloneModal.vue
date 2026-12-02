@@ -1,11 +1,12 @@
 <!--
-# GitHubCloneModal.vue — 从 GitHub 拉取仓库列表并一键克隆到本地弹窗
+# GitHubCloneModal.vue — 从 GitHub 拉取仓库列表并启动后台克隆弹窗
 
 支持两种克隆方式：
 1. 「我的 GitHub 仓库」：已登录时拉取个人/协作者有权限访问的仓库列表（含私有仓库）并支持即时搜索，
    未登录时支持弹窗内原地完成 GitHub Device Flow 登录；
 2. 「粘贴仓库地址」：支持免登录粘贴任意公开 HTTPS/SSH Git 地址克隆到本地。
-克隆完成后自动调用后端注册为项目并返回 `ProjectMeta`，由侧边栏无缝切换打开。
+支持可选浅克隆（`--depth=1`），校验通过后立即派发后台异步任务并关闭弹窗，
+在标题栏右上角实时展示进度与取消入口，克隆完成后静默注册加入侧边栏项目列表。
 
 ## Key Exports
 - `GitHubCloneModal`: 克隆 GitHub 仓库模态窗组件
@@ -21,7 +22,7 @@ import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { useGitHubStore } from '../../stores/github';
 import { showToast } from '../../composables/useToast';
 import { extractCommandErrorMessage } from '../../utils/commandError';
-import type { GitHubRepoItem, ProjectMeta } from '../../types';
+import type { GitHubRepoItem } from '../../types';
 
 const LAST_CLONE_DIR_KEY = 'jarvis_last_clone_parent_dir';
 
@@ -31,7 +32,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'close'): void;
-  (e: 'cloned', project: ProjectMeta): void;
 }>();
 
 const { t } = useI18n();
@@ -46,10 +46,11 @@ const customUrl = ref('');
 const parentDir = ref('');
 const folderName = ref('');
 const folderNameTouched = ref(false);
+const shallowClone = ref(false);
 const localError = ref('');
 
-const cloning = computed(() => github.busyAction === 'clone');
-const busy = computed(() => cloning.value);
+const starting = computed(() => github.startingClone);
+const busy = computed(() => starting.value);
 
 const formattedCountdown = computed(() => {
   const secs = github.remainingSecs;
@@ -144,6 +145,7 @@ function resetState() {
   customUrl.value = '';
   folderName.value = '';
   folderNameTouched.value = false;
+  shallowClone.value = false;
   localError.value = '';
   try {
     parentDir.value = localStorage.getItem(LAST_CLONE_DIR_KEY) ?? '';
@@ -269,9 +271,8 @@ async function handleClone() {
     // 忽略存储异常
   }
   try {
-    const project = await github.cloneRepo(url, dir, folder);
-    showToast(t('github.cloneSuccessToast', { name: project.name }), 'info');
-    emit('cloned', project);
+    const task = await github.startClone(url, dir, folder, shallowClone.value);
+    showToast(t('github.cloneStartedToast', { name: task.repoName }), 'info');
     emit('close');
   } catch (err) {
     localError.value = extractCommandErrorMessage(err);
@@ -491,6 +492,20 @@ async function handleClone() {
                   {{ t('github.cloneTargetPathPreview', { path: targetPathPreview }) }}
                 </span>
               </div>
+
+              <!-- 可选浅克隆（--depth=1）：默认关闭，大型仓库勾选可大幅提速 -->
+              <label class="shallow-option" :class="{ disabled: busy }">
+                <input
+                  v-model="shallowClone"
+                  type="checkbox"
+                  class="shallow-checkbox"
+                  :disabled="busy"
+                />
+                <span class="shallow-copy">
+                  <span class="shallow-title">{{ t('github.cloneShallowOption') }}</span>
+                  <span class="shallow-desc">{{ t('github.cloneShallowDesc') }}</span>
+                </span>
+              </label>
             </div>
 
             <p v-if="localError" class="clone-error" role="alert">{{ localError }}</p>
@@ -505,7 +520,7 @@ async function handleClone() {
                 :disabled="!canSubmit"
                 @click="handleClone"
               >
-                {{ cloning ? t('github.cloningBtn') : t('github.cloneConfirmBtn') }}
+                {{ starting ? t('github.cloneStartingBtn') : t('github.cloneConfirmBtn') }}
               </button>
             </footer>
           </div>
@@ -851,6 +866,56 @@ async function handleClone() {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.shallow-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--glass-border);
+  background: var(--surface-1);
+  cursor: pointer;
+  user-select: none;
+  transition: border-color var(--transition-fast), background var(--transition-fast);
+}
+
+.shallow-option:hover:not(.disabled) {
+  border-color: var(--border-strong);
+  background: var(--bg-panel);
+}
+
+.shallow-option.disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.shallow-checkbox {
+  margin-top: 2px;
+  flex-shrink: 0;
+  accent-color: var(--accent-blue);
+  cursor: pointer;
+}
+
+.shallow-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.shallow-title {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--text-main);
+  line-height: 1.35;
+}
+
+.shallow-desc {
+  font-size: 0.71rem;
+  color: var(--text-muted);
+  line-height: 1.45;
 }
 
 .mini-btn {

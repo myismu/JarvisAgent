@@ -18,6 +18,7 @@ import { useI18n } from 'vue-i18n';
 import { useGitHubStore } from '../../stores/github';
 import { useGitStore } from '../../stores/git';
 import { useProjectChatDispatch } from '../../composables/useProjectChatDispatch';
+import { useInfiniteScroll } from '../../composables/useInfiniteScroll';
 import { showToast } from '../../composables/useToast';
 import { extractCommandErrorMessage } from '../../utils/commandError';
 import type { GitHubIssueSummary } from '../../types';
@@ -35,6 +36,9 @@ const selectedNumber = ref<number | null>(null);
 const dispatching = ref(false);
 const localError = ref('');
 const showCreateIssueModal = ref(false);
+/** 左栏 Issues 列表滚动容器与底部无限加载哨兵 */
+const issuesListRef = ref<HTMLElement | null>(null);
+const issuesSentinelRef = ref<HTMLElement | null>(null);
 
 const currentDetail = computed(() => github.selectedIssueDetail);
 
@@ -49,20 +53,37 @@ const filteredIssues = computed(() => {
   );
 });
 
-async function fetchIssues() {
+async function fetchIssues(append = false) {
   const repoRef = github.currentRepoRef;
   if (!github.loggedIn || !repoRef) {
     github.issues = [];
     return;
   }
-  localError.value = '';
+  if (!append) {
+    localError.value = '';
+  }
   try {
     const assignee = onlyMine.value ? (github.profile?.login ?? null) : null;
-    await github.loadIssues(repoRef.owner, repoRef.repo, stateFilter.value, assignee);
+    await github.loadIssues(repoRef.owner, repoRef.repo, stateFilter.value, assignee, append);
   } catch (err) {
-    localError.value = extractCommandErrorMessage(err);
+    const msg = extractCommandErrorMessage(err);
+    if (append) {
+      showToast(msg, 'error');
+    } else {
+      localError.value = msg;
+    }
   }
 }
+
+useInfiniteScroll(issuesListRef, issuesSentinelRef, {
+  canLoadMore: () =>
+    github.loggedIn &&
+    Boolean(github.currentRepoRef) &&
+    github.hasMoreIssues &&
+    !github.loadingIssues &&
+    !github.loadingMoreIssues,
+  onLoadMore: () => fetchIssues(true),
+});
 
 async function selectIssue(item: GitHubIssueSummary) {
   const repoRef = github.currentRepoRef;
@@ -253,7 +274,7 @@ watch(
             :disabled="github.loadingIssues"
             :title="t('github.refreshBtn')"
             :aria-label="t('github.refreshBtn')"
-            @click="fetchIssues"
+            @click="fetchIssues(false)"
           >
             <svg
               viewBox="0 0 24 24"
@@ -312,7 +333,7 @@ watch(
           </label>
         </div>
 
-        <div class="issues-list">
+        <div ref="issuesListRef" class="issues-list">
           <div v-if="github.loadingIssues && github.issues.length === 0" class="pane-empty">
             {{ t('github.issuesLoading') }}
           </div>
@@ -359,6 +380,17 @@ watch(
               </span>
             </div>
           </button>
+          <div
+            v-if="github.hasMoreIssues || github.loadingMoreIssues"
+            ref="issuesSentinelRef"
+            class="infinite-sentinel"
+          >
+            {{
+              github.loadingMoreIssues
+                ? t('github.issuesLoading')
+                : t('git.scrollToLoadMore')
+            }}
+          </div>
         </div>
       </aside>
 
@@ -892,5 +924,12 @@ watch(
   padding: 12px;
   color: #b91c1c;
   font-size: 0.76rem;
+}
+
+.infinite-sentinel {
+  padding: 10px 8px;
+  text-align: center;
+  font-size: 0.71rem;
+  color: var(--text-faint);
 }
 </style>

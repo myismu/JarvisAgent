@@ -25,6 +25,42 @@ function now() {
   return Date.now();
 }
 
+/** 计算一组时间线数组中的最大顺序值（供缺省/兜底块分配同空间递增序号，避免混入墙上毫秒时间戳） */
+function maxOrderIn(lists: {
+  textBlocks: { timestamp: number }[];
+  thinkingBlocks: { timestamp: number }[];
+  toolCalls: { timestamp: number }[];
+  logs: { timestamp: number }[];
+}): number {
+  let maxVal = 0;
+  for (const b of lists.textBlocks) if (b.timestamp > maxVal) maxVal = b.timestamp;
+  for (const b of lists.thinkingBlocks) if (b.timestamp > maxVal) maxVal = b.timestamp;
+  for (const t of lists.toolCalls) if (t.timestamp > maxVal) maxVal = t.timestamp;
+  for (const l of lists.logs) if (l.timestamp > maxVal) maxVal = l.timestamp;
+  return maxVal;
+}
+
+/**
+ * 解析新时间线条目的唯一顺序值：
+ * - 优先原样使用后端下发的严格单调 `seq`（顺序唯一真相在后端）；
+ * - 仅在缺省（如收尾兜底块或旧事件/单测 mock）时基于当前轮最大序号 + 1 递增，
+ *   绝不调用 `Date.now()` 编造排序时间，避免与后端小序号空间混用或同毫秒撞车。
+ */
+function nextOrder(
+  lists: {
+    textBlocks: { timestamp: number }[];
+    thinkingBlocks: { timestamp: number }[];
+    toolCalls: { timestamp: number }[];
+    logs: { timestamp: number }[];
+  },
+  backendSeq?: number | null,
+): number {
+  if (typeof backendSeq === "number" && Number.isFinite(backendSeq) && backendSeq > 0) {
+    return backendSeq;
+  }
+  return maxOrderIn(lists) + 1;
+}
+
 function bump(turn: AgentCurrentTurn) {
   turn.revision += 1;
 }
@@ -138,6 +174,7 @@ export function appendAgentText(
   content: string,
   kind: AgentTextBlockKind = "assistant",
   loop?: number | null,
+  seq?: number | null,
 ) {
   if (!content) return;
   const turn = view.currentTurn;
@@ -151,7 +188,7 @@ export function appendAgentText(
       kind,
       content: "",
       status: "streaming",
-      timestamp: now(),
+      timestamp: nextOrder(turn, seq),
     };
     turn.textBlocks.push(block);
     turn.activeTextBlockId = block.id;
@@ -165,6 +202,7 @@ export function appendAgentThinking(
   view: { currentTurn: AgentCurrentTurn },
   content: string,
   loop?: number | null,
+  seq?: number | null,
 ) {
   if (!content) return;
   const turn = view.currentTurn;
@@ -177,7 +215,7 @@ export function appendAgentThinking(
       loop: blockLoop,
       content: "",
       status: "streaming",
-      timestamp: now(),
+      timestamp: nextOrder(turn, seq),
     };
     turn.thinkingBlocks.push(block);
     turn.activeThinkingBlockId = block.id;
@@ -203,26 +241,28 @@ export function upsertAgentToolCall(
   name: string,
   status: AgentToolStatus | string,
   loop?: number | null,
+  seq?: number | null,
 ) {
   if (!id || !name) return;
   const turn = view.currentTurn;
   const toolLoop = normalizeLoop(turn, loop);
   let item = turn.toolCalls.find((tool) => tool.id === id);
   if (!item) {
+    const order = nextOrder(turn, seq);
     item = {
       id,
       loop: toolLoop,
       name,
       status: "pending",
       logs: [],
-      timestamp: now(),
-      updatedAt: now(),
+      timestamp: order,
+      updatedAt: order,
     };
     turn.toolCalls.push(item);
   }
   item.name = name;
   item.status = normalizeToolStatus(status);
-  item.updatedAt = now();
+  item.updatedAt = typeof seq === "number" && Number.isFinite(seq) && seq > 0 ? seq : item.updatedAt;
   turn.hasToolActivity = true;
   turn.isRunning = item.status === "running" || turn.isRunning;
   bump(turn);
@@ -232,6 +272,7 @@ export function appendAgentExecutionLog(
   view: { currentTurn: AgentCurrentTurn },
   content: string,
   loop?: number | null,
+  seq?: number | null,
 ) {
   if (!content) return;
   const turn = view.currentTurn;
@@ -240,7 +281,7 @@ export function appendAgentExecutionLog(
     id: nextId("log"),
     loop: logLoop,
     content,
-    timestamp: now(),
+    timestamp: nextOrder(turn, seq),
   });
   turn.hasToolActivity = true;
   turn.isRunning = true;
@@ -294,7 +335,7 @@ export function applyAgentStepToCurrentTurn(
       // 是按 id 寻址的，这里若换成前端临时 id，结果事件就永远匹配不上（只能退回按名字兜底，
       // 同名工具又会互相覆盖）。
       const id = (step.toolCallId ?? "").trim() || `step_${nextId("tool")}`;
-      upsertAgentToolCall(view, id, step.tool, "running", turn.loop);
+      upsertAgentToolCall(view, id, step.tool, "running", turn.loop, step.seq);
       updateTool(turn, id, step.tool, { input: step.content });
     }
   } else if (step.type === "tool_result") {
@@ -311,7 +352,7 @@ export function applyAgentStepToCurrentTurn(
     });
   } else if (step.type === "task_scheduled" && step.taskId != null) {
     const taskName = `Task #${step.taskId}: ${step.subject || ""}`;
-    upsertAgentToolCall(view, `task_${step.taskId}`, taskName, "running", turn.loop);
+    upsertAgentToolCall(view, `task_${step.taskId}`, taskName, "running", turn.loop, step.seq);
   } else if (step.type === "task_completed" && step.taskId != null) {
     const taskPrefix = `Task #${step.taskId}:`;
     const item = [...turn.toolCalls].reverse().find((tool) =>
@@ -409,7 +450,12 @@ export function noticeTextFromBackend(
  * 「哪一段是最终回答」**不在这里判断** —— 那是渲染层 `timelineSplit` 的职责。
  * 快照层只保证正文完整且不重复；判断只保留一处，否则两层各判一次必然漂移。
  */
-function mergeFinalText(textBlocks: AgentTextBlock[], finalContent: string, loop: number) {
+function mergeFinalText(
+  textBlocks: AgentTextBlock[],
+  finalContent: string,
+  loop: number,
+  tailOrder: number,
+) {
   const final = finalContent.trim();
   if (!final) return;
 
@@ -423,7 +469,7 @@ function mergeFinalText(textBlocks: AgentTextBlock[], finalContent: string, loop
       kind: "assistant",
       content: final,
       status: "done",
-      timestamp: now(),
+      timestamp: tailOrder,
     });
     return;
   }
@@ -449,7 +495,7 @@ function mergeFinalText(textBlocks: AgentTextBlock[], finalContent: string, loop
     kind: "assistant",
     content: final,
     status: "done",
-    timestamp: now(),
+    timestamp: tailOrder,
   });
 }
 
@@ -484,21 +530,23 @@ export function buildAgentTurnSnapshot(
   const thinkingBlocks = turn.thinkingBlocks.map(cloneThinkingBlock);
   const toolCalls = turn.toolCalls.map(cloneToolCall);
   const logs = turn.logs.map(cloneLog);
+  const snapshotLists = { textBlocks, thinkingBlocks, toolCalls, logs };
 
-  // 正文合并：只补差集、不裁过程（详见 mergeFinalText 的注释）。
-  // 这里**不再**按「最后一次工具调用的时间戳」删除正文块 —— 那会让中间叙述
-  // 在刚结束时消失、刷新后又出现（后端重建不裁剪）。
-  mergeFinalText(textBlocks, finalContent, turn.loop);
-
+  // 若存在兜底执行摘要日志，必须排在最终正文之前，避免渲染时把最终正文吞入执行过程折叠区
   const hasExecution = thinkingBlocks.length > 0 || toolCalls.length > 0 || logs.length > 0;
   if (fallbackExecution.trim() && !hasExecution) {
     logs.push({
       id: nextId("log_fallback"),
       loop: Math.max(turn.loop, 1),
       content: fallbackExecution,
-      timestamp: now(),
+      timestamp: nextOrder(snapshotLists),
     });
   }
+
+  // 正文合并：只补差集、不裁过程（详见 mergeFinalText 的注释）。
+  // 这里**不再**按「最后一次工具调用的时间戳」删除正文块 —— 那会让中间叙述
+  // 在刚结束时消失、刷新后又出现（后端重建不裁剪）。
+  mergeFinalText(textBlocks, finalContent, turn.loop, nextOrder(snapshotLists));
 
   return {
     version: 1,

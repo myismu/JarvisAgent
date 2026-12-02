@@ -14,10 +14,23 @@
 //! - Internal: `crate::infra::types::models::{TodoGroup, TodoItem}`
 //! - External: `serde`, `ts-rs`
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::infra::types::models::{DiffHunk, TodoGroup, TodoItem};
+
+/// 进程级单调递增的时间线顺序计数器。
+///
+/// 由后端在发射每一条时间线相关事件时统一分配，前端只按该序号渲染，
+/// 不再自行调用 `Date.now()` 决定先后顺序，彻底消除同毫秒撞车与时钟回拨。
+static TIMELINE_EVENT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// 分配下一个严格单调递增的时间线事件顺序号（起始值为 1，保证永不为 0）。
+pub fn next_timeline_seq() -> u64 {
+    TIMELINE_EVENT_SEQ.fetch_add(1, Ordering::Relaxed)
+}
 
 // ── 对话与流式事件 ──
 
@@ -47,6 +60,8 @@ pub struct ChatContentEvent {
     pub content: String,
     pub session_id: String,
     pub loop_count: usize,
+    #[ts(type = "number")]
+    pub seq: u64,
 }
 
 /// `chat-thinking`：深度思考增量片段（主循环或子代理）
@@ -61,6 +76,8 @@ pub struct ChatThinkingEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub is_sub_agent: Option<bool>,
+    #[ts(type = "number")]
+    pub seq: u64,
 }
 
 /// `chat-stream`：管线状态说明、调度进度与子代理过程流式提示
@@ -75,6 +92,8 @@ pub struct ChatStreamEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub is_sub_agent: Option<bool>,
+    #[ts(type = "number")]
+    pub seq: u64,
 }
 
 /// `chat-tool-start`：模型开始输出工具调用参数
@@ -85,6 +104,8 @@ pub struct ChatToolStartEvent {
     pub loop_count: usize,
     pub tool_call_id: String,
     pub tool: String,
+    #[ts(type = "number")]
+    pub seq: u64,
 }
 
 /// `chat-tool-debug`：工具执行状态变更与参数修复调试信息
@@ -108,6 +129,8 @@ pub struct ChatToolDebugEvent {
     pub content: Option<String>,
     pub session_id: String,
     pub loop_count: usize,
+    #[ts(type = "number")]
+    pub seq: u64,
 }
 
 /// 文件变更可视化 Diff 视图（仅用于前端 UI 渲染增删行与精确行号，不进入 LLM 上下文）
@@ -139,9 +162,12 @@ pub enum AgentStepEvent {
     #[serde(rename_all = "camelCase")]
     ToolCall {
         tool: String,
+        tool_call_id: String,
         content: String,
         session_id: String,
         loop_count: usize,
+        #[ts(type = "number")]
+        seq: u64,
     },
     /// 工具执行成功返回
     #[serde(rename_all = "camelCase")]
@@ -229,6 +255,8 @@ pub enum AgentStepEvent {
         task_id: i32,
         subject: String,
         session_id: String,
+        #[ts(type = "number")]
+        seq: u64,
     },
     /// 依赖图调度器完成子任务
     #[serde(rename_all = "camelCase")]

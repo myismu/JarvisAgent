@@ -35,7 +35,8 @@ use super::client::{
 use super::oauth;
 use super::types::{
     AiPrReviewResult, AiReviewFinding, AiReviewSeverity, GitHubInlineReviewComment,
-    GitHubPrComment, GitHubPrDetail, GitHubPrDraft, GitHubPrFile, GitHubPrSummary, GitHubRepoRef,
+    GitHubPrComment, GitHubPrDetail, GitHubPrDraft, GitHubPrFile, GitHubPrPage, GitHubPrSummary,
+    GitHubRepoRef,
 };
 
 const MAX_PR_DRAFT_DIFF_BYTES: usize = 12_000;
@@ -734,11 +735,17 @@ pub async fn create_pr(
     Ok(map_raw_pr_summary(&raw, &repo_ref.full_name))
 }
 
-/// 按视角拉取 PR 列表：`"repo"`（指定仓库开放中 PR）、`"created"`（我创建的）、`"review_requested"`（待我审查）
+/// 按视角分页拉取 PR 列表：`"repo"`（指定仓库开放中 PR）、`"created"`（我创建的）、`"review_requested"`（待我审查）
 pub async fn list_prs(
     scope: &str,
     repo_full_name: Option<&str>,
-) -> Result<Vec<GitHubPrSummary>, String> {
+    page: Option<u32>,
+    per_page: Option<u32>,
+) -> Result<GitHubPrPage, String> {
+    let safe_page = page.unwrap_or(1).max(1);
+    let safe_per_page = per_page.unwrap_or(30).clamp(1, 100);
+    let page_str = safe_page.to_string();
+    let per_page_str = safe_per_page.to_string();
     let mut tokens = oauth::ensure_valid_access_token(false).await?;
 
     match scope.trim() {
@@ -751,19 +758,25 @@ pub async fn list_prs(
                 .split_once('/')
                 .ok_or_else(|| "无效的仓库全名格式（应为 owner/repo）".to_string())?;
             let (owner, repo) = validate_owner_repo(owner, repo)?;
-            let url = format!(
-                "{}/repos/{}/{}/pulls?state=open&sort=updated&direction=desc&per_page=40",
-                GITHUB_API_BASE, owner, repo
-            );
+            let url = format!("{}/repos/{}/{}/pulls", GITHUB_API_BASE, owner, repo);
             let full_owned = format!("{}/{}", owner, repo);
 
             let fetch = |token: String| {
                 let u = url.clone();
                 let f = full_owned.clone();
+                let pg = page_str.clone();
+                let pp = per_page_str.clone();
                 async move {
                     let client = build_github_http_client()?;
                     let resp = client
                         .get(&u)
+                        .query(&[
+                            ("state", "open"),
+                            ("sort", "updated"),
+                            ("direction", "desc"),
+                            ("page", pg.as_str()),
+                            ("per_page", pp.as_str()),
+                        ])
                         .header(ACCEPT, "application/vnd.github+json")
                         .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
                         .header(AUTHORIZATION, format!("Bearer {}", token))
@@ -780,12 +793,19 @@ pub async fn list_prs(
                     }
                     let raw: Vec<RawGhPullRequest> = serde_json::from_str(&text)
                         .map_err(|e| format!("解析仓库 PR 列表失败：{}", e))?;
-                    Ok(raw.iter().map(|r| map_raw_pr_summary(r, &f)).collect())
+                    let has_more = raw.len() >= safe_per_page as usize;
+                    let items = raw.iter().map(|r| map_raw_pr_summary(r, &f)).collect();
+                    Ok(GitHubPrPage {
+                        items,
+                        page: safe_page,
+                        per_page: safe_per_page,
+                        has_more,
+                    })
                 }
             };
 
             match fetch(tokens.access_token.clone()).await {
-                Ok(list) => Ok(list),
+                Ok(res) => Ok(res),
                 Err(err) if err.contains("已失效") => {
                     tokens = oauth::ensure_valid_access_token(true).await?;
                     fetch(tokens.access_token.clone()).await
@@ -794,9 +814,7 @@ pub async fn list_prs(
             }
         }
         "created" | "review_requested" => {
-            let login = super::get_cached_login().ok_or_else(|| {
-                "尚未获取到 GitHub 账号登录名，请在设置 -> 账号中点击「刷新资料」".to_string()
-            })?;
+            let login = super::ensure_cached_login().await?;
             let qualifier = if scope.trim() == "created" {
                 format!("is:pr is:open author:{}", login)
             } else {
@@ -805,6 +823,8 @@ pub async fn list_prs(
 
             let fetch = |token: String| {
                 let q = qualifier.clone();
+                let pg = page_str.clone();
+                let pp = per_page_str.clone();
                 async move {
                     let client = build_github_http_client()?;
                     let resp = client
@@ -813,7 +833,8 @@ pub async fn list_prs(
                             ("q", q.as_str()),
                             ("sort", "updated"),
                             ("order", "desc"),
-                            ("per_page", "30"),
+                            ("page", pg.as_str()),
+                            ("per_page", pp.as_str()),
                         ])
                         .header(ACCEPT, "application/vnd.github+json")
                         .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
@@ -831,7 +852,10 @@ pub async fn list_prs(
                     }
                     let raw: RawGhSearchResponse = serde_json::from_str(&text)
                         .map_err(|e| format!("解析检索 PR 列表失败：{}", e))?;
-                    let out = raw
+                    // GitHub Search API 最多返回前 1000 条结果，避免越界请求导致 422
+                    let has_more = raw.items.len() >= safe_per_page as usize
+                        && safe_page.saturating_mul(safe_per_page) < 1000;
+                    let items = raw
                         .items
                         .into_iter()
                         .map(|item| {
@@ -868,12 +892,17 @@ pub async fn list_prs(
                             }
                         })
                         .collect();
-                    Ok(out)
+                    Ok(GitHubPrPage {
+                        items,
+                        page: safe_page,
+                        per_page: safe_per_page,
+                        has_more,
+                    })
                 }
             };
 
             match fetch(tokens.access_token.clone()).await {
-                Ok(list) => Ok(list),
+                Ok(res) => Ok(res),
                 Err(err) if err.contains("已失效") => {
                     tokens = oauth::ensure_valid_access_token(true).await?;
                     fetch(tokens.access_token.clone()).await

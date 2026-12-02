@@ -18,6 +18,7 @@ import { useI18n } from 'vue-i18n';
 import { useGitHubStore } from '../../stores/github';
 import { useGitStore } from '../../stores/git';
 import { useProjectChatDispatch } from '../../composables/useProjectChatDispatch';
+import { useInfiniteScroll } from '../../composables/useInfiniteScroll';
 import { showToast } from '../../composables/useToast';
 import { extractCommandErrorMessage } from '../../utils/commandError';
 import StreamingMarkdown from '../common/StreamingMarkdown.vue';
@@ -51,6 +52,9 @@ const rightPaneTab = ref<'ai' | 'discussion'>('ai');
 /** 底部评审提交抽屉是否展开（默认紧凑收起，将阅读高度还给上方列表） */
 const composerExpanded = ref(false);
 const discussionScrollRef = ref<HTMLElement | null>(null);
+/** 左栏 PR 列表滚动容器与底部无限加载哨兵 */
+const prListScrollRef = ref<HTMLElement | null>(null);
+const prListSentinelRef = ref<HTMLElement | null>(null);
 const focusPrompt = ref('');
 const selectedFindingIndices = ref<Set<number>>(new Set());
 const reviewEvent = ref<'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES'>('COMMENT');
@@ -139,22 +143,39 @@ function parsePrUrl(raw: string): { owner: string; repo: string; number: number 
   return { owner: match[1], repo: match[2], number: num };
 }
 
-async function fetchPrList() {
+async function fetchPrList(append = false) {
   if (!github.loggedIn) return;
   if (scope.value === 'repo' && !github.currentRepoRef?.fullName) {
     github.prs = [];
     return;
   }
-  localError.value = '';
+  if (!append) {
+    localError.value = '';
+  }
   try {
     await github.loadPrs(
       scope.value,
       scope.value === 'repo' ? github.currentRepoRef?.fullName : null,
+      append,
     );
   } catch (err) {
-    localError.value = extractCommandErrorMessage(err);
+    const msg = extractCommandErrorMessage(err);
+    if (append) {
+      showToast(msg, 'error');
+    } else {
+      localError.value = msg;
+    }
   }
 }
+
+useInfiniteScroll(prListScrollRef, prListSentinelRef, {
+  canLoadMore: () =>
+    github.loggedIn &&
+    github.hasMorePrs &&
+    !github.loadingPrs &&
+    !github.loadingMorePrs,
+  onLoadMore: () => fetchPrList(true),
+});
 
 function resetLocalSelection() {
   selectedPrKey.value = null;
@@ -563,7 +584,7 @@ watch(
             :disabled="github.loadingPrs"
             :title="t('github.refreshBtn')"
             :aria-label="t('github.refreshBtn')"
-            @click="fetchPrList"
+            @click="fetchPrList(false)"
           >
             <svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2.1" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polyline points="23 4 23 10 17 10"></polyline>
@@ -572,7 +593,7 @@ watch(
           </button>
         </div>
 
-        <div class="pr-list-scroll">
+        <div ref="prListScrollRef" class="pr-list-scroll">
           <div v-if="github.loadingPrs && github.prs.length === 0" class="pane-empty">
             {{ t('github.reviewLoadingPrs') }}
           </div>
@@ -603,6 +624,17 @@ watch(
               </span>
             </div>
           </button>
+          <div
+            v-if="github.hasMorePrs || github.loadingMorePrs"
+            ref="prListSentinelRef"
+            class="infinite-sentinel"
+          >
+            {{
+              github.loadingMorePrs
+                ? t('github.reviewLoadingPrs')
+                : t('git.scrollToLoadMore')
+            }}
+          </div>
         </div>
       </aside>
 
@@ -634,7 +666,16 @@ watch(
               <span>{{ currentDetail.summary.authorLogin }}</span>
               <span class="stat-add">+{{ currentDetail.summary.additions }}</span>
               <span class="stat-del">-{{ currentDetail.summary.deletions }}</span>
-              <span>{{ t('github.reviewFilesCount', { count: currentDetail.files.length }) }}</span>
+              <span>
+                {{
+                  currentDetail.summary.changedFiles > currentDetail.files.length
+                    ? t('github.reviewFilesTruncatedCount', {
+                        shown: currentDetail.files.length,
+                        total: currentDetail.summary.changedFiles,
+                      })
+                    : t('github.reviewFilesCount', { count: currentDetail.files.length })
+                }}
+              </span>
               <button
                 v-if="currentDetail.body"
                 type="button"
@@ -1846,5 +1887,12 @@ watch(
   padding: 12px;
   color: #b91c1c;
   font-size: 0.76rem;
+}
+
+.infinite-sentinel {
+  padding: 10px 8px;
+  text-align: center;
+  font-size: 0.71rem;
+  color: var(--text-faint);
 }
 </style>

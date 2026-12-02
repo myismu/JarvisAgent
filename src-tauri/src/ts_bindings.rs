@@ -44,12 +44,12 @@ use crate::core::git::{
 };
 use crate::core::github::{
     AiPrReviewResult, AiReviewFinding, AiReviewSeverity, GitHubAccountProfile,
-    GitHubAuthChangedEvent, GitHubAuthState, GitHubDeviceFlowView, GitHubEmailItem,
-    GitHubFailedJobLog, GitHubInlineReviewComment, GitHubIssueDetail, GitHubIssueDraft,
-    GitHubIssueLabel, GitHubIssueSummary, GitHubPrComment, GitHubPrDetail, GitHubPrDraft,
-    GitHubPrFile, GitHubPrSummary, GitHubPublishResult, GitHubReleaseNotesDraft,
-    GitHubReleaseResult, GitHubRepoItem, GitHubRepoRef, GitHubWorkflowJob, GitHubWorkflowJobStep,
-    GitHubWorkflowRun,
+    GitHubAuthChangedEvent, GitHubAuthState, GitHubClonePhase, GitHubCloneStatus, GitHubCloneTask,
+    GitHubDeviceFlowView, GitHubEmailItem, GitHubFailedJobLog, GitHubInlineReviewComment,
+    GitHubIssueDetail, GitHubIssueDraft, GitHubIssueLabel, GitHubIssuePage, GitHubIssueSummary,
+    GitHubPrComment, GitHubPrDetail, GitHubPrDraft, GitHubPrFile, GitHubPrPage, GitHubPrSummary,
+    GitHubPublishResult, GitHubReleaseNotesDraft, GitHubReleaseResult, GitHubRepoItem,
+    GitHubRepoRef, GitHubWorkflowJob, GitHubWorkflowJobStep, GitHubWorkflowRun,
 };
 use crate::core::lsp::{ActiveLspInstanceView, LspInstallProgressEvent, LspPathValidation};
 use crate::core::mcp::{
@@ -301,6 +301,7 @@ fn render_contracts_ts() -> String {
         GitHubRepoRef::decl(),
         GitHubPrDraft::decl(),
         GitHubPrSummary::decl(),
+        GitHubPrPage::decl(),
         GitHubPrFile::decl(),
         GitHubPrComment::decl(),
         GitHubPrDetail::decl(),
@@ -310,6 +311,7 @@ fn render_contracts_ts() -> String {
         GitHubInlineReviewComment::decl(),
         GitHubIssueLabel::decl(),
         GitHubIssueSummary::decl(),
+        GitHubIssuePage::decl(),
         GitHubIssueDetail::decl(),
         GitHubIssueDraft::decl(),
         GitHubWorkflowRun::decl(),
@@ -318,6 +320,9 @@ fn render_contracts_ts() -> String {
         GitHubFailedJobLog::decl(),
         GitHubReleaseNotesDraft::decl(),
         GitHubReleaseResult::decl(),
+        GitHubCloneStatus::decl(),
+        GitHubClonePhase::decl(),
+        GitHubCloneTask::decl(),
         GitHubAuthChangedEvent::decl(),
         ResolveUserQuestionResult::decl(),
         // 统一跨端命令错误契约（infra/types/error.rs）

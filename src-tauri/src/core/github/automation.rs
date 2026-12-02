@@ -30,9 +30,9 @@ use super::client::{
 use super::oauth;
 use super::pr::validate_owner_repo;
 use super::types::{
-    GitHubFailedJobLog, GitHubIssueDetail, GitHubIssueDraft, GitHubIssueLabel, GitHubIssueSummary,
-    GitHubPrComment, GitHubReleaseNotesDraft, GitHubReleaseResult, GitHubWorkflowJob,
-    GitHubWorkflowJobStep, GitHubWorkflowRun,
+    GitHubFailedJobLog, GitHubIssueDetail, GitHubIssueDraft, GitHubIssueLabel, GitHubIssuePage,
+    GitHubIssueSummary, GitHubPrComment, GitHubReleaseNotesDraft, GitHubReleaseResult,
+    GitHubWorkflowJob, GitHubWorkflowJobStep, GitHubWorkflowRun,
 };
 
 const MAX_RELEASE_LOG_BYTES: usize = 12_000;
@@ -201,13 +201,18 @@ fn map_issue_summary(raw: &RawGhIssue) -> GitHubIssueSummary {
     }
 }
 
-/// 拉取指定仓库的 GitHub Issues 列表（自动剔除 PR 条目，支持按 state 与 assignee 筛选）
+/// 分页拉取指定仓库的 GitHub Issues 列表（自动剔除 PR 条目，支持按 state / assignee 筛选与无限滚动续载）
+///
+/// 若当前页原始数据全部为 PR 导致过滤后为空且远端仍有后续页，自动向前探查最多 3 页，
+/// 防止 PR 活跃的大仓首屏出现“假空列表”，并回传实际推进后的末页页码供前端继续滚动加载。
 pub async fn list_issues(
     owner: &str,
     repo: &str,
     state: Option<&str>,
     assignee: Option<&str>,
-) -> Result<Vec<GitHubIssueSummary>, String> {
+    page: Option<u32>,
+    per_page: Option<u32>,
+) -> Result<GitHubIssuePage, String> {
     let (owner, repo) = validate_owner_repo(owner, repo)?;
     let clean_state = match state.map(str::trim).unwrap_or("open") {
         "closed" => "closed",
@@ -218,14 +223,18 @@ pub async fn list_issues(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let start_page = page.unwrap_or(1).max(1);
+    let safe_per_page = per_page.unwrap_or(30).clamp(1, 100);
 
     let mut tokens = oauth::ensure_valid_access_token(false).await?;
     let url = format!("{}/repos/{}/{}/issues", GITHUB_API_BASE, owner, repo);
 
-    let fetch = |token: String| {
+    let fetch_page = |token: String, target_page: u32| {
         let u = url.clone();
         let st = clean_state.to_string();
         let assig = clean_assignee.clone();
+        let pg = target_page.to_string();
+        let pp = safe_per_page.to_string();
         async move {
             let client = build_github_http_client()?;
             let mut req = client
@@ -234,7 +243,8 @@ pub async fn list_issues(
                     ("state", st.as_str()),
                     ("sort", "updated"),
                     ("direction", "desc"),
-                    ("per_page", "50"),
+                    ("page", pg.as_str()),
+                    ("per_page", pp.as_str()),
                 ])
                 .header(ACCEPT, "application/vnd.github+json")
                 .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
@@ -256,22 +266,45 @@ pub async fn list_issues(
             }
             let raw: Vec<RawGhIssue> = serde_json::from_str(&text)
                 .map_err(|e| format!("解析 GitHub Issues 列表失败：{}", e))?;
-            Ok(raw
+            // 必须以过滤 PR 前的原始条数判断是否还有下一页，避免某页混入大量 PR 时误判已到底
+            let has_more = raw.len() >= safe_per_page as usize;
+            let items: Vec<GitHubIssueSummary> = raw
                 .iter()
                 .filter(|item| item.pull_request.is_none())
                 .map(map_issue_summary)
-                .collect())
+                .collect();
+            Ok((items, has_more))
         }
     };
 
-    match fetch(tokens.access_token.clone()).await {
-        Ok(list) => Ok(list),
-        Err(err) if err.contains("已失效") => {
-            tokens = oauth::ensure_valid_access_token(true).await?;
-            fetch(tokens.access_token.clone()).await
+    const MAX_PR_ONLY_SKIPS: u32 = 3;
+    let mut current_page = start_page;
+    for attempt in 0..MAX_PR_ONLY_SKIPS {
+        let (items, has_more) = match fetch_page(tokens.access_token.clone(), current_page).await {
+            Ok(res) => res,
+            Err(err) if err.contains("已失效") => {
+                tokens = oauth::ensure_valid_access_token(true).await?;
+                fetch_page(tokens.access_token.clone(), current_page).await?
+            }
+            Err(err) => return Err(err),
+        };
+        if !items.is_empty() || !has_more || attempt + 1 >= MAX_PR_ONLY_SKIPS {
+            return Ok(GitHubIssuePage {
+                items,
+                page: current_page,
+                per_page: safe_per_page,
+                has_more,
+            });
         }
-        Err(err) => Err(err),
+        current_page = current_page.saturating_add(1);
     }
+
+    Ok(GitHubIssuePage {
+        items: Vec::new(),
+        page: current_page,
+        per_page: safe_per_page,
+        has_more: false,
+    })
 }
 
 /// 读取单条 GitHub Issue 的完整正文与评论讨论
@@ -664,19 +697,13 @@ pub async fn create_issue(
         );
     }
 
-    // 若勾选「指派给我」，优先读取本地缓存的当前用户名，缺失时回退请求账号资料
+    // 若勾选「指派给我」，优先读取本地缓存的当前用户名，缺失时自动回源并落盘
     let assignees = if assign_to_self {
-        let login = match super::get_cached_login() {
-            Some(name) => Some(name),
-            None => {
-                super::client::fetch_account_profile(&tokens.access_token, tokens.scopes.clone())
-                    .await
-                    .ok()
-                    .map(|p| p.login)
-                    .filter(|s| !s.trim().is_empty())
-            }
-        };
-        login.into_iter().collect::<Vec<String>>()
+        super::ensure_cached_login()
+            .await
+            .ok()
+            .into_iter()
+            .collect::<Vec<String>>()
     } else {
         Vec::new()
     };

@@ -215,6 +215,7 @@ import type {
   GitHubRepoRef,
   GitHubPrDraft,
   GitHubPrSummary,
+  GitHubPrPage,
   GitHubPrFile,
   GitHubPrComment,
   GitHubPrDetail,
@@ -224,6 +225,7 @@ import type {
   GitHubInlineReviewComment,
   GitHubIssueLabel,
   GitHubIssueSummary,
+  GitHubIssuePage,
   GitHubIssueDetail,
   GitHubIssueDraft,
   GitHubWorkflowRun,
@@ -232,6 +234,9 @@ import type {
   GitHubFailedJobLog,
   GitHubReleaseNotesDraft,
   GitHubReleaseResult,
+  GitHubCloneStatus,
+  GitHubClonePhase,
+  GitHubCloneTask,
   GitHubAuthChangedEvent,
 } from "./generated/contracts";
 
@@ -416,6 +421,7 @@ export type {
   GitHubRepoRef,
   GitHubPrDraft,
   GitHubPrSummary,
+  GitHubPrPage,
   GitHubPrFile,
   GitHubPrComment,
   GitHubPrDetail,
@@ -425,6 +431,7 @@ export type {
   GitHubInlineReviewComment,
   GitHubIssueLabel,
   GitHubIssueSummary,
+  GitHubIssuePage,
   GitHubIssueDetail,
   GitHubIssueDraft,
   GitHubWorkflowRun,
@@ -433,6 +440,9 @@ export type {
   GitHubFailedJobLog,
   GitHubReleaseNotesDraft,
   GitHubReleaseResult,
+  GitHubCloneStatus,
+  GitHubClonePhase,
+  GitHubCloneTask,
   GitHubAuthChangedEvent,
 };
 
@@ -556,6 +566,8 @@ export interface AgentStep {
    * 少数事件（`task_scheduled` / `task_completed`）不发这个字段，故为可选。
    */
   loopCount?: number;
+  /** 后端分配的严格单调时间线顺序号（仅用于前端按后端顺序纯渲染，不代表墙上时间） */
+  seq?: number;
   /** 反思审查的判定，仅 `type === "reflection"` 时存在：`"ok"` / `"not_ok"` */
   judgment?: string;
   /** 反思审查给出的原因，仅 `judgment === "not_ok"` 时存在 */

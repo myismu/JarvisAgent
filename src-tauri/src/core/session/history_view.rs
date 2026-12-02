@@ -311,29 +311,32 @@ fn append_assistant_content(
     target: &mut AgentTurnSnapshot,
     content: &Content,
     loop_idx: u32,
-    timestamp: u64,
+    next_seq: &mut u64,
 ) {
     match content {
         Content::Single(s) => {
             let trimmed = s.trim();
             if !trimmed.is_empty() {
+                *next_seq += 1;
+                let ts = *next_seq;
                 target.text_blocks.push(AgentTextBlock {
-                    id: format!("text_{}", timestamp),
+                    id: format!("text_{}", ts),
                     loop_: loop_idx,
                     kind: "assistant".to_string(),
                     content: trimmed.to_string(),
                     status: "done".to_string(),
-                    timestamp,
+                    timestamp: ts,
                 });
             }
         }
         Content::Multiple(blocks) => {
-            for (i, block) in blocks.iter().enumerate() {
-                let ts = timestamp + i as u64;
+            for block in blocks {
                 match block {
                     ContentBlock::Text { text } => {
                         let trimmed = text.trim();
                         if !trimmed.is_empty() {
+                            *next_seq += 1;
+                            let ts = *next_seq;
                             target.text_blocks.push(AgentTextBlock {
                                 id: format!("text_{}", ts),
                                 loop_: loop_idx,
@@ -347,6 +350,8 @@ fn append_assistant_content(
                     ContentBlock::Thinking { thinking, .. } => {
                         let trimmed = thinking.trim();
                         if !trimmed.is_empty() {
+                            *next_seq += 1;
+                            let ts = *next_seq;
                             target.thinking_blocks.push(AgentThinkingBlock {
                                 id: format!("thinking_{}", ts),
                                 loop_: loop_idx,
@@ -357,6 +362,8 @@ fn append_assistant_content(
                         }
                     }
                     ContentBlock::ToolUse { id, name, input } => {
+                        *next_seq += 1;
+                        let ts = *next_seq;
                         let input_json = serde_json::to_string_pretty(input).unwrap_or_default();
                         target.tool_calls.push(AgentToolCallView {
                             id: id.clone(),
@@ -581,12 +588,13 @@ fn extract_session_messages_window_blocking(
     let mut pending_assistant = AgentTurnSnapshot::default();
     let mut visible_user_index = 0usize;
     let mut loop_idx = 1;
-    let mut current_ts = 1000u64;
+    // 严格单调递增的块级顺序号：每写入一个内容块（Thinking/Text/ToolUse）或工具结果都单调自增，
+    // 杜绝多块并行工具调用（timestamp + i）与后续轮次消息发生碰撞或倒挂。
+    let mut next_seq = 1000u64;
     let mut last_seen_seq: Option<usize> = None;
     let mut pending_run_message_id: Option<String> = None;
 
     for (_, _, seq, msg, source, kind) in &render_messages {
-        current_ts += 1;
         last_seen_seq = *seq;
         match msg {
             Message::User { content } => {
@@ -600,12 +608,13 @@ fn extract_session_messages_window_blocking(
                             ui_diffs,
                         } = block
                         {
+                            next_seq += 1;
                             append_tool_result(
                                 &mut pending_assistant,
                                 tool_use_id,
                                 res_content,
                                 ui_diffs.as_deref(),
-                                current_ts,
+                                next_seq,
                             );
                         }
                     }
@@ -624,7 +633,8 @@ fn extract_session_messages_window_blocking(
                     pending_assistant.duration_ms =
                         run_duration_ms(pending_run_message_id.as_deref());
                     if pending_assistant.created_at == 0 {
-                        pending_assistant.created_at = current_ts;
+                        next_seq += 1;
+                        pending_assistant.created_at = next_seq;
                     }
                     result.push(SessionMessage {
                         role: "agent".to_string(),
@@ -692,7 +702,7 @@ fn extract_session_messages_window_blocking(
                         continue;
                     }
                 }
-                append_assistant_content(&mut pending_assistant, content, loop_idx, current_ts);
+                append_assistant_content(&mut pending_assistant, content, loop_idx, &mut next_seq);
                 loop_idx += 1;
             }
         }
@@ -703,7 +713,8 @@ fn extract_session_messages_window_blocking(
         pending_assistant.version = 1;
         pending_assistant.duration_ms = run_duration_ms(pending_run_message_id.as_deref());
         if pending_assistant.created_at == 0 {
-            pending_assistant.created_at = current_ts;
+            next_seq += 1;
+            pending_assistant.created_at = next_seq;
         }
         result.push(SessionMessage {
             role: "agent".to_string(),
@@ -1008,5 +1019,70 @@ mod interrupted_body_tests {
     #[test]
     fn legacy_marker_body_stays_hidden() {
         assert!(!interrupted_body_is_content(None));
+    }
+}
+
+#[cfg(test)]
+mod timeline_order_tests {
+    use super::{append_assistant_content, append_tool_result, AgentTurnSnapshot};
+    use crate::infra::types::events::next_timeline_seq;
+    use crate::infra::types::models::{Content, ContentBlock};
+    use serde_json::json;
+
+    #[test]
+    fn parallel_tool_calls_never_collide_with_subsequent_final_answer() {
+        let mut snapshot = AgentTurnSnapshot::default();
+        let mut next_seq = 1000u64;
+
+        // 复现真实事故：第 4 轮 Assistant 含 1 个 Thinking + 2 个并行 ToolUse（共 3 块）
+        let loop4_content = Content::Multiple(vec![
+            ContentBlock::Thinking {
+                thinking: "分析子代理产物并复核编码".to_string(),
+                signature: String::new(),
+            },
+            ContentBlock::ToolUse {
+                id: "call_read".to_string(),
+                name: "ReadFile".to_string(),
+                input: json!({ "path": "subagent-test.txt" }),
+            },
+            ContentBlock::ToolUse {
+                id: "call_cmd".to_string(),
+                name: "RunCommand".to_string(),
+                input: json!({ "command": "head -c 3 subagent-test.txt" }),
+            },
+        ]);
+        append_assistant_content(&mut snapshot, &loop4_content, 4, &mut next_seq);
+
+        next_seq += 1;
+        append_tool_result(&mut snapshot, "call_read", "正文内容", None, next_seq);
+        next_seq += 1;
+        append_tool_result(&mut snapshot, "call_cmd", "e8 bf 99", None, next_seq);
+
+        // 第 5 轮输出最终正文
+        let loop5_content = Content::Single("子代理委派已完成，首字节 e8 bf 99。".to_string());
+        append_assistant_content(&mut snapshot, &loop5_content, 5, &mut next_seq);
+
+        let thinking_ts = snapshot.thinking_blocks[0].timestamp;
+        let read_ts = snapshot.tool_calls[0].timestamp;
+        let cmd_ts = snapshot.tool_calls[1].timestamp;
+        let final_text_ts = snapshot.text_blocks[0].timestamp;
+
+        // 必须严格单调递增，杜绝最终正文与上一轮并行工具时间戳撞车或倒挂
+        assert!(thinking_ts < read_ts);
+        assert!(read_ts < cmd_ts);
+        assert!(
+            cmd_ts < final_text_ts,
+            "RunCommand({cmd_ts}) 必须严格早于最终正文({final_text_ts})"
+        );
+    }
+
+    #[test]
+    fn backend_timeline_event_seq_is_strictly_monotonic() {
+        let a = next_timeline_seq();
+        let b = next_timeline_seq();
+        let c = next_timeline_seq();
+        assert!(a > 0);
+        assert!(a < b);
+        assert!(b < c);
     }
 }

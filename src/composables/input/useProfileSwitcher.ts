@@ -31,9 +31,27 @@ import { isThinkingToggleDisabled, type ThinkingCaps } from "../../utils/thinkin
 import { formatTokenCompact } from "../settings/useProfilesEditor";
 import type { AppConfig, ModelCapabilities, ModelProfile } from "../../types";
 
-const MENU_GAP = 12;
+const MENU_GAP = 10;
 const MENU_SAFE_MARGIN = 12;
-const MENU_MAX_HEIGHT = 340;
+const MENU_MAX_HEIGHT = 360;
+
+/** 归一化模型名用于判重（忽略大小写、空格、短横线与下划线） */
+function normalizeModelIdent(raw: string): string {
+  return raw.trim().toLowerCase().replace(/[\s_-]+/g, "");
+}
+
+export interface ProfileMenuRowMeta {
+  /** 行内次级文字（优先展示注册表原文思考强度；若预设名与底层模型不同则同步展示模型名） */
+  secondaryText: string;
+  /** 右侧轻中性微标文案（生命周期告警或上下文窗口大小） */
+  pillText: string;
+  /** 轻微标语义样式 */
+  pillKind: "neutral" | "warning" | "danger";
+  /** 是否存在可交互的右侧级联子菜单（有思考强度档位或多档上下文窗口） */
+  hasSubmenu: boolean;
+  /** 完整悬停提示（底层模型 ID + 窗口大小 + 状态备注） */
+  tooltip: string;
+}
 
 export function useProfileSwitcher() {
   const { t } = useI18n();
@@ -166,13 +184,89 @@ export function useProfileSwitcher() {
       : level === null;
   };
 
-  /** 判断悬停预设是否具有需要在右侧展示的上下文或思考强度信息 */
+  /** 判断悬停预设是否具有需要在右侧展示的可交互配置（思考强度或多档上下文窗口） */
   const hasHoveredSubmenuContent = computed(
     () =>
       hoveredContextWindowOptions.value.length > 0 ||
-      !!hoveredContextWindowLabel.value ||
       hoveredThinkingEffortValues.value.length > 0,
   );
+
+  /** 为主菜单的每一条预设派生展示所需的行内次级信息、轻微标及子菜单可用态 */
+  const getProfileRowMeta = (profile: ModelProfile): ProfileMenuRowMeta => {
+    const modelId = profile.config.mainModel?.trim() ?? "";
+    const caps = modelId ? (profileCapsCache.value[modelId] ?? null) : null;
+    const isActive = appConfig.value?.activeProfileId === profile.id;
+
+    const effortValues = (caps?.thinkingEffortValues ?? []).filter((lv) => lv !== "none");
+    const tiers = [...(caps?.contextWindowTiers ?? [])].sort((a, b) => a - b);
+    const hasSubmenu = effortValues.length > 0 || tiers.length >= 2;
+
+    // 推导该预设当前生效或预设默认的思考强度文案
+    let effectiveEffort: string | null = null;
+    if (effortValues.length > 0) {
+      if (isActive) {
+        if (isThinkingActive.value || isThinkingForced.value) {
+          effectiveEffort =
+            activeThinkingEffortValue.value ??
+            (profile.config.thinkingEffort && effortValues.includes(profile.config.thinkingEffort)
+              ? profile.config.thinkingEffort
+              : null);
+        }
+      } else if (
+        profile.config.thinkingEffort &&
+        effortValues.includes(profile.config.thinkingEffort)
+      ) {
+        effectiveEffort = profile.config.thinkingEffort;
+      }
+    }
+    // 严格保留厂商注册表原文，不改写大小写或做别名翻译
+    const effortLabel = effectiveEffort ?? "";
+
+    // 若预设名与底层模型名已等价（如 "Claude Sonnet 4.6" vs "claude-sonnet-4-6"），不重复显示模型 ID
+    const isSameAsModel =
+      Boolean(modelId) && normalizeModelIdent(profile.name) === normalizeModelIdent(modelId);
+    const secondaryParts: string[] = [];
+    if (!isSameAsModel && modelId) {
+      secondaryParts.push(modelId);
+    }
+    if (effortLabel) {
+      secondaryParts.push(effortLabel);
+    }
+    const secondaryText = secondaryParts.join(" · ");
+
+    // 轻中性微标优先级：退役/即将下线状态 > 当前上下文档位/窗口上限
+    let pillText = "";
+    let pillKind: "neutral" | "warning" | "danger" = "neutral";
+    if (caps?.status === "retired") {
+      pillText = t("settings.profileEditor.statusRetired");
+      pillKind = "danger";
+    } else if (caps?.status === "deprecated") {
+      pillText = t("settings.profileEditor.statusDeprecated");
+      pillKind = "warning";
+    } else if (isActive && activeContextWindowOptionValue.value !== null) {
+      pillText = formatTokenCompact(activeContextWindowOptionValue.value);
+    } else if (tiers.length >= 2) {
+      pillText = formatTokenCompact(tiers[tiers.length - 1]);
+    } else if (caps?.maxContextTokens) {
+      pillText = formatTokenCompact(caps.maxContextTokens);
+    }
+
+    const tooltipParts = [modelId];
+    if (caps?.maxContextTokens) {
+      tooltipParts.push(formatTokenCompact(caps.maxContextTokens));
+    }
+    if (caps?.statusNote) {
+      tooltipParts.push(caps.statusNote);
+    }
+
+    return {
+      secondaryText,
+      pillText,
+      pillKind,
+      hasSubmenu,
+      tooltip: tooltipParts.filter(Boolean).join(" · "),
+    };
+  };
 
   /** 在右侧子面板点击上下文窗口：若是当前预设直接应用，否则顺带切换到该预设并应用 */
   const selectHoveredContextWindow = async (tokens: number | null) => {
@@ -268,20 +362,28 @@ export function useProfileSwitcher() {
     return modelThinkingEffortValues.value.includes(ov) ? ov : null;
   });
 
-  /** 思考强度直接展示厂商提供的原文（如 low / medium / high / xhigh / max） */
+  /** 思考强度严格展示模型注册表提供的厂商原文（如 minimal / low / medium / high / xhigh / max） */
   const effortShortLabel = (level: string): string => level;
 
-  /** 工具栏模型按钮右侧的极轻角标（仅当主动覆盖了上下文上限或思考强度时显现） */
+  /** 工具栏模型按钮右侧的极轻次级摘要（优先展示生效思考强度与自定义上下文档位） */
   const activeProfileBadge = computed(() => {
     const parts: string[] = [];
     if (activeContextWindowOptionValue.value !== null) {
       parts.push(formatTokenCompact(activeContextWindowOptionValue.value));
     }
-    if (
-      activeThinkingEffortValue.value !== null &&
-      (isThinkingActive.value || isThinkingForced.value)
-    ) {
-      parts.push(effortShortLabel(activeThinkingEffortValue.value));
+    if (isThinkingActive.value || isThinkingForced.value) {
+      const activeProfile = appConfig.value?.profiles.find(
+        (p) => p.id === appConfig.value?.activeProfileId,
+      );
+      const presetEffort =
+        activeProfile?.config.thinkingEffort &&
+        modelThinkingEffortValues.value.includes(activeProfile.config.thinkingEffort)
+          ? activeProfile.config.thinkingEffort
+          : null;
+      const effectiveEffort = activeThinkingEffortValue.value ?? presetEffort;
+      if (effectiveEffort) {
+        parts.push(effortShortLabel(effectiveEffort));
+      }
     }
     return parts.join(" · ");
   });
@@ -393,6 +495,8 @@ export function useProfileSwitcher() {
       if (activeProfile) {
         await checkModelCapabilities(activeProfile.config.mainModel);
       }
+      // 提前后台预取各预设的模型注册表能力，确保首次点开模型菜单即零闪烁展示档位与窗口微标
+      void prefetchAllProfileCaps();
     } catch (e) {
       console.error("Failed to load config for input box:", e);
     }
@@ -534,6 +638,7 @@ export function useProfileSwitcher() {
     hoveredThinkingEffortValues,
     isHoveredActiveProfile,
     hasHoveredSubmenuContent,
+    getProfileRowMeta,
     isHoveredContextActive,
     isHoveredEffortActive,
     onProfileItemEnter,

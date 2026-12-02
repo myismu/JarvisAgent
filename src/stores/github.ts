@@ -17,11 +17,13 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import {
   gitSetIdentity,
   githubAiReviewPr,
+  githubCancelClone,
   githubCancelDeviceLogin,
-  githubCloneRepo,
+  githubClearFinishedCloneTasks,
   githubCreateIssue,
   githubCreatePr,
   githubCreateRelease,
+  githubDismissCloneTask,
   githubGenerateIssueDraft,
   githubGeneratePrDraft,
   githubGenerateReleaseNotes,
@@ -29,6 +31,7 @@ import {
   githubGetFailedJobLogs,
   githubGetIssueDetail,
   githubGetPrDetail,
+  githubListCloneTasks,
   githubListIssues,
   githubListPrs,
   githubListRepoLabels,
@@ -40,15 +43,20 @@ import {
   githubPublishRepo,
   githubRefreshProfile,
   githubSetClientId,
+  githubStartClone,
   githubStartDeviceLogin,
   githubSubmitPrReview,
   listenTyped,
 } from "../api";
+import { i18n } from "../i18n";
 import { showToast } from "../composables/useToast";
+import { getGitLimitPrefs } from "../composables/usePreferences";
 import type {
   AiPrReviewResult,
   GitHubAuthChangedEvent,
   GitHubAuthState,
+  GitHubCloneStatus,
+  GitHubCloneTask,
   GitHubDeviceFlowView,
   GitHubFailedJobLog,
   GitHubInlineReviewComment,
@@ -65,8 +73,22 @@ import type {
   GitHubRepoItem,
   GitHubRepoRef,
   GitHubWorkflowRun,
-  ProjectMeta,
 } from "../types";
+
+/** 判断克隆任务状态是否已进入不可逆终态（已完成 / 失败 / 已取消） */
+function isTerminalCloneStatus(status: GitHubCloneStatus): boolean {
+  return status === "completed" || status === "failed" || status === "cancelled";
+}
+
+/** 从完整目标路径解析父目录（兼容 Windows 盘符根路径如 `C:\repo` -> `C:\`） */
+function extractParentDir(targetDir: string): string {
+  const trimmed = targetDir.trim().replace(/[\\/]+$/, "");
+  const sepIdx = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  if (sepIdx < 0) return "";
+  if (sepIdx === 0) return "/";
+  if (sepIdx === 2 && trimmed[1] === ":") return trimmed.slice(0, 3);
+  return trimmed.slice(0, sepIdx);
+}
 
 export const useGitHubStore = defineStore("github", () => {
   const authState = ref<GitHubAuthState>({
@@ -90,14 +112,20 @@ export const useGitHubStore = defineStore("github", () => {
   const activeRepoDir = ref<string | null>(null);
   const currentRepoRef = ref<GitHubRepoRef | null>(null);
   const prs = ref<GitHubPrSummary[]>([]);
+  const prsPage = ref(0);
+  const hasMorePrs = ref(false);
   const loadingPrs = ref(false);
+  const loadingMorePrs = ref(false);
   const selectedPrDetail = ref<GitHubPrDetail | null>(null);
   const loadingPrDetail = ref(false);
   const aiReviewResult = ref<AiPrReviewResult | null>(null);
   const reviewingPr = ref(false);
   const draftingPr = ref(false);
   const issues = ref<GitHubIssueSummary[]>([]);
+  const issuesPage = ref(0);
+  const hasMoreIssues = ref(false);
   const loadingIssues = ref(false);
+  const loadingMoreIssues = ref(false);
   const selectedIssueDetail = ref<GitHubIssueDetail | null>(null);
   const loadingIssueDetail = ref(false);
   const repoLabels = ref<GitHubIssueLabel[]>([]);
@@ -107,9 +135,17 @@ export const useGitHubStore = defineStore("github", () => {
   const loadingWorkflowRuns = ref(false);
   const loadingFailedJobLog = ref(false);
   const draftingRelease = ref(false);
+  /** 后台异步克隆任务列表（按启动时间倒序，供标题栏紧凑胶囊与浮层面板实时消费） */
+  const cloneTasks = ref<GitHubCloneTask[]>([]);
+  const startingClone = ref(false);
 
   let unlistenAuth: UnlistenFn | null = null;
   let listenerInitializing: Promise<void> | null = null;
+  let unlistenClone: UnlistenFn | null = null;
+  let cloneListenerInitializing: Promise<void> | null = null;
+  let cloneTasksHydrated = false;
+  /** 记录已弹出终态气泡提醒的任务 ID，杜绝重复通知 */
+  const notifiedTerminalCloneIds = new Set<string>();
   let countdownTimer: ReturnType<typeof setInterval> | null = null;
   let reposSeq = 0;
   let repoRefSeq = 0;
@@ -132,13 +168,19 @@ export const useGitHubStore = defineStore("github", () => {
     runsSeq += 1;
 
     prs.value = [];
+    prsPage.value = 0;
+    hasMorePrs.value = false;
     loadingPrs.value = false;
+    loadingMorePrs.value = false;
     selectedPrDetail.value = null;
     loadingPrDetail.value = false;
     aiReviewResult.value = null;
     reviewingPr.value = false;
     issues.value = [];
+    issuesPage.value = 0;
+    hasMoreIssues.value = false;
     loadingIssues.value = false;
+    loadingMoreIssues.value = false;
     selectedIssueDetail.value = null;
     loadingIssueDetail.value = false;
     repoLabels.value = [];
@@ -151,6 +193,16 @@ export const useGitHubStore = defineStore("github", () => {
   const profile = computed(() => authState.value.profile ?? null);
   const pendingFlow = computed(() => authState.value.pendingFlow ?? null);
   const hasRepoScope = computed(() => authState.value.hasRepoScope);
+  /** 正在运行或正在取消中的后台克隆任务 */
+  const activeCloneTasks = computed(() =>
+    cloneTasks.value.filter((t) => t.status === "running" || t.status === "cancelling"),
+  );
+  /** 已结束（已完成 / 失败 / 已取消）的克隆任务 */
+  const finishedCloneTasks = computed(() =>
+    cloneTasks.value.filter((t) => isTerminalCloneStatus(t.status)),
+  );
+  /** 标题栏克隆微标是否应当显现 */
+  const hasVisibleCloneTasks = computed(() => cloneTasks.value.length > 0);
 
   function stopCountdown() {
     if (countdownTimer !== null) {
@@ -372,18 +424,147 @@ export const useGitHubStore = defineStore("github", () => {
     }
   }
 
-  /** 将指定远程仓库克隆到本地目录并自动注册打开为项目 */
-  async function cloneRepo(
+  /** 按时间戳与终态保护合并单条克隆任务快照，防止乱序事件回退进度或覆盖终态 */
+  function upsertCloneTask(incoming: GitHubCloneTask, notifyOnTerminal: boolean) {
+    const idx = cloneTasks.value.findIndex((item) => item.taskId === incoming.taskId);
+    const existing = idx >= 0 ? cloneTasks.value[idx] : null;
+
+    if (existing) {
+      // 终态不可回退为运行中；同为非终态时丢弃更旧的时间戳包
+      if (isTerminalCloneStatus(existing.status) && !isTerminalCloneStatus(incoming.status)) {
+        return;
+      }
+      if (!isTerminalCloneStatus(incoming.status) && existing.updatedAt > incoming.updatedAt) {
+        return;
+      }
+    }
+
+    const next = [...cloneTasks.value];
+    if (idx >= 0) {
+      next[idx] = incoming;
+    } else {
+      next.push(incoming);
+    }
+    next.sort((a, b) => b.startedAt - a.startedAt);
+    cloneTasks.value = next;
+
+    // 仅在实时推送首次进入终态时弹出轻提示，绝不打断用户当前页面
+    if (
+      notifyOnTerminal &&
+      isTerminalCloneStatus(incoming.status) &&
+      !notifiedTerminalCloneIds.has(incoming.taskId)
+    ) {
+      notifiedTerminalCloneIds.add(incoming.taskId);
+      if (incoming.status === "completed") {
+        const displayName = incoming.project?.name ?? incoming.repoName;
+        showToast(i18n.global.t("github.cloneCompletedToast", { name: displayName }), "info");
+      } else if (incoming.status === "failed") {
+        showToast(
+          i18n.global.t("github.cloneFailedToast", {
+            name: incoming.repoName,
+            error: incoming.error ?? "",
+          }),
+          "error",
+        );
+      } else if (incoming.status === "cancelled") {
+        showToast(i18n.global.t("github.cloneCancelledToast", { name: incoming.repoName }), "info");
+      }
+    }
+  }
+
+  /** 幂等订阅后端 `github-clone-progress` 实时推送事件 */
+  async function ensureCloneListening() {
+    if (unlistenClone) return;
+    if (cloneListenerInitializing) {
+      await cloneListenerInitializing;
+      return;
+    }
+    cloneListenerInitializing = listenTyped("github-clone-progress", (event) => {
+      upsertCloneTask(event.payload, true);
+    })
+      .then((unlisten) => {
+        unlistenClone = unlisten;
+      })
+      .catch(() => {
+        // 单测或非 Tauri 环境下忽略事件监听失败
+      })
+      .finally(() => {
+        cloneListenerInitializing = null;
+      });
+    await cloneListenerInitializing;
+  }
+
+  /** 应用启动或标题栏挂载时初始化后台克隆追踪：先挂监听再拉取后端快照，避免漏接中途事件 */
+  async function initCloneTracking() {
+    await ensureCloneListening();
+    if (cloneTasksHydrated) return;
+    cloneTasksHydrated = true;
+    try {
+      const list = await githubListCloneTasks();
+      for (const task of list) {
+        if (isTerminalCloneStatus(task.status)) {
+          // 历史终态任务仅恢复展示，不重复弹 toast
+          notifiedTerminalCloneIds.add(task.taskId);
+        }
+        upsertCloneTask(task, false);
+      }
+    } catch {
+      cloneTasksHydrated = false;
+    }
+  }
+
+  /** 启动后台异步克隆任务（预检通过后立即返回初始快照，不阻塞当前界面） */
+  async function startClone(
     cloneUrl: string,
     parentDir: string,
     folderName?: string | null,
-  ): Promise<ProjectMeta> {
-    busyAction.value = "clone";
+    shallow = false,
+  ): Promise<GitHubCloneTask> {
+    await ensureCloneListening();
+    startingClone.value = true;
     try {
-      return await githubCloneRepo(cloneUrl, parentDir, folderName ?? null);
+      const task = await githubStartClone(cloneUrl, parentDir, folderName ?? null, shallow);
+      upsertCloneTask(task, false);
+      return task;
     } finally {
-      busyAction.value = null;
+      startingClone.value = false;
     }
+  }
+
+  /** 取消指定的后台克隆任务 */
+  async function cancelClone(taskId: string): Promise<GitHubCloneTask> {
+    const updated = await githubCancelClone(taskId);
+    upsertCloneTask(updated, false);
+    return updated;
+  }
+
+  /** 移除单条已结束的克隆任务记录 */
+  async function dismissCloneTask(taskId: string): Promise<void> {
+    await githubDismissCloneTask(taskId);
+    cloneTasks.value = cloneTasks.value.filter((t) => t.taskId !== taskId);
+    notifiedTerminalCloneIds.delete(taskId);
+  }
+
+  /** 一键清空所有已结束的克隆任务记录 */
+  async function clearFinishedCloneTasks(): Promise<void> {
+    await githubClearFinishedCloneTasks();
+    cloneTasks.value = cloneTasks.value.filter((t) => !isTerminalCloneStatus(t.status));
+  }
+
+  /** 重试失败或已取消的克隆任务（复用原仓库地址、目标目录与浅克隆选项） */
+  async function retryCloneTask(task: GitHubCloneTask): Promise<GitHubCloneTask> {
+    const parentDir = extractParentDir(task.targetDir);
+    if (!parentDir) {
+      throw new Error("无法解析克隆目标父目录");
+    }
+    if (isTerminalCloneStatus(task.status)) {
+      try {
+        await dismissCloneTask(task.taskId);
+      } catch {
+        // 忽略旧记录移除失败，继续尝试重新克隆
+      }
+    }
+    return await startClone(task.cloneUrl, parentDir, task.repoName, task.shallow);
   }
 
   /** 探测当前工作区是否关联了 GitHub 远程仓库（切换项目目录时立即清空旧仓库视图状态防串台） */
@@ -456,22 +637,41 @@ export const useGitHubStore = defineStore("github", () => {
     }
   }
 
-  /** 按视角拉取 PR 列表（repo / created / review_requested） */
+  /** 按视角分页拉取 PR 列表（repo / created / review_requested），支持无限滚动追加 */
   async function loadPrs(
     scope: "created" | "review_requested" | "repo",
     repoFullName?: string | null,
+    append = false,
   ): Promise<GitHubPrSummary[]> {
+    if (append && (!hasMorePrs.value || loadingPrs.value || loadingMorePrs.value)) {
+      return prs.value;
+    }
     const seq = ++prsSeq;
-    loadingPrs.value = true;
+    const page = append ? prsPage.value + 1 : 1;
+    const perPage = getGitLimitPrefs().githubPageSize;
+    if (append) {
+      loadingMorePrs.value = true;
+    } else {
+      loadingPrs.value = true;
+    }
     try {
-      const list = await githubListPrs(scope, repoFullName ?? null);
+      const res = await githubListPrs(scope, repoFullName ?? null, page, perPage);
       if (seq === prsSeq) {
-        prs.value = list;
+        prsPage.value = res.page;
+        hasMorePrs.value = res.hasMore;
+        if (append) {
+          const seen = new Set(prs.value.map((p) => `${p.repoFullName}#${p.number}`));
+          const extra = res.items.filter((p) => !seen.has(`${p.repoFullName}#${p.number}`));
+          prs.value = [...prs.value, ...extra];
+        } else {
+          prs.value = res.items;
+        }
       }
-      return list;
+      return res.items;
     } finally {
       if (seq === prsSeq) {
         loadingPrs.value = false;
+        loadingMorePrs.value = false;
       }
     }
   }
@@ -540,24 +740,43 @@ export const useGitHubStore = defineStore("github", () => {
     }
   }
 
-  /** 拉取仓库 Issues 列表（自动排除 PR） */
+  /** 分页拉取仓库 Issues 列表（自动排除 PR），支持无限滚动追加 */
   async function loadIssues(
     owner: string,
     repo: string,
     state: "open" | "closed" | "all" = "open",
     assignee?: string | null,
+    append = false,
   ): Promise<GitHubIssueSummary[]> {
+    if (append && (!hasMoreIssues.value || loadingIssues.value || loadingMoreIssues.value)) {
+      return issues.value;
+    }
     const seq = ++issuesSeq;
-    loadingIssues.value = true;
+    const page = append ? issuesPage.value + 1 : 1;
+    const perPage = getGitLimitPrefs().githubPageSize;
+    if (append) {
+      loadingMoreIssues.value = true;
+    } else {
+      loadingIssues.value = true;
+    }
     try {
-      const list = await githubListIssues(owner, repo, state, assignee ?? null);
+      const res = await githubListIssues(owner, repo, state, assignee ?? null, page, perPage);
       if (seq === issuesSeq) {
-        issues.value = list;
+        issuesPage.value = res.page;
+        hasMoreIssues.value = res.hasMore;
+        if (append) {
+          const seen = new Set(issues.value.map((item) => item.number));
+          const extra = res.items.filter((item) => !seen.has(item.number));
+          issues.value = [...issues.value, ...extra];
+        } else {
+          issues.value = res.items;
+        }
       }
-      return list;
+      return res.items;
     } finally {
       if (seq === issuesSeq) {
         loadingIssues.value = false;
+        loadingMoreIssues.value = false;
       }
     }
   }
@@ -715,14 +934,20 @@ export const useGitHubStore = defineStore("github", () => {
     activeRepoDir,
     currentRepoRef,
     prs,
+    prsPage,
+    hasMorePrs,
     loadingPrs,
+    loadingMorePrs,
     selectedPrDetail,
     loadingPrDetail,
     aiReviewResult,
     reviewingPr,
     draftingPr,
     issues,
+    issuesPage,
+    hasMoreIssues,
     loadingIssues,
+    loadingMoreIssues,
     selectedIssueDetail,
     loadingIssueDetail,
     repoLabels,
@@ -732,7 +957,13 @@ export const useGitHubStore = defineStore("github", () => {
     loadingWorkflowRuns,
     loadingFailedJobLog,
     draftingRelease,
+    cloneTasks,
+    activeCloneTasks,
+    finishedCloneTasks,
+    hasVisibleCloneTasks,
+    startingClone,
     ensureListening,
+    initCloneTracking,
     loadAuthState,
     startDeviceLogin,
     cancelDeviceLogin,
@@ -743,7 +974,11 @@ export const useGitHubStore = defineStore("github", () => {
     syncToGlobalGitIdentity,
     publishRepo,
     loadRepos,
-    cloneRepo,
+    startClone,
+    cancelClone,
+    dismissCloneTask,
+    clearFinishedCloneTasks,
+    retryCloneTask,
     detectRepoFromDir,
     resetRepoScopedState,
     generatePrDraft,

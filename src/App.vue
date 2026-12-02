@@ -36,8 +36,7 @@ import PlanPreviewPanel from "./components/common/PlanPreviewPanel.vue";
 import ToastHost from "./components/common/ToastHost.vue";
 import ConfirmModal from "./components/common/ConfirmModal.vue";
 import UpdatePrompt from "./components/common/UpdatePrompt.vue";
-import UpdateBanner from "./components/common/UpdateBanner.vue";
-import SettingsPanel from "./components/settings/SettingsPanel.vue";
+import SettingsPanel, { type SettingsTabId } from "./components/settings/SettingsPanel.vue";
 import { useUpdater } from "./composables/useUpdater";
 import { normalizeDirPath } from "./composables/useProjectChatDispatch";
 import { showToast } from "./composables/useToast";
@@ -47,9 +46,19 @@ import ExtensionHub from "./components/extension/ExtensionHub.vue";
 import ArchiveManager from "./components/archive/ArchiveManager.vue";
 import GitView from "./components/git/GitView.vue";
 import SubAgentChatPane from "./components/chat/SubAgentChatPane.vue";
-import type { SubAgentConversationItem } from "./types";
+import type { ProjectMeta, SubAgentConversationItem } from "./types";
+
+const sidebarRef = ref<InstanceType<typeof Sidebar> | null>(null);
+const handleOpenClonedProject = (project: ProjectMeta) => {
+  void sidebarRef.value?.openProjectByMeta(project);
+};
 
 const showSettings = ref(false);
+const settingsInitialTab = ref<SettingsTabId | null>(null);
+const openSettings = (tab?: SettingsTabId) => {
+  settingsInitialTab.value = tab ?? null;
+  showSettings.value = true;
+};
 const showInitGitConfirm = ref(false);
 const updater = useUpdater();
 let updateCheckTimer: ReturnType<typeof setTimeout> | null = null;
@@ -300,6 +309,8 @@ onMounted(async () => {
       agent.showAgentPanel = false;
     }
   }
+  // 启动后初始化后台克隆任务监听，确保重载页面时仍可同步进行中的克隆进度
+  void github.initCloneTracking();
   // 启动后延迟检查更新：不阻塞启动；开发模式由 checkForUpdate 内部跳过
   void updater.init();
   updateCheckTimer = setTimeout(() => {
@@ -331,13 +342,11 @@ onBeforeUnmount(() => {
         @toggle-sidebar="sidebarCollapsed = !sidebarCollapsed"
         @toggle-git="appView.toggleGit()"
         @init-git="showInitGitConfirm = true"
+        @open-project="handleOpenClonedProject"
       />
 
-      <!-- 更新提示细横幅：无更新或被忽略时不渲染，不占布局空间 -->
-      <UpdateBanner />
-
       <div class="editor-body">
-        <Sidebar :collapsed="sidebarCollapsed" @open-settings="showSettings = true" />
+        <Sidebar ref="sidebarRef" :collapsed="sidebarCollapsed" @open-settings="openSettings()" />
 
         <div class="main-content">
           <!-- 会话工具栏只属于聊天视图：沙箱徽标/状态灯/监控入口都是会话级内容；
@@ -418,7 +427,7 @@ onBeforeUnmount(() => {
                          --input-area-height，聊天流底部留白无需另行补偿 -->
                     <PermissionCard />
                     <UserQuestionCard />
-                    <TerminalInput />
+                    <TerminalInput @open-settings="openSettings" />
                   </div>
                 </section>
                 <SubAgentChatPane
@@ -436,7 +445,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <SettingsPanel v-model="showSettings" />
+    <SettingsPanel v-model="showSettings" :initial-tab="settingsInitialTab" />
 
     <ConfirmModal
       :open="showInitGitConfirm"

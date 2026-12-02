@@ -10,10 +10,11 @@
 - `GitLogTab`: 提交历史与分支管理分页组件
 -->
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useGitStore } from '../../stores/git';
 import { useGitHubStore } from '../../stores/github';
+import { useInfiniteScroll } from '../../composables/useInfiniteScroll';
 import { showToast } from '../../composables/useToast';
 import { extractCommandErrorCode, extractCommandErrorMessage } from '../../utils/commandError';
 import { computeGitGraphLayout } from './gitGraphLayout';
@@ -61,6 +62,146 @@ const releaseTagTarget = ref<string | null>(null);
 const tagsExpanded = ref(false);
 const remotesExpanded = ref(true);
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** 左栏分支/标签行内「···」上下文弹出菜单状态（使用 fixed 坐标经 Teleport 渲染，避免被侧栏滚动容器裁切） */
+interface RefContextMenuState {
+  kind: 'branch' | 'tag';
+  item: GitBranchItem;
+  top: number;
+  left: number;
+}
+const activeRefMenu = ref<RefContextMenuState | null>(null);
+const refMenuEl = ref<HTMLElement | null>(null);
+/** 中栏提交历史滚动容器与底部无限续载哨兵 */
+const commitsListRef = ref<HTMLElement | null>(null);
+const commitsSentinelRef = ref<HTMLElement | null>(null);
+
+useInfiniteScroll(commitsListRef, commitsSentinelRef, {
+  canLoadMore: () => git.hasMoreCommits && !git.loadingLog,
+  onLoadMore: () => git.refreshLog(true),
+});
+
+function isRefMenuOpen(kind: 'branch' | 'tag', name: string): boolean {
+  return activeRefMenu.value?.kind === kind && activeRefMenu.value.item.name === name;
+}
+
+function closeRefMenu() {
+  activeRefMenu.value = null;
+}
+
+function toggleRefMenu(kind: 'branch' | 'tag', item: GitBranchItem, event: MouseEvent) {
+  if (isRefMenuOpen(kind, item.name)) {
+    closeRefMenu();
+    return;
+  }
+  const trigger = event.currentTarget as HTMLElement | null;
+  if (!trigger) return;
+  const rect = trigger.getBoundingClientRect();
+  const menuWidth = 176;
+  const estimatedHeight = kind === 'branch' && item.isCurrent ? 44 : 136;
+  const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const viewportH = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const left = Math.max(8, Math.min(rect.right - menuWidth, viewportW - menuWidth - 8));
+  const openAbove = rect.bottom + 4 + estimatedHeight > viewportH - 8;
+  const top = openAbove
+    ? Math.max(8, rect.top - estimatedHeight - 4)
+    : rect.bottom + 4;
+  activeRefMenu.value = { kind, item, top, left };
+}
+
+function handleDocumentPointerDown(e: MouseEvent) {
+  if (!activeRefMenu.value) return;
+  const target = e.target as Node;
+  if (refMenuEl.value && refMenuEl.value.contains(target)) return;
+  closeRefMenu();
+}
+
+function handleDocumentKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && activeRefMenu.value) {
+    closeRefMenu();
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('mousedown', handleDocumentPointerDown);
+  window.addEventListener('keydown', handleDocumentKeydown);
+  window.addEventListener('resize', closeRefMenu);
+});
+
+onBeforeUnmount(() => {
+  if (searchTimer) {
+    clearTimeout(searchTimer);
+    searchTimer = null;
+  }
+  window.removeEventListener('mousedown', handleDocumentPointerDown);
+  window.removeEventListener('keydown', handleDocumentKeydown);
+  window.removeEventListener('resize', closeRefMenu);
+});
+
+watch(
+  () => git.workingDir,
+  () => {
+    closeRefMenu();
+  },
+);
+
+const canMergeActiveMenuBranch = computed(() => {
+  const menu = activeRefMenu.value;
+  if (!menu || menu.kind !== 'branch' || menu.item.isCurrent || menu.item.isUnborn) return false;
+  return (
+    !git.busyAction &&
+    !git.summary?.detached &&
+    (git.summary?.conflictCount ?? 0) === 0
+  );
+});
+
+function triggerMenuMergeBranch() {
+  const menu = activeRefMenu.value;
+  if (!menu || menu.kind !== 'branch') return;
+  const target = menu.item;
+  closeRefMenu();
+  openMergeBranch(target);
+}
+
+function triggerMenuRenameBranch() {
+  const menu = activeRefMenu.value;
+  if (!menu || menu.kind !== 'branch') return;
+  const target = menu.item;
+  closeRefMenu();
+  openRenameBranch(target);
+}
+
+function triggerMenuDeleteBranch() {
+  const menu = activeRefMenu.value;
+  if (!menu || menu.kind !== 'branch') return;
+  const target = menu.item;
+  closeRefMenu();
+  openDeleteBranch(target);
+}
+
+function triggerMenuPushTag() {
+  const menu = activeRefMenu.value;
+  if (!menu || menu.kind !== 'tag') return;
+  const target = menu.item;
+  closeRefMenu();
+  pendingPushTag.value = target;
+}
+
+function triggerMenuReleaseTag() {
+  const menu = activeRefMenu.value;
+  if (!menu || menu.kind !== 'tag') return;
+  const tagName = menu.item.name;
+  closeRefMenu();
+  releaseTagTarget.value = tagName;
+}
+
+function triggerMenuDeleteTag() {
+  const menu = activeRefMenu.value;
+  if (!menu || menu.kind !== 'tag') return;
+  const target = menu.item;
+  closeRefMenu();
+  pendingDeleteTag.value = target;
+}
 
 const graphLayout = computed(() => computeGitGraphLayout(git.commits));
 const graphWidth = computed(() =>
@@ -536,7 +677,7 @@ function refBadgeText(raw: string): string {
         </div>
       </div>
 
-      <div class="refs-scroll">
+      <div class="refs-scroll" @scroll="closeRefMenu">
         <div
           class="ref-row all-branches-row"
           :class="{ active: git.filterBranch === null }"
@@ -545,14 +686,15 @@ function refBadgeText(raw: string): string {
           <span class="ref-name">{{ t('git.allBranches') }}</span>
         </div>
 
-        <!-- 本地分支（新建分支入口与下方 Tags 的「+ 标签」保持对称；空仓库下禁用分叉并支持直接改名初始分支） -->
+        <!-- 本地分支（空仓库下隐藏无法使用的「+ 分支」，仅保留初始分支改名） -->
         <div class="ref-section-label">
           <span>{{ t('git.localBranches') }}</span>
           <button
+            v-if="!isUnbornRepo"
             type="button"
             class="section-add-btn"
-            :disabled="isUnbornRepo || !!git.busyAction"
-            :title="isUnbornRepo ? t('git.newBranchDisabledUnborn') : t('git.newBranch')"
+            :disabled="!!git.busyAction"
+            :title="t('git.newBranch')"
             @click="openCreateBranch"
           >
             + {{ t('git.newBranchShort') }}
@@ -562,7 +704,12 @@ function refBadgeText(raw: string): string {
           v-for="br in git.refs.localBranches"
           :key="`local:${br.name}`"
           class="ref-row"
-          :class="{ active: git.filterBranch === br.name, current: br.isCurrent, unborn: br.isUnborn }"
+          :class="{
+            active: git.filterBranch === br.name,
+            current: br.isCurrent,
+            unborn: br.isUnborn,
+            'menu-open': isRefMenuOpen('branch', br.name),
+          }"
           @click="selectBranchFilter(br.name)"
         >
           <span class="branch-dot" :class="{ current: br.isCurrent && !br.isUnborn, unborn: br.isUnborn }"></span>
@@ -577,7 +724,11 @@ function refBadgeText(raw: string): string {
           </span>
           <span v-if="br.ahead > 0" class="sync-tag up">↑{{ br.ahead }}</span>
           <span v-if="br.behind > 0" class="sync-tag down">↓{{ br.behind }}</span>
-          <div class="branch-row-actions" :class="{ always: br.isUnborn }" @click.stop>
+          <div
+            class="branch-row-actions"
+            :class="{ always: br.isUnborn || isRefMenuOpen('branch', br.name) }"
+            @click.stop
+          >
             <button
               v-if="br.isUnborn"
               type="button"
@@ -591,12 +742,19 @@ function refBadgeText(raw: string): string {
             <template v-else-if="br.isCurrent">
               <button
                 type="button"
-                class="row-mini-btn"
+                class="ref-more-btn"
+                :class="{ open: isRefMenuOpen('branch', br.name) }"
                 :disabled="!!git.busyAction"
-                :title="t('git.renameBranchTooltip', { branch: br.name })"
-                @click="openRenameBranch(br)"
+                :aria-label="t('git.refMoreActions')"
+                :title="t('git.refMoreActions')"
+                @mousedown.stop
+                @click="toggleRefMenu('branch', br, $event)"
               >
-                {{ t('git.renameBranchShort') }}
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true">
+                  <circle cx="5" cy="12" r="1.8"></circle>
+                  <circle cx="12" cy="12" r="1.8"></circle>
+                  <circle cx="19" cy="12" r="1.8"></circle>
+                </svg>
               </button>
             </template>
             <template v-else>
@@ -611,30 +769,19 @@ function refBadgeText(raw: string): string {
               </button>
               <button
                 type="button"
-                class="row-mini-btn"
-                :disabled="!!git.busyAction || Boolean(git.summary?.detached) || (git.summary?.conflictCount ?? 0) > 0"
-                :title="t('git.mergeBranchTooltip', { source: br.name, target: git.summary?.branch ?? '' })"
-                @click="openMergeBranch(br)"
-              >
-                {{ t('git.mergeShort') }}
-              </button>
-              <button
-                type="button"
-                class="row-mini-btn"
+                class="ref-more-btn"
+                :class="{ open: isRefMenuOpen('branch', br.name) }"
                 :disabled="!!git.busyAction"
-                :title="t('git.renameBranchTooltip', { branch: br.name })"
-                @click="openRenameBranch(br)"
+                :aria-label="t('git.refMoreActions')"
+                :title="t('git.refMoreActions')"
+                @mousedown.stop
+                @click="toggleRefMenu('branch', br, $event)"
               >
-                {{ t('git.renameBranchShort') }}
-              </button>
-              <button
-                type="button"
-                class="row-mini-btn danger"
-                :disabled="!!git.busyAction"
-                :title="t('git.deleteBranchTooltip', { branch: br.name })"
-                @click="openDeleteBranch(br)"
-              >
-                {{ t('git.deleteBranchShort') }}
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true">
+                  <circle cx="5" cy="12" r="1.8"></circle>
+                  <circle cx="12" cy="12" r="1.8"></circle>
+                  <circle cx="19" cy="12" r="1.8"></circle>
+                </svg>
               </button>
             </template>
           </div>
@@ -646,7 +793,13 @@ function refBadgeText(raw: string): string {
           class="ref-section-label clickable"
           @click="remotesExpanded = !remotesExpanded"
         >
-          <span>{{ t('git.remoteBranches') }} ({{ git.refs.remoteBranches.length }})</span>
+          <span>
+            {{ t('git.remoteBranches') }} ({{
+              git.refs.remoteBranchesTotal > git.refs.remoteBranches.length
+                ? `${git.refs.remoteBranches.length}/${git.refs.remoteBranchesTotal}`
+                : git.refs.remoteBranches.length
+            }})
+          </span>
           <span>{{ remotesExpanded ? '-' : '+' }}</span>
         </div>
         <template v-if="remotesExpanded">
@@ -668,20 +821,38 @@ function refBadgeText(raw: string): string {
               {{ t('git.switchShort') }}
             </button>
           </div>
+          <div
+            v-if="git.refs.remoteBranchesTotal > git.refs.remoteBranches.length"
+            class="ref-trunc-hint"
+          >
+            {{
+              t('git.refsTruncatedHint', {
+                shown: git.refs.remoteBranches.length,
+                total: git.refs.remoteBranchesTotal,
+              })
+            }}
+          </div>
         </template>
 
-        <!-- Tags（支持新建、按标签筛选、精准单标签推送与本地删除） -->
+        <!-- Tags（低频推送/发版/删除收拢至行内「···」上下文菜单，避免窄侧栏按钮拥挤） -->
         <div
           class="ref-section-label clickable"
           @click="tagsExpanded = !tagsExpanded"
         >
-          <span>Tags ({{ git.refs.tags.length }})</span>
+          <span>
+            Tags ({{
+              git.refs.tagsTotal > git.refs.tags.length
+                ? `${git.refs.tags.length}/${git.refs.tagsTotal}`
+                : git.refs.tags.length
+            }})
+          </span>
           <span class="section-right-actions">
             <button
+              v-if="!isUnbornRepo"
               type="button"
               class="section-add-btn"
-              :disabled="isUnbornRepo || !!git.busyAction"
-              :title="isUnbornRepo ? t('git.newTagDisabledUnborn') : t('git.newTagTooltip')"
+              :disabled="!!git.busyAction"
+              :title="t('git.newTagTooltip')"
               @click.stop="openCreateTagForHead"
             >
               + {{ t('git.newTagShort') }}
@@ -697,7 +868,10 @@ function refBadgeText(raw: string): string {
             v-for="tag in git.refs.tags"
             :key="`tag:${tag.name}`"
             class="ref-row tag-row"
-            :class="{ active: git.filterBranch === tag.name }"
+            :class="{
+              active: git.filterBranch === tag.name,
+              'menu-open': isRefMenuOpen('tag', tag.name),
+            }"
             @click="selectBranchFilter(tag.name)"
           >
             <span class="tag-dot" aria-hidden="true"></span>
@@ -707,34 +881,39 @@ function refBadgeText(raw: string): string {
             >
               {{ tag.name }}
             </span>
-            <button
-              v-if="github.currentRepoRef"
-              type="button"
-              class="checkout-mini-btn tag-push-btn"
-              :disabled="!!git.busyAction"
-              :title="t('github.releaseTagTooltip', { tag: tag.name })"
-              @click.stop="releaseTagTarget = tag.name"
+            <div
+              class="branch-row-actions"
+              :class="{ always: isRefMenuOpen('tag', tag.name) }"
+              @click.stop
             >
-              {{ t('github.releaseTagShort') }}
-            </button>
-            <button
-              type="button"
-              class="checkout-mini-btn tag-push-btn"
-              :disabled="!!git.busyAction"
-              :title="t('git.pushTagTooltip', { tag: tag.name })"
-              @click.stop="pendingPushTag = tag"
-            >
-              {{ t('git.pushTagShort') }}
-            </button>
-            <button
-              type="button"
-              class="checkout-mini-btn tag-del-btn"
-              :disabled="!!git.busyAction"
-              :title="t('git.deleteTagTooltip', { tag: tag.name })"
-              @click.stop="pendingDeleteTag = tag"
-            >
-              {{ t('git.deleteTagShort') }}
-            </button>
+              <button
+                type="button"
+                class="ref-more-btn"
+                :class="{ open: isRefMenuOpen('tag', tag.name) }"
+                :disabled="!!git.busyAction"
+                :aria-label="t('git.refMoreActions')"
+                :title="t('git.refMoreActions')"
+                @mousedown.stop
+                @click="toggleRefMenu('tag', tag, $event)"
+              >
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true">
+                  <circle cx="5" cy="12" r="1.8"></circle>
+                  <circle cx="12" cy="12" r="1.8"></circle>
+                  <circle cx="19" cy="12" r="1.8"></circle>
+                </svg>
+              </button>
+            </div>
+          </div>
+          <div
+            v-if="git.refs.tagsTotal > git.refs.tags.length"
+            class="ref-trunc-hint"
+          >
+            {{
+              t('git.refsTruncatedHint', {
+                shown: git.refs.tags.length,
+                total: git.refs.tagsTotal,
+              })
+            }}
           </div>
         </template>
       </div>
@@ -756,7 +935,7 @@ function refBadgeText(raw: string): string {
         </span>
       </div>
 
-      <div class="commits-list">
+      <div ref="commitsListRef" class="commits-list">
         <div v-if="git.loadingLog && git.commits.length === 0" class="pane-empty">
           {{ t('git.loadingLog') }}
         </div>
@@ -846,15 +1025,13 @@ function refBadgeText(raw: string): string {
           <span class="commit-time">{{ formatCommitTime(row.commit.authorTime) }}</span>
         </div>
 
-        <button
-          v-if="git.hasMoreCommits"
-          type="button"
-          class="load-more-btn"
-          :disabled="git.loadingLog"
-          @click="git.refreshLog(true)"
+        <div
+          v-if="git.hasMoreCommits || (git.loadingLog && git.commits.length > 0)"
+          ref="commitsSentinelRef"
+          class="infinite-sentinel"
         >
-          {{ git.loadingLog ? t('git.loadingLog') : t('git.loadMoreCommits') }}
-        </button>
+          {{ git.loadingLog ? t('git.loadingLog') : t('git.scrollToLoadMore') }}
+        </div>
       </div>
     </section>
 
@@ -869,7 +1046,11 @@ function refBadgeText(raw: string): string {
         <!-- 上半区：改动文件列表 -->
         <div class="detail-files-panel">
           <div class="detail-section-header">
-            <span>{{ t('git.changedFiles') }} ({{ git.selectedCommitDetail.files.length }})</span>
+            <span>
+              {{ t('git.changedFiles') }} ({{
+                git.selectedCommitDetail.totalFiles ?? git.selectedCommitDetail.files.length
+              }})
+            </span>
             <button
               v-if="selectedCommitFile"
               type="button"
@@ -893,6 +1074,17 @@ function refBadgeText(raw: string): string {
                 <span v-if="f.additions > 0" class="stat-add">+{{ f.additions }}</span>
                 <span v-if="f.deletions > 0" class="stat-del">-{{ f.deletions }}</span>
               </span>
+            </div>
+            <div
+              v-if="git.selectedCommitDetail.filesTruncated"
+              class="detail-trunc-hint"
+            >
+              {{
+                t('git.commitFilesTruncatedHint', {
+                  shown: git.selectedCommitDetail.files.length,
+                  total: git.selectedCommitDetail.totalFiles,
+                })
+              }}
             </div>
           </div>
         </div>
@@ -1059,6 +1251,94 @@ function refBadgeText(raw: string): string {
       :tag-name="releaseTagTarget ?? ''"
       @close="releaseTagTarget = null"
     />
+
+    <!-- 左栏分支/标签行内「···」上下文浮动菜单：经 Teleport 挂载到 body，彻底规避侧栏滚动裁切 -->
+    <Teleport to="body">
+      <div
+        v-if="activeRefMenu"
+        ref="refMenuEl"
+        class="git-ref-context-menu"
+        role="menu"
+        :style="{ top: `${activeRefMenu.top}px`, left: `${activeRefMenu.left}px` }"
+      >
+        <template v-if="activeRefMenu.kind === 'branch'">
+          <button
+            v-if="!activeRefMenu.item.isCurrent"
+            type="button"
+            class="ref-menu-item"
+            role="menuitem"
+            :disabled="!canMergeActiveMenuBranch"
+            :title="
+              t('git.mergeBranchTooltip', {
+                source: activeRefMenu.item.name,
+                target: git.summary?.branch ?? '',
+              })
+            "
+            @click="triggerMenuMergeBranch"
+          >
+            {{ t('git.menuMergeIntoCurrent') }}
+          </button>
+          <button
+            type="button"
+            class="ref-menu-item"
+            role="menuitem"
+            :disabled="!!git.busyAction"
+            :title="t('git.renameBranchTooltip', { branch: activeRefMenu.item.name })"
+            @click="triggerMenuRenameBranch"
+          >
+            {{ t('git.menuRenameBranch') }}
+          </button>
+          <template v-if="!activeRefMenu.item.isCurrent">
+            <div class="ref-menu-divider" role="separator"></div>
+            <button
+              type="button"
+              class="ref-menu-item danger"
+              role="menuitem"
+              :disabled="!!git.busyAction"
+              :title="t('git.deleteBranchTooltip', { branch: activeRefMenu.item.name })"
+              @click="triggerMenuDeleteBranch"
+            >
+              {{ t('git.menuDeleteBranch') }}
+            </button>
+          </template>
+        </template>
+
+        <template v-else>
+          <button
+            type="button"
+            class="ref-menu-item"
+            role="menuitem"
+            :disabled="!!git.busyAction"
+            :title="t('git.pushTagTooltip', { tag: activeRefMenu.item.name })"
+            @click="triggerMenuPushTag"
+          >
+            {{ t('git.menuPushTag') }}
+          </button>
+          <button
+            v-if="github.currentRepoRef"
+            type="button"
+            class="ref-menu-item"
+            role="menuitem"
+            :disabled="!!git.busyAction"
+            :title="t('github.releaseTagTooltip', { tag: activeRefMenu.item.name })"
+            @click="triggerMenuReleaseTag"
+          >
+            {{ t('git.menuReleaseTag') }}
+          </button>
+          <div class="ref-menu-divider" role="separator"></div>
+          <button
+            type="button"
+            class="ref-menu-item danger"
+            role="menuitem"
+            :disabled="!!git.busyAction"
+            :title="t('git.deleteTagTooltip', { tag: activeRefMenu.item.name })"
+            @click="triggerMenuDeleteTag"
+          >
+            {{ t('git.menuDeleteTag') }}
+          </button>
+        </template>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -1203,7 +1483,8 @@ function refBadgeText(raw: string): string {
   padding-left: 16px;
 }
 
-.ref-row:hover {
+.ref-row:hover,
+.ref-row.menu-open {
   background: var(--bg-hover);
 }
 
@@ -1316,6 +1597,89 @@ function refBadgeText(raw: string): string {
 .row-mini-btn:disabled {
   opacity: 0.42;
   cursor: not-allowed;
+}
+
+.ref-more-btn {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--transition-fast), color var(--transition-fast),
+    border-color var(--transition-fast);
+}
+
+.ref-more-btn:hover:not(:disabled),
+.ref-more-btn.open {
+  background: var(--bg-panel);
+  border-color: var(--glass-border);
+  color: var(--text-main);
+}
+
+.ref-more-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.git-ref-context-menu {
+  position: fixed;
+  z-index: 1200;
+  width: 176px;
+  padding: 5px;
+  border-radius: 9px;
+  background: var(--surface-overlay);
+  border: 1px solid var(--border-color);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ref-menu-item {
+  width: 100%;
+  padding: 6px 9px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 0.76rem;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.ref-menu-item:hover:not(:disabled) {
+  background: var(--surface-1);
+}
+
+.ref-menu-item.danger {
+  color: var(--accent-red);
+}
+
+.ref-menu-item.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent-red) 10%, transparent);
+}
+
+.ref-menu-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ref-menu-divider {
+  height: 1px;
+  margin: 3px 4px;
+  background: var(--glass-border-subtle);
 }
 
 .modal-desc-text {
@@ -1508,19 +1872,20 @@ function refBadgeText(raw: string): string {
   text-align: right;
 }
 
-.load-more-btn {
-  width: 100%;
-  height: 34px;
-  border: none;
+.infinite-sentinel {
+  padding: 10px 8px;
+  text-align: center;
+  font-size: 0.72rem;
+  color: var(--text-faint);
   border-top: 1px solid var(--glass-border-subtle);
-  background: transparent;
-  color: var(--accent-blue);
-  font-size: 0.78rem;
-  cursor: pointer;
 }
 
-.load-more-btn:hover:not(:disabled) {
-  background: var(--bg-hover);
+.ref-trunc-hint,
+.detail-trunc-hint {
+  padding: 6px 8px;
+  font-size: 0.7rem;
+  color: var(--text-faint);
+  line-height: 1.4;
 }
 
 /* 右栏：提交详情与 Diff */

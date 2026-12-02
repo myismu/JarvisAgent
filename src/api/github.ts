@@ -7,7 +7,8 @@
  * - `githubGetAuthState()` / `githubSetClientId()`
  * - `githubStartDeviceLogin()` / `githubCancelDeviceLogin()`
  * - `githubRefreshProfile()` / `githubLogout()`
- * - `githubPublishRepo()` / `githubListRepos()` / `githubCloneRepo()` / `githubOpenUrl()`
+ * - `githubPublishRepo()` / `githubListRepos()` / `githubOpenUrl()`
+ * - `githubStartClone()` / `githubCancelClone()` / `githubListCloneTasks()` / `githubDismissCloneTask()` / `githubClearFinishedCloneTasks()`
  * - `githubParseRepoFromDir()` / `githubGeneratePrDraft()` / `githubCreatePr()`
  * - `githubListPrs()` / `githubGetPrDetail()` / `githubAiReviewPr()` / `githubSubmitPrReview()`
  * - `githubListIssues()` / `githubGetIssueDetail()` / `githubListRepoLabels()` / `githubGenerateIssueDraft()` / `githubCreateIssue()`
@@ -40,11 +41,29 @@ export const githubPublishRepo = (
 export const githubListRepos = (query?: string | null, page = 1, perPage = 50) =>
   invokeTyped("github_list_repos", { query: query ?? null, page, perPage });
 
-export const githubCloneRepo = (
+export const githubStartClone = (
   cloneUrl: string,
   parentDir: string,
   folderName?: string | null,
-) => invokeTyped("github_clone_repo", { cloneUrl, parentDir, folderName: folderName ?? null });
+  shallow = false,
+) =>
+  invokeTyped("github_start_clone", {
+    cloneUrl,
+    parentDir,
+    folderName: folderName ?? null,
+    shallow,
+  });
+
+export const githubCancelClone = (taskId: string) =>
+  invokeTyped("github_cancel_clone", { taskId });
+
+export const githubListCloneTasks = () => invokeTyped("github_list_clone_tasks");
+
+export const githubDismissCloneTask = (taskId: string) =>
+  invokeTyped("github_dismiss_clone_task", { taskId });
+
+export const githubClearFinishedCloneTasks = () =>
+  invokeTyped("github_clear_finished_clone_tasks");
 
 export const githubOpenUrl = (url: string) => invokeTyped("github_open_url", { url });
 
@@ -71,8 +90,18 @@ export const githubCreatePr = (
     draft,
   });
 
-export const githubListPrs = (scope: "created" | "review_requested" | "repo", repoFullName?: string | null) =>
-  invokeTyped("github_list_prs", { scope, repoFullName: repoFullName ?? null });
+export const githubListPrs = (
+  scope: "created" | "review_requested" | "repo",
+  repoFullName?: string | null,
+  page = 1,
+  perPage = 30,
+) =>
+  invokeTyped("github_list_prs", {
+    scope,
+    repoFullName: repoFullName ?? null,
+    page,
+    perPage,
+  });
 
 export const githubGetPrDetail = (owner: string, repo: string, number: number) =>
   invokeTyped("github_get_pr_detail", { owner, repo, number });
@@ -106,7 +135,17 @@ export const githubListIssues = (
   repo: string,
   state?: "open" | "closed" | "all" | null,
   assignee?: string | null,
-) => invokeTyped("github_list_issues", { owner, repo, state: state ?? "open", assignee: assignee ?? null });
+  page = 1,
+  perPage = 30,
+) =>
+  invokeTyped("github_list_issues", {
+    owner,
+    repo,
+    state: state ?? "open",
+    assignee: assignee ?? null,
+    page,
+    perPage,
+  });
 
 export const githubGetIssueDetail = (owner: string, repo: string, number: number) =>
   invokeTyped("github_get_issue_detail", { owner, repo, number });

@@ -1,8 +1,9 @@
 <!--
 # GitView.vue — Git 可视化整页主视图
 
-对齐 ExtensionHub 的顶部视觉结构：左上角「返回对话」、居中「变更 / 历史」双分页胶囊、
-右上角提供远程同步（Fetch / Pull / Push）与刷新操作，并展示冲突告警条。
+对齐 ExtensionHub 的顶部视觉结构：左上角「返回对话」、项目切换器、分支状态与按需显现的 CI 状态灯，
+居中「变更 / 历史 / 审查 / Issues」四分页胶囊，右上角采用渐进式显露（仅在存在待推送、落后远端、
+非默认分支 PR、未发布或未配置身份时动态浮现对应操作）并辅以刷新按钮与「···」仓库操作菜单。
 
 ## Key Exports
 - `GitView`: Git 整页视图主组件
@@ -48,6 +49,9 @@ const reviewInitialPr = ref<{ owner: string; repo: string; number: number } | nu
 const projects = ref<ProjectMeta[]>([]);
 const projectMenuOpen = ref(false);
 const projectPickerRef = ref<HTMLElement | null>(null);
+/** 右上角「···」仓库操作溢出菜单的展开状态与挂载节点 */
+const moreMenuOpen = ref(false);
+const moreMenuWrapRef = ref<HTMLElement | null>(null);
 let unlistenSessionUpdated: UnlistenFn | null = null;
 let disposed = false;
 
@@ -92,17 +96,42 @@ async function handleSelectProject(project: ProjectMeta) {
   ]);
 }
 
-function handleDocumentPointerDown(e: MouseEvent) {
-  if (!projectMenuOpen.value) return;
-  const el = projectPickerRef.value;
-  if (el && !el.contains(e.target as Node)) {
+function toggleProjectMenu() {
+  const next = !projectMenuOpen.value;
+  projectMenuOpen.value = next;
+  if (next) {
+    moreMenuOpen.value = false;
+  }
+}
+
+function toggleMoreMenu() {
+  const next = !moreMenuOpen.value;
+  moreMenuOpen.value = next;
+  if (next) {
     projectMenuOpen.value = false;
   }
 }
 
+function handleDocumentPointerDown(e: MouseEvent) {
+  const target = e.target as Node;
+  if (projectMenuOpen.value) {
+    const el = projectPickerRef.value;
+    if (el && !el.contains(target)) {
+      projectMenuOpen.value = false;
+    }
+  }
+  if (moreMenuOpen.value) {
+    const el = moreMenuWrapRef.value;
+    if (el && !el.contains(target)) {
+      moreMenuOpen.value = false;
+    }
+  }
+}
+
 function handleDocumentKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape' && projectMenuOpen.value) {
-    projectMenuOpen.value = false;
+  if (e.key === 'Escape') {
+    if (projectMenuOpen.value) projectMenuOpen.value = false;
+    if (moreMenuOpen.value) moreMenuOpen.value = false;
   }
 }
 
@@ -141,28 +170,58 @@ const ciPillTooltip = computed(() => {
   });
 });
 
-/** 已关联 GitHub 远程仓库且处于有效分支时展示「发起 PR」入口 */
+/** 仅在检测到至少一条 GitHub Actions 流水线记录时才在顶栏显示 CI 状态灯，避免无 Actions 仓库常驻灰灯 */
+const showCiBadge = computed(
+  () => Boolean(github.currentRepoRef && github.loggedIn && github.workflowRuns.length > 0),
+);
+
+/** 判定当前分支是否为默认主分支（优先读取 GitHub 仓库元数据 defaultBranch，未获取时以 main / master 兜底） */
+const isDefaultBranch = computed(() => {
+  const branch = git.summary?.branch?.trim();
+  if (!branch) return true;
+  const ghDefault = github.currentRepoRef?.defaultBranch?.trim();
+  if (ghDefault) {
+    return branch === ghDefault;
+  }
+  return branch === 'main' || branch === 'master';
+});
+
+/** 已关联 GitHub 远程仓库且处于有效分支时允许发起 PR（菜单与顶栏共用资格校验） */
 const canOpenCreatePr = computed(
   () =>
     Boolean(github.currentRepoRef) &&
     Boolean(git.summary?.isRepo) &&
     Boolean(git.summary?.hasRemote) &&
     !git.summary?.isUnborn &&
-    !git.summary?.detached &&
-    !git.busyAction,
+    !git.summary?.detached,
 );
 
-/** 纯本地仓库尚未配置任何远程时展示「发布到 GitHub」入口 */
-const canPublishToGitHub = computed(
+/** 仅在处于非默认功能分支且关联 GitHub 时将「发起 PR」浮现到顶栏，默认分支收纳在「···」菜单中 */
+const showHeaderCreatePr = computed(() => canOpenCreatePr.value && !isDefaultBranch.value);
+
+/** 纯本地仓库尚未配置任何远程且已完成首次提交时，在顶栏浮现「发布到 GitHub」入口 */
+const showPublishBtn = computed(
   () =>
     Boolean(git.summary?.isRepo) &&
     !git.summary?.hasRemote &&
     !git.summary?.isUnborn &&
-    !git.summary?.detached &&
-    !git.busyAction,
+    !git.summary?.detached,
 );
 
-/** 格式化当前生效身份的作用域标签（用于顶栏身份按钮悬停提示） */
+/** 仅当尚未配置提交者身份时在顶栏浮现警示入口，配置完成后收纳进「···」菜单减少干扰 */
+const showIdentityWarning = computed(
+  () => Boolean(git.summary?.isRepo && git.identity !== null && !git.identity.configured),
+);
+
+/** 仅在远端领先本地（behind > 0）或正在拉取时于顶栏浮现「拉取」按钮 */
+const showHeaderPull = computed(
+  () =>
+    Boolean(git.summary?.isRepo) &&
+    Boolean(git.summary?.hasRemote) &&
+    ((git.summary?.behind ?? 0) > 0 || git.busyAction === 'pull'),
+);
+
+/** 格式化当前生效身份的作用域标签（用于顶栏与溢出菜单展示） */
 const identityScopeText = computed(() => {
   const id = git.identity;
   if (!id?.configured) return '';
@@ -186,15 +245,38 @@ const identityTooltip = computed(() => {
   return t('git.identityBtnTooltipUnconfigured');
 });
 
-/** 已绑定上游且本地领先 0 条时禁推防误触；尚未绑定上游的新分支且有提交时允许首次推送 */
-const canPush = computed(() => {
+/** 溢出菜单中身份栏副标题：已配置时展示「姓名 <邮箱> · 作用域」，未配置时提示去配置 */
+const identityMenuSubtext = computed(() => {
+  const id = git.identity;
+  if (id?.configured) {
+    const scopeSuffix = identityScopeText.value ? ` · ${identityScopeText.value}` : '';
+    return `${id.name} <${id.email}>${scopeSuffix}`;
+  }
+  return t('git.identityMenuUnconfiguredHint');
+});
+
+/** 语义层判断是否存在待推送提交（已绑定上游且 ahead > 0，或新分支首次推送且有提交） */
+const hasUnpushedCommits = computed(() => {
   const s = git.summary;
-  if (!s?.isRepo || s.detached || git.busyAction) return false;
+  if (!s?.isRepo || !s.hasRemote || s.detached || s.isUnborn) return false;
   if (s.upstream) {
     return s.ahead > 0;
   }
   return git.commits.length > 0;
 });
+
+/** 仅在有待推送提交或正在推送中时于顶栏浮现「推送」按钮 */
+const showHeaderPush = computed(() => hasUnpushedCommits.value || git.busyAction === 'push');
+
+/** 推送执行资格：存在待推提交且当前无其他写操作占用 */
+const canPush = computed(() => hasUnpushedCommits.value && !git.busyAction);
+
+/** 溢出菜单中是否存在可展示的 GitHub 协作项 */
+const hasGitHubMenuItems = computed(
+  () =>
+    Boolean(git.summary?.isRepo) &&
+    (!git.summary?.hasRemote || Boolean(github.currentRepoRef)),
+);
 
 /** 推送确认弹窗主描述：展示分支流向与待推送提交数 */
 const pushConfirmMessage = computed(() => {
@@ -292,6 +374,7 @@ watch(
   () => git.workingDir,
   (dir) => {
     // 切换项目目录时清空待直达的 PR 坐标与仓库关联弹窗，避免跨项目残留
+    moreMenuOpen.value = false;
     reviewInitialPr.value = null;
     showCreatePrModal.value = false;
     showPublishModal.value = false;
@@ -315,6 +398,7 @@ function handlePrCreated(pr: GitHubPrSummary) {
 }
 
 async function handleFetch() {
+  moreMenuOpen.value = false;
   try {
     const res = await git.fetch();
     showToast(res.message, 'info');
@@ -324,12 +408,38 @@ async function handleFetch() {
 }
 
 async function handlePull() {
+  moreMenuOpen.value = false;
   try {
     const res = await git.pull();
     showToast(res.message, 'info');
   } catch (err) {
     showToast(extractCommandErrorMessage(err), 'error');
   }
+}
+
+function openPushConfirmFromMenu() {
+  moreMenuOpen.value = false;
+  showPushConfirm.value = true;
+}
+
+function openCreatePrFromMenu() {
+  moreMenuOpen.value = false;
+  showCreatePrModal.value = true;
+}
+
+function openPublishFromMenu() {
+  moreMenuOpen.value = false;
+  showPublishModal.value = true;
+}
+
+function openActionsFromMenu() {
+  moreMenuOpen.value = false;
+  showActionsModal.value = true;
+}
+
+function openIdentityFromMenu() {
+  moreMenuOpen.value = false;
+  git.openIdentityModal('manage');
 }
 
 async function confirmPush() {
@@ -373,7 +483,7 @@ async function confirmAbortMerge() {
             :title="git.workingDir ? `${currentProjectName} (${git.workingDir})` : t('git.switchProjectTooltip')"
             :aria-expanded="projectMenuOpen"
             aria-haspopup="listbox"
-            @click="projectMenuOpen = !projectMenuOpen"
+            @click="toggleProjectMenu"
           >
             <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
@@ -457,7 +567,7 @@ async function confirmAbortMerge() {
         </span>
 
         <button
-          v-if="github.currentRepoRef && github.loggedIn"
+          v-if="showCiBadge"
           type="button"
           class="ci-status-btn"
           :class="`kind-${latestCiKind}`"
@@ -518,42 +628,26 @@ async function confirmAbortMerge() {
       </div>
 
       <div class="header-right">
+        <!-- 未配置 Git 提交者身份时浮现警示入口；已配置后自动收纳进「···」菜单 -->
         <button
-          v-if="git.summary?.isRepo"
+          v-if="showIdentityWarning"
           type="button"
-          class="sync-btn identity-btn"
-          :class="{ warn: git.identity !== null && !git.identity.configured }"
+          class="sync-btn identity-btn warn"
           :disabled="!!git.busyAction"
           :title="identityTooltip"
           @click="git.openIdentityModal('manage')"
         >
-          <span
-            v-if="git.identity !== null && !git.identity.configured"
-            class="identity-status-dot"
-            aria-hidden="true"
-          ></span>
-          <svg v-else viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
-            <circle cx="12" cy="7" r="4"></circle>
-          </svg>
-          <span class="identity-btn-label">
-            {{
-              git.identity?.configured
-                ? git.identity.name
-                : t('git.identityBtnUnconfigured')
-            }}
-          </span>
+          <span class="identity-status-dot" aria-hidden="true"></span>
+          <span class="identity-btn-label">{{ t('git.identityBtnUnconfigured') }}</span>
         </button>
+
+        <!-- 纯本地仓库且已完成首次提交时，按需浮现「发布到 GitHub」主操作 -->
         <button
-          v-if="git.summary?.isRepo && !git.summary.hasRemote"
+          v-if="showPublishBtn"
           type="button"
           class="sync-btn primary publish-gh-btn"
-          :disabled="!canPublishToGitHub"
-          :title="
-            git.summary.isUnborn
-              ? t('github.publishDisabledUnborn')
-              : t('github.publishBtnTooltip')
-          "
+          :disabled="!!git.busyAction"
+          :title="t('github.publishBtnTooltip')"
           @click="showPublishModal = true"
         >
           <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true">
@@ -561,47 +655,45 @@ async function confirmAbortMerge() {
           </svg>
           <span>{{ t('github.publishBtnShort') }}</span>
         </button>
-        <template v-else>
-          <button
-            v-if="github.currentRepoRef"
-            type="button"
-            class="sync-btn"
-            :disabled="!canOpenCreatePr"
-            :title="t('github.createPrBtnTooltip')"
-            @click="showCreatePrModal = true"
-          >
-            {{ t('github.createPrBtnShort') }}
-          </button>
-          <button
-            type="button"
-            class="sync-btn"
-            :disabled="!!git.busyAction || !git.summary?.isRepo"
-            :title="t('git.fetchTooltip')"
-            @click="handleFetch"
-          >
-            {{ git.busyAction === 'fetch' ? t('git.syncing') : t('git.fetch') }}
-          </button>
-          <button
-            type="button"
-            class="sync-btn"
-            :disabled="!!git.busyAction || !git.summary?.isRepo"
-            :title="t('git.pullTooltip')"
-            @click="handlePull"
-          >
-            <span>{{ git.busyAction === 'pull' ? t('git.pulling') : t('git.pull') }}</span>
-            <span v-if="(git.summary?.behind ?? 0) > 0" class="sync-count down">↓{{ git.summary?.behind }}</span>
-          </button>
-          <button
-            type="button"
-            class="sync-btn primary"
-            :disabled="!canPush"
-            :title="canPush ? t('git.pushTooltip') : t('git.nothingToPush')"
-            @click="showPushConfirm = true"
-          >
-            <span>{{ git.busyAction === 'push' ? t('git.pushing') : t('git.push') }}</span>
-            <span v-if="(git.summary?.ahead ?? 0) > 0" class="sync-count up">↑{{ git.summary?.ahead }}</span>
-          </button>
-        </template>
+
+        <!-- 非默认功能分支且已关联 GitHub 仓库时，按需浮现「发起 PR」入口 -->
+        <button
+          v-if="showHeaderCreatePr"
+          type="button"
+          class="sync-btn"
+          :disabled="!!git.busyAction"
+          :title="t('github.createPrBtnTooltip')"
+          @click="showCreatePrModal = true"
+        >
+          {{ t('github.createPrBtnShort') }}
+        </button>
+
+        <!-- 检测到远端有新提交（behind > 0）时，按需浮现「拉取」按钮 -->
+        <button
+          v-if="showHeaderPull"
+          type="button"
+          class="sync-btn"
+          :disabled="!!git.busyAction"
+          :title="t('git.pullTooltip')"
+          @click="handlePull"
+        >
+          <span>{{ git.busyAction === 'pull' ? t('git.pulling') : t('git.pull') }}</span>
+          <span v-if="(git.summary?.behind ?? 0) > 0" class="sync-count down">↓{{ git.summary?.behind }}</span>
+        </button>
+
+        <!-- 检测到本地有待推送提交时，按需浮现「推送」主操作按钮 -->
+        <button
+          v-if="showHeaderPush"
+          type="button"
+          class="sync-btn primary"
+          :disabled="!canPush"
+          :title="t('git.pushTooltip')"
+          @click="showPushConfirm = true"
+        >
+          <span>{{ git.busyAction === 'push' ? t('git.pushing') : t('git.push') }}</span>
+          <span v-if="(git.summary?.ahead ?? 0) > 0" class="sync-count up">↑{{ git.summary?.ahead }}</span>
+        </button>
+
         <button
           type="button"
           class="icon-refresh-btn"
@@ -614,6 +706,160 @@ async function confirmAbortMerge() {
             <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
           </svg>
         </button>
+
+        <!-- 仓库低频与完整同步操作溢出菜单：常态下收拢 Fetch / 手动 Pull / PR / CI / 身份设置 -->
+        <div v-if="git.summary?.isRepo" ref="moreMenuWrapRef" class="more-menu-wrap">
+          <button
+            type="button"
+            class="icon-refresh-btn icon-more-btn"
+            :class="{ open: moreMenuOpen }"
+            :aria-expanded="moreMenuOpen"
+            aria-haspopup="menu"
+            :aria-label="t('git.moreActionsTitle')"
+            :title="t('git.moreActionsTitle')"
+            @click="toggleMoreMenu"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true">
+              <circle cx="5" cy="12" r="1.75"></circle>
+              <circle cx="12" cy="12" r="1.75"></circle>
+              <circle cx="19" cy="12" r="1.75"></circle>
+            </svg>
+          </button>
+
+          <Transition name="picker-fade">
+            <div v-if="moreMenuOpen" class="repo-more-menu" role="menu">
+              <template v-if="git.summary.hasRemote">
+                <div class="picker-menu-head">{{ t('git.moreSectionRemote') }}</div>
+                <button
+                  type="button"
+                  class="more-menu-item"
+                  role="menuitem"
+                  :disabled="!!git.busyAction"
+                  @click="handleFetch"
+                >
+                  <span class="more-item-main">
+                    <span class="more-item-label">
+                      {{ git.busyAction === 'fetch' ? t('git.syncing') : t('git.menuFetchRemote') }}
+                    </span>
+                    <span class="more-item-sub">{{ t('git.menuFetchRemoteSub') }}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="more-menu-item"
+                  role="menuitem"
+                  :disabled="!!git.busyAction"
+                  @click="handlePull"
+                >
+                  <span class="more-item-main">
+                    <span class="more-item-label">
+                      {{ git.busyAction === 'pull' ? t('git.pulling') : t('git.menuPullRemote') }}
+                    </span>
+                  </span>
+                  <span v-if="(git.summary?.behind ?? 0) > 0" class="sync-count down">
+                    ↓{{ git.summary?.behind }}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="more-menu-item"
+                  role="menuitem"
+                  :disabled="!canPush"
+                  :title="canPush ? t('git.pushTooltip') : t('git.nothingToPush')"
+                  @click="openPushConfirmFromMenu"
+                >
+                  <span class="more-item-main">
+                    <span class="more-item-label">
+                      {{ git.busyAction === 'push' ? t('git.pushing') : t('git.menuPushLocal') }}
+                    </span>
+                    <span v-if="!hasUnpushedCommits" class="more-item-sub">
+                      {{ t('git.nothingToPush') }}
+                    </span>
+                  </span>
+                  <span v-if="(git.summary?.ahead ?? 0) > 0" class="sync-count up">
+                    ↑{{ git.summary?.ahead }}
+                  </span>
+                </button>
+                <div class="more-menu-divider" role="separator"></div>
+              </template>
+
+              <template v-if="hasGitHubMenuItems">
+                <div class="picker-menu-head">{{ t('git.moreSectionGithub') }}</div>
+                <button
+                  v-if="!git.summary.hasRemote"
+                  type="button"
+                  class="more-menu-item"
+                  role="menuitem"
+                  :disabled="!showPublishBtn || !!git.busyAction"
+                  :title="
+                    git.summary.isUnborn
+                      ? t('github.publishDisabledUnborn')
+                      : t('github.publishBtnTooltip')
+                  "
+                  @click="openPublishFromMenu"
+                >
+                  <span class="more-item-main">
+                    <span class="more-item-label">{{ t('github.publishBtnShort') }}</span>
+                    <span v-if="git.summary.isUnborn" class="more-item-sub">
+                      {{ t('github.publishDisabledUnborn') }}
+                    </span>
+                  </span>
+                </button>
+                <button
+                  v-if="github.currentRepoRef"
+                  type="button"
+                  class="more-menu-item"
+                  role="menuitem"
+                  :disabled="!canOpenCreatePr || !!git.busyAction"
+                  :title="t('github.createPrBtnTooltip')"
+                  @click="openCreatePrFromMenu"
+                >
+                  <span class="more-item-main">
+                    <span class="more-item-label">{{ t('github.createPrBtnShort') }}</span>
+                  </span>
+                </button>
+                <button
+                  v-if="github.currentRepoRef && github.loggedIn"
+                  type="button"
+                  class="more-menu-item"
+                  role="menuitem"
+                  @click="openActionsFromMenu"
+                >
+                  <span class="more-item-main">
+                    <span class="more-item-label">{{ t('git.menuGithubActions') }}</span>
+                  </span>
+                  <span class="ci-status-dot" :class="`kind-${latestCiKind}`" aria-hidden="true"></span>
+                </button>
+                <div class="more-menu-divider" role="separator"></div>
+              </template>
+
+              <div class="picker-menu-head">{{ t('git.moreSectionRepo') }}</div>
+              <button
+                type="button"
+                class="more-menu-item"
+                role="menuitem"
+                :disabled="!!git.busyAction"
+                @click="openIdentityFromMenu"
+              >
+                <span class="more-item-main">
+                  <span class="more-item-label">{{ t('git.menuIdentityTitle') }}</span>
+                  <span
+                    class="more-item-sub"
+                    :class="{ warn: git.identity !== null && !git.identity.configured }"
+                    :title="identityTooltip"
+                  >
+                    {{ identityMenuSubtext }}
+                  </span>
+                </span>
+                <span
+                  v-if="git.identity !== null && !git.identity.configured"
+                  class="identity-status-dot"
+                  aria-hidden="true"
+                ></span>
+              </button>
+            </div>
+          </Transition>
+        </div>
       </div>
     </header>
 
@@ -1124,6 +1370,93 @@ async function confirmAbortMerge() {
 .icon-refresh-btn:hover:not(:disabled) {
   color: var(--text-main);
   background: var(--bg-hover);
+}
+
+.more-menu-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.icon-more-btn.open {
+  color: var(--text-main);
+  background: var(--surface-1);
+  border-color: var(--border-strong);
+}
+
+.repo-more-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 45;
+  width: 244px;
+  padding: 6px;
+  border-radius: 10px;
+  background: var(--surface-overlay);
+  border: 1px solid var(--border-color);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.more-menu-divider {
+  height: 1px;
+  margin: 4px 4px;
+  background: var(--glass-border-subtle);
+}
+
+.more-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-main);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--transition-fast);
+}
+
+.more-menu-item:hover:not(:disabled) {
+  background: var(--surface-1);
+}
+
+.more-menu-item:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.more-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.more-item-label {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.more-item-sub {
+  font-size: 0.68rem;
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.more-item-sub.warn {
+  color: #b45309;
 }
 
 .conflict-banner {

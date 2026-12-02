@@ -250,6 +250,61 @@
     </div>
 
     <div class="setting-card">
+      <!-- Git 与大仓库加载：统一控制各列表单批拉取上限，列表滚到底自动无限续载 -->
+      <div class="card-header">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="6" y1="3" x2="6" y2="15"></line>
+          <circle cx="18" cy="6" r="3"></circle>
+          <circle cx="6" cy="18" r="3"></circle>
+          <path d="M18 9a9 9 0 0 1-9 9"></path>
+        </svg>
+        <h4>{{ t('settings.general.gitPerformance') }}</h4>
+      </div>
+      <div class="setting-item">
+        <label>{{ t('settings.general.gitStatusLimit') }}</label>
+        <div class="display-mode-toggle">
+          <button
+            v-for="size in gitStatusLimitPresets"
+            :key="size"
+            type="button"
+            class="display-mode-btn"
+            :class="{ active: gitStatusLimit === size }"
+            @click="setGitStatusLimit(size)"
+          >{{ size }}</button>
+        </div>
+        <div class="setting-desc">{{ t('settings.general.gitStatusLimitDesc') }}</div>
+      </div>
+      <div class="setting-item">
+        <label>{{ t('settings.general.gitLogPageSize') }}</label>
+        <div class="display-mode-toggle">
+          <button
+            v-for="size in gitLogPageSizePresets"
+            :key="size"
+            type="button"
+            class="display-mode-btn"
+            :class="{ active: gitLogPageSize === size }"
+            @click="setGitLogPageSize(size)"
+          >{{ size }}</button>
+        </div>
+        <div class="setting-desc">{{ t('settings.general.gitLogPageSizeDesc') }}</div>
+      </div>
+      <div class="setting-item">
+        <label>{{ t('settings.general.githubPageSize') }}</label>
+        <div class="display-mode-toggle">
+          <button
+            v-for="size in githubPageSizePresets"
+            :key="size"
+            type="button"
+            class="display-mode-btn"
+            :class="{ active: githubPageSize === size }"
+            @click="setGithubPageSize(size)"
+          >{{ size }}</button>
+        </div>
+        <div class="setting-desc">{{ t('settings.general.githubPageSizeDesc') }}</div>
+      </div>
+    </div>
+
+    <div class="setting-card">
       <!-- 窗口与布局：监控窗口摆放与布局兜底 -->
       <div class="card-header">
         <svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M21,16.5C21,16.88 20.79,17.21 20.47,17.38L12.57,21.82C12.41,21.94 12.21,22 12,22C11.79,22 11.59,21.94 11.43,21.82L3.53,17.38C3.21,17.21 3,16.88 3,16.5V7.5C3,7.12 3.21,6.79 3.53,6.62L11.43,2.18C11.59,2.06 11.79,2 12,2C12.21,2 12.41,2.06 12.57,2.18L20.47,6.62C20.79,6.79 21,7.12 21,7.5V16.5Z"/></svg>
@@ -287,6 +342,9 @@ import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getShellSettings, saveShellSettings } from '../../api'
 import {
+  GIT_LOG_PAGE_SIZE_PRESETS,
+  GIT_STATUS_LIMIT_PRESETS,
+  GITHUB_PAGE_SIZE_PRESETS,
   usePreferences,
   type AgentPanelPosition,
   type ImageCompressTier,
@@ -410,6 +468,17 @@ const imageCompressTiers: {
 ]
 const imageCompressTier = computed(() => uiPrefs.imageCompressTier)
 const setImageCompressTier = (val: ImageCompressTier) => uiPrefs.setImageCompressTier(val)
+
+// Git 与大仓库单批拉取上限（即时落盘，滚动到底由无限加载自动续载下一批）
+const gitStatusLimitPresets = GIT_STATUS_LIMIT_PRESETS
+const gitLogPageSizePresets = GIT_LOG_PAGE_SIZE_PRESETS
+const githubPageSizePresets = GITHUB_PAGE_SIZE_PRESETS
+const gitStatusLimit = computed(() => uiPrefs.gitStatusLimit)
+const setGitStatusLimit = (val: number) => uiPrefs.setGitStatusLimit(val)
+const gitLogPageSize = computed(() => uiPrefs.gitLogPageSize)
+const setGitLogPageSize = (val: number) => uiPrefs.setGitLogPageSize(val)
+const githubPageSize = computed(() => uiPrefs.githubPageSize)
+const setGithubPageSize = (val: number) => uiPrefs.setGithubPageSize(val)
 
 const langMenuOpen = ref(false)
 const reflectionMenuOpen = ref(false)

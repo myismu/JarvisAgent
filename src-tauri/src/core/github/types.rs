@@ -15,12 +15,14 @@
 //! - `GitHubIssueLabel` / `GitHubIssueSummary` / `GitHubIssueDetail` / `GitHubIssueDraft`: GitHub Issue 列表、详情与 AI 起草结构
 //! - `GitHubWorkflowRun` / `GitHubWorkflowJobStep` / `GitHubWorkflowJob` / `GitHubFailedJobLog`: GitHub Actions CI 状态与失败日志
 //! - `GitHubReleaseNotesDraft` / `GitHubReleaseResult`: AI 发版日志草稿与 Release 发布回执
+//! - `GitHubCloneStatus` / `GitHubClonePhase` / `GitHubCloneTask`: 后台异步 Git 克隆任务实时快照
 //! - `GitHubAuthChangedEvent`: Tauri 事件 `github-auth-changed` 载荷
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::core::git::GitRepoSummary;
+use crate::core::session::ProjectMeta;
 
 /// GitHub 账号下的单条可选提交邮箱（包含已验证真实邮箱与官方隐私邮箱）
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, TS)]
@@ -235,6 +237,20 @@ pub struct GitHubPrSummary {
     pub changed_files: u32,
 }
 
+/// Pull Request 分页列表响应（供前端无限滚动按批续载）
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitHubPrPage {
+    pub items: Vec<GitHubPrSummary>,
+    /// 当前拉取页码（从 1 开始）
+    pub page: u32,
+    /// 本次生效的单批上限（1..=100）
+    pub per_page: u32,
+    /// 是否可能存在后续页（供前端无限滚动触发下一页）
+    pub has_more: bool,
+}
+
 /// PR 中的单个改动文件及 Unified Diff 补丁
 #[derive(Serialize, Deserialize, Debug, Clone, TS)]
 #[serde(rename_all = "camelCase")]
@@ -372,6 +388,20 @@ pub struct GitHubIssueSummary {
     pub suggested_branch: String,
 }
 
+/// GitHub Issues 分页列表响应（自动过滤 PR，按原始返回条数判断是否可继续滚动加载）
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitHubIssuePage {
+    pub items: Vec<GitHubIssueSummary>,
+    /// 实际拉取到的末页页码（若某页全为 PR 而自动向前推进，返回推进后的页码）
+    pub page: u32,
+    /// 本次生效的单批上限（1..=100）
+    pub per_page: u32,
+    /// 是否可能存在后续页
+    pub has_more: bool,
+}
+
 /// GitHub Issue 完整详情（含正文与全部讨论评论）
 #[derive(Serialize, Deserialize, Debug, Clone, TS)]
 #[serde(rename_all = "camelCase")]
@@ -483,4 +513,89 @@ pub struct GitHubReleaseResult {
     pub html_url: String,
     pub draft: bool,
     pub prerelease: bool,
+}
+
+/// 后台 Git 仓库克隆任务生命周期状态
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename_all = "snake_case")]
+pub enum GitHubCloneStatus {
+    /// 正在执行克隆
+    Running,
+    /// 已收到取消指令，正在终止进程树并清理残留目录
+    Cancelling,
+    /// 克隆完成并已自动注册为项目
+    Completed,
+    /// 克隆失败（已自动清理半成品目录）
+    Failed,
+    /// 已被用户主动取消（已自动清理半成品目录）
+    Cancelled,
+}
+
+/// `git clone --progress` 标准执行阶段
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename_all = "snake_case")]
+pub enum GitHubClonePhase {
+    /// 初始化连接远程仓库
+    Preparing,
+    /// 统计对象（Enumerating / Counting objects）
+    Counting,
+    /// 远端压缩对象（Compressing objects）
+    Compressing,
+    /// 接收对象数据流（Receiving objects）
+    Receiving,
+    /// 解析增量（Resolving deltas）
+    Resolving,
+    /// 检出工作区文件（Updating / Checking out files）
+    Updating,
+    /// 克隆完毕，正在将本地目录注册为项目
+    Registering,
+    /// 全部完成
+    Done,
+}
+
+/// 后台 Git 克隆任务实时快照（命令返回值与 `github-clone-progress` 推送事件共享同一契约）
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitHubCloneTask {
+    /// 任务唯一标识
+    pub task_id: String,
+    /// 仓库/目标目录显示名（如 `Codewhale`）
+    pub repo_name: String,
+    /// 远程仓库地址（绝不携带访问令牌）
+    pub clone_url: String,
+    /// 克隆目标目录完整路径
+    pub target_dir: String,
+    /// 是否启用了浅克隆（`--depth=1`）
+    pub shallow: bool,
+    /// 当前任务状态
+    pub status: GitHubCloneStatus,
+    /// 当前克隆阶段
+    pub phase: GitHubClonePhase,
+    /// 当前阶段百分比（0..=100），无法确定百分比的阶段为 null
+    #[ts(optional = nullable)]
+    pub percent: Option<u8>,
+    /// 已接收体积文本（如 `42.30 MiB`）
+    #[ts(optional = nullable)]
+    pub transferred: Option<String>,
+    /// 实时下载速率文本（如 `8.15 MiB/s`）
+    #[ts(optional = nullable)]
+    pub speed: Option<String>,
+    /// 最近一行可读进度摘要
+    #[ts(optional = nullable)]
+    pub detail: Option<String>,
+    /// 失败时的错误原因
+    #[ts(optional = nullable)]
+    pub error: Option<String>,
+    /// 克隆成功并入库后的项目元数据
+    #[ts(optional = nullable)]
+    pub project: Option<ProjectMeta>,
+    /// 任务启动时间戳（Unix 毫秒，统一由后端生成）
+    #[ts(type = "number")]
+    pub started_at: i64,
+    /// 最近一次状态更新时间戳（Unix 毫秒）
+    #[ts(type = "number")]
+    pub updated_at: i64,
 }

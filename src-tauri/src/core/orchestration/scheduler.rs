@@ -80,6 +80,7 @@ impl TaskScheduler {
                     session_id: session_id.to_string(),
                     loop_count: None,
                     is_sub_agent: None,
+                    seq: crate::infra::types::events::next_timeline_seq(),
                 },
             );
         }
@@ -106,6 +107,7 @@ impl TaskScheduler {
                     task_id: task.id,
                     subject: task.subject.clone(),
                     session_id: session_id.to_string(),
+                    seq: crate::infra::types::events::next_timeline_seq(),
                 },
             );
             // 同步用户可见的 TODO 清单（任务图与 TODO 是同一批任务的两个视图）
@@ -248,6 +250,7 @@ impl TaskScheduler {
                             session_id: session_id.to_string(),
                             loop_count: None,
                             is_sub_agent: None,
+                            seq: crate::infra::types::events::next_timeline_seq(),
                         },
                     );
                 }
@@ -279,6 +282,7 @@ impl TaskScheduler {
                             task_id: task.id,
                             subject: task.subject.clone(),
                             session_id: session_id.to_string(),
+                            seq: crate::infra::types::events::next_timeline_seq(),
                         },
                     );
                     crate::core::orchestration::todo_sync::update_task_status(

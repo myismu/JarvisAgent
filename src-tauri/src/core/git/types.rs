@@ -84,13 +84,17 @@ pub struct GitFileChange {
     pub conflicted: bool,
 }
 
-/// 变更页完整快照（仓库摘要 + 文件变更明细）
+/// 变更页分页快照（仓库摘要 + 当前批次文件变更明细 + 截断/续载元信息）
 #[derive(Serialize, Deserialize, Debug, Clone, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(rename_all = "camelCase")]
 pub struct GitStatusResponse {
     pub summary: GitRepoSummary,
     pub files: Vec<GitFileChange>,
+    /// 命中当前筛选条件（无筛选时即全部未提交变更）的文件总数
+    pub total_matched: u32,
+    /// 是否还有后续未加载条目（供前端无限滚动自动续载）
+    pub has_more: bool,
 }
 
 /// 单文件 Unified Diff 响应
@@ -137,7 +141,7 @@ pub struct GitBranchItem {
     pub subject: String,
 }
 
-/// 仓库引用总览（本地分支、远程分支、标签）
+/// 仓库引用总览（本地分支全量返回，远程分支与标签按上限保护并附带真实总数）
 #[derive(Serialize, Deserialize, Debug, Clone, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(rename_all = "camelCase")]
@@ -145,6 +149,10 @@ pub struct GitRefsResponse {
     pub local_branches: Vec<GitBranchItem>,
     pub remote_branches: Vec<GitBranchItem>,
     pub tags: Vec<GitBranchItem>,
+    /// 仓库中远程跟踪分支的真实总数（用于大型开源项目截断提示）
+    pub remote_branches_total: u32,
+    /// 仓库中标签的真实总数（用于大型开源项目截断提示）
+    pub tags_total: u32,
 }
 
 /// 提交历史中的单条提交节点（含父哈希列表用于前端绘制 SVG 分支拓扑）
@@ -196,13 +204,17 @@ pub struct GitCommitFile {
     pub deletions: u32,
 }
 
-/// 单次提交完整详情（元信息 + 改动文件列表）
+/// 单次提交完整详情（元信息 + 受上限保护的改动文件列表）
 #[derive(Serialize, Deserialize, Debug, Clone, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(rename_all = "camelCase")]
 pub struct GitCommitDetail {
     pub commit: GitLogCommit,
     pub files: Vec<GitCommitFile>,
+    /// 该次提交实际涉及的改动文件总数
+    pub total_files: u32,
+    /// 是否因单次大提交文件数超过上限而做了截断保护
+    pub files_truncated: bool,
 }
 
 /// Git 提交者身份写入作用域（全局默认或仅当前仓库）

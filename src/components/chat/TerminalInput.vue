@@ -25,7 +25,13 @@ import { listenTyped, saveConfig } from '../../api';
 import ConfirmModal from '../common/ConfirmModal.vue';
 import CacheHitTooltip from './CacheHitTooltip.vue';
 import McpPromptPickerModal from './McpPromptPickerModal.vue';
+import ModelSelectorMenu from './ModelSelectorMenu.vue';
+import type { SettingsTabId } from '../settings/SettingsPanel.vue';
 import type { AgentApprovalMode, AgentUserMode, AgentWorkMode } from '../../types';
+
+const emit = defineEmits<{
+  (e: 'open-settings', tab?: SettingsTabId): void;
+}>();
 
 const { t } = useI18n();
 const session = useSessionStore();
@@ -91,7 +97,6 @@ const {
   appConfig,
   agentModel,
   showProfileMenu,
-  profileMenuRef,
   showProfileCacheWarning,
   pendingProfileId,
   retiredSwitchNotice,
@@ -102,12 +107,12 @@ const {
   activeProfileBadge,
   hoveredProfile,
   hoveredProfileId,
-  submenuTopPx,
   hoveredContextWindowOptions,
   hoveredContextWindowLabel,
   hoveredThinkingEffortValues,
   isHoveredActiveProfile,
   hasHoveredSubmenuContent,
+  getProfileRowMeta,
   isHoveredContextActive,
   isHoveredEffortActive,
   onProfileItemEnter,
@@ -125,6 +130,20 @@ const {
   confirmSwitchProfile,
   openProfileMenuLayout,
 } = useProfileSwitcher();
+
+const handleToggleProfileMenu = () => {
+  showWorkModeMenu.value = false;
+  showOptionsMenu.value = false;
+  showProfileMenu.value = !showProfileMenu.value;
+  if (showProfileMenu.value) {
+    void openProfileMenuLayout();
+  }
+};
+
+const handleOpenPresetsFromModelMenu = () => {
+  showProfileMenu.value = false;
+  emit('open-settings', 'presets');
+};
 
 // ── 图片/媒体附件与压缩管线 ──
 const {
@@ -219,6 +238,12 @@ const closeMenuOnOutsideClick = (e: MouseEvent) => {
   if (!target.closest('.options-selector')) showOptionsMenu.value = false;
 };
 
+const closeMenuOnEscape = (e: KeyboardEvent) => {
+  if (e.key !== 'Escape') return;
+  if (showWorkModeMenu.value) showWorkModeMenu.value = false;
+  if (showOptionsMenu.value) showOptionsMenu.value = false;
+};
+
 let unlistenDragDrop: (() => void) | null = null;
 let unlistenConfig: UnlistenFn | null = null;
 let unlistenWorkMode: UnlistenFn | null = null;
@@ -271,6 +296,7 @@ onMounted(async () => {
   }
 
   document.addEventListener('click', closeMenuOnOutsideClick);
+  window.addEventListener('keydown', closeMenuOnEscape);
 
   const appWindow = getCurrentWindow();
   unlistenDragDrop = await appWindow.onDragDropEvent((event) => {
@@ -306,6 +332,7 @@ onUnmounted(() => {
 
 onBeforeUnmount(() => {
   document.removeEventListener('click', closeMenuOnOutsideClick);
+  window.removeEventListener('keydown', closeMenuOnEscape);
   inputAreaObserver?.disconnect();
   inputAreaObserver = null;
   document.documentElement.style.removeProperty('--input-area-height');
@@ -485,129 +512,95 @@ const handleRecallEdit = async () => {
 
       <!-- 底部极简工具栏：左侧仅留高频（模型 + 工作模式），右侧收纳会话选项上拉面板与发送键 -->
       <div class="input-toolbar">
-        <div class="profile-selector">
-          <button
-            class="profile-btn"
-            @click="showWorkModeMenu = false; showOptionsMenu = false; showProfileMenu = !showProfileMenu; showProfileMenu && openProfileMenuLayout()"
-          >
-            <span>{{ appConfig?.profiles.find((p) => p.id === appConfig?.activeProfileId)?.name || t('input.selectModel') }}</span>
-            <span v-if="activeProfileBadge" class="profile-btn-badge">{{ activeProfileBadge }}</span>
-            <svg viewBox="0 0 24 24" width="11" height="11" stroke="currentColor" stroke-width="2" fill="none"><polyline points="6 9 12 15 18 9"></polyline></svg>
-          </button>
-
-          <div v-if="showProfileMenu" class="profile-menu-shell" @mouseleave="scheduleSubmenuClose">
-            <div class="profile-menu" ref="profileMenuRef">
-              <div
-                v-for="profile in appConfig?.profiles"
-                :key="profile.id"
-                class="profile-menu-item"
-                :class="{
-                  active: appConfig?.activeProfileId === profile.id,
-                  hovered: hoveredProfileId === profile.id
-                }"
-                @mouseenter="onProfileItemEnter(profile.id, $event)"
-                @click="switchProfile(profile.id)"
-              >
-                <div class="profile-menu-name">{{ profile.name }}</div>
-                <div class="profile-menu-model">{{ profile.config.mainModel }}</div>
-                <svg class="profile-item-arrow" viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2" fill="none" aria-hidden="true">
-                  <polyline points="9 6 15 12 9 18"></polyline>
-                </svg>
-              </div>
-            </div>
-
-            <!-- 悬停右侧级联子面板：展示被悬停模型的官方上下文窗口与思考强度（厂商原文） -->
-            <div
-              v-if="hoveredProfile && hasHoveredSubmenuContent"
-              class="profile-submenu"
-              :style="{ top: `${submenuTopPx}px` }"
-              @mouseenter="cancelSubmenuClose"
-              @mouseleave="scheduleSubmenuClose"
-              @click.stop
-            >
-              <!-- 1. 上下文窗口：有官方分档时显示分段切换，无分档时只读展示 -->
-              <div v-if="hoveredContextWindowOptions.length > 0" class="profile-control-block">
-                <div class="profile-control-header">
-                  <span class="profile-control-label">{{ t('input.contextWindowLabel') }}</span>
-                </div>
-                <div class="profile-control-segmented">
-                  <button
-                    v-for="opt in hoveredContextWindowOptions"
-                    :key="String(opt.value)"
-                    type="button"
-                    class="profile-seg-btn"
-                    :class="{ active: isHoveredContextActive(opt.value) }"
-                    @click="selectHoveredContextWindow(opt.value)"
-                  >
-                    {{ opt.label }}
-                  </button>
-                </div>
-              </div>
-              <div v-else-if="hoveredContextWindowLabel" class="profile-control-readonly">
-                <span class="profile-control-label">{{ t('input.contextWindowLabel') }}</span>
-                <span class="profile-control-value">{{ hoveredContextWindowLabel }}</span>
-              </div>
-
-              <!-- 2. 思考强度：按被悬停模型注册表 thinkingEffortValues 动态渲染厂商原文 -->
-              <div
-                v-if="hoveredThinkingEffortValues.length > 0"
-                class="profile-control-block"
-                :class="{ 'is-disabled': isHoveredActiveProfile && !isThinkingActive && !isThinkingForced }"
-              >
-                <div class="profile-control-header">
-                  <span class="profile-control-label">{{ t('input.thinkingEffortLabel') }}</span>
-                </div>
-                <div class="profile-control-segmented">
-                  <button
-                    type="button"
-                    class="profile-seg-btn"
-                    :class="{ active: isHoveredEffortActive(null) }"
-                    :disabled="isHoveredActiveProfile && !isThinkingActive && !isThinkingForced"
-                    @click="selectHoveredThinkingEffort(null)"
-                  >
-                    {{ t('input.effortDefault') }}
-                  </button>
-                  <button
-                    v-for="level in hoveredThinkingEffortValues"
-                    :key="level"
-                    type="button"
-                    class="profile-seg-btn"
-                    :class="{ active: isHoveredEffortActive(level) }"
-                    :disabled="isHoveredActiveProfile && !isThinkingActive && !isThinkingForced"
-                    @click="selectHoveredThinkingEffort(level)"
-                  >
-                    {{ level }}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+        <ModelSelectorMenu
+          :open="showProfileMenu"
+          :profiles="appConfig?.profiles ?? []"
+          :active-profile-id="appConfig?.activeProfileId ?? null"
+          :active-badge="activeProfileBadge"
+          :hovered-profile="hoveredProfile"
+          :hovered-profile-id="hoveredProfileId"
+          :hovered-context-window-options="hoveredContextWindowOptions"
+          :hovered-context-window-label="hoveredContextWindowLabel"
+          :hovered-thinking-effort-values="hoveredThinkingEffortValues"
+          :is-hovered-active-profile="isHoveredActiveProfile"
+          :has-hovered-submenu-content="hasHoveredSubmenuContent"
+          :is-thinking-active="isThinkingActive"
+          :is-thinking-forced="isThinkingForced"
+          :get-profile-row-meta="getProfileRowMeta"
+          :is-hovered-context-active="isHoveredContextActive"
+          :is-hovered-effort-active="isHoveredEffortActive"
+          @toggle="handleToggleProfileMenu"
+          @close="showProfileMenu = false"
+          @select-profile="switchProfile"
+          @hover-profile="onProfileItemEnter"
+          @cancel-submenu-close="cancelSubmenuClose"
+          @schedule-submenu-close="scheduleSubmenuClose"
+          @select-context-window="selectHoveredContextWindow"
+          @select-thinking-effort="selectHoveredThinkingEffort"
+          @open-presets="handleOpenPresetsFromModelMenu"
+        />
 
         <!-- 工作模式：编辑（直接干）/ 规划（先出方案），高频入口留在明面 -->
         <div class="work-mode-selector">
           <button
+            type="button"
             class="work-mode-btn"
+            :class="{ open: showWorkModeMenu }"
+            :aria-expanded="showWorkModeMenu"
+            aria-haspopup="menu"
             @click="showProfileMenu = false; showOptionsMenu = false; showWorkModeMenu = !showWorkModeMenu"
           >
             <span class="work-mode-label">{{ t('settings.general.' + currentWorkMode) }}</span>
-            <svg viewBox="0 0 24 24" width="10" height="10" stroke="currentColor" stroke-width="2" fill="none"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            <svg
+              class="work-mode-caret"
+              :class="{ open: showWorkModeMenu }"
+              viewBox="0 0 24 24"
+              width="12"
+              height="12"
+              stroke="currentColor"
+              stroke-width="1.9"
+              fill="none"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
           </button>
 
-          <div v-if="showWorkModeMenu" class="work-mode-menu">
+          <div v-if="showWorkModeMenu" class="work-mode-menu" role="menu">
             <div class="work-mode-menu-inner">
-              <div
+              <div class="work-mode-menu-header">{{ t('settings.general.workMode') }}</div>
+              <button
                 v-for="mode in (['edit', 'plan'] as AgentUserMode[])"
                 :key="mode"
+                type="button"
+                role="menuitemradio"
+                :aria-checked="currentWorkMode === mode"
                 class="work-mode-menu-item"
                 :class="{ active: currentWorkMode === mode }"
                 @click="applyWorkMode(mode)"
               >
-                <div class="work-mode-menu-text">
-                  <div class="work-mode-menu-name">{{ t('settings.general.' + mode) }}</div>
-                  <div class="work-mode-menu-desc">{{ t('settings.general.' + mode + 'DescShort') }}</div>
-                </div>
-              </div>
+                <span class="work-mode-menu-text">
+                  <span class="work-mode-menu-name">{{ t('settings.general.' + mode) }}</span>
+                  <span class="work-mode-menu-desc">{{ t('settings.general.' + mode + 'DescShort') }}</span>
+                </span>
+                <svg
+                  v-if="currentWorkMode === mode"
+                  class="work-mode-check"
+                  viewBox="0 0 24 24"
+                  width="13"
+                  height="13"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  fill="none"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <polyline points="20 6 9 17 4 12" />
+                </svg>
+              </button>
             </div>
           </div>
         </div>
@@ -906,234 +899,9 @@ const handleRecallEdit = async () => {
   gap: 4px;
 }
 
-.profile-selector {
-  position: relative;
-}
-
-.profile-btn {
-  height: 28px;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--radius-md);
-  color: var(--text-main);
-  padding: 0 9px;
-  font-size: 0.8rem;
-  font-weight: 600;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  cursor: pointer;
-  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
-}
-
-.profile-btn:hover {
-  background: var(--surface-1);
-  border-color: transparent;
-}
-
-.profile-menu-shell {
-  position: absolute;
-  bottom: calc(100% + 12px);
-  left: 0;
-  z-index: 100;
-  animation: popIn var(--transition-fast);
-}
-
-.profile-menu {
-  position: relative;
-  background: var(--surface-strong);
-  border: 1px solid color-mix(in srgb, var(--text-muted) 22%, transparent);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-lg);
-  min-width: 240px;
-  /* 预设过多时不再无限向上撑高，改为在菜单内部滚动。
-     取 min() 双保险：绝对高度上限 340px（约 4.5 项，暗示"下面还有"），
-     同时不超过视口 55%，避免小窗口里菜单顶到窗口外被裁掉。 */
-  max-height: min(340px, 55vh);
-  overflow-y: auto;
-  overflow-x: hidden;
-  overscroll-behavior: contain; /* 滚到底不把滚动传给聊天区 */
-  scrollbar-gutter: stable;     /* 有无滚动条时宽度不跳 */
-  padding: 8px;
-}
-
-.profile-submenu {
-  position: absolute;
-  left: calc(100% + 6px);
-  top: 0;
-  min-width: 220px;
-  max-width: 300px;
-  background: var(--surface-strong);
-  border: 1px solid color-mix(in srgb, var(--text-muted) 22%, transparent);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-lg);
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  z-index: 101;
-}
-
-.profile-item-arrow {
-  position: absolute;
-  right: 10px;
-  top: 50%;
-  transform: translateY(-50%);
-  color: var(--text-muted);
-  opacity: 0.45;
-  transition: opacity var(--transition-fast), transform var(--transition-fast);
-}
-
-.profile-menu-item:hover .profile-item-arrow,
-.profile-menu-item.hovered .profile-item-arrow {
-  opacity: 0.9;
-  transform: translate(2px, -50%);
-}
-
 @keyframes popIn {
   from { opacity: 0; transform: translateY(8px) scale(0.96); }
   to { opacity: 1; transform: translateY(0) scale(1); }
-}
-
-.profile-menu-item {
-  position: relative;
-  padding: 10px 32px 10px 14px;
-  cursor: pointer;
-  border-bottom: 1px solid color-mix(in srgb, var(--text-muted) 12%, transparent);
-  transition: background var(--transition-fast);
-  border-radius: var(--radius-md);
-  margin-bottom: 2px;
-}
-
-.profile-menu-item:last-child {
-  border-bottom: none;
-  margin-bottom: 0;
-}
-
-.profile-menu-item:hover {
-  background: color-mix(in srgb, var(--text-muted) 8%, transparent);
-}
-
-.profile-menu-item.active {
-  background: color-mix(in srgb, var(--accent-blue) 10%, transparent);
-  border: 1px solid color-mix(in srgb, var(--accent-blue) 32%, transparent);
-}
-
-.profile-menu-item.active .profile-menu-name {
-  color: var(--accent-blue);
-}
-
-.profile-menu-name {
-  font-size: 0.85rem;
-  font-weight: 600;
-  color: var(--text-main);
-  margin-bottom: 4px;
-}
-
-.profile-menu-model {
-  font-size: 0.75rem;
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.profile-btn-badge {
-  font-size: 0.7rem;
-  font-weight: 500;
-  font-family: var(--font-mono);
-  color: var(--accent-blue);
-  background: color-mix(in srgb, var(--accent-blue) 10%, transparent);
-  padding: 1px 6px;
-  border-radius: 999px;
-  line-height: 1.4;
-}
-
-.profile-menu-controls {
-  margin-top: 6px;
-  padding: 8px 6px 2px;
-  border-top: 1px solid color-mix(in srgb, var(--text-muted) 16%, transparent);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.profile-control-block {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.profile-control-block.is-disabled {
-  opacity: 0.48;
-}
-
-.profile-control-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.profile-control-readonly {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 2px 2px;
-}
-
-.profile-control-label {
-  font-size: 0.72rem;
-  font-weight: 500;
-  color: var(--text-muted);
-}
-
-.profile-control-value {
-  font-size: 0.74rem;
-  font-weight: 600;
-  font-family: var(--font-mono);
-  color: var(--text-main);
-}
-
-.profile-control-segmented {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  background: color-mix(in srgb, var(--text-muted) 8%, transparent);
-  padding: 3px;
-  border-radius: var(--radius-md);
-}
-
-.profile-seg-btn {
-  flex: 1 1 auto;
-  min-width: 38px;
-  height: 24px;
-  padding: 0 7px;
-  border: none;
-  border-radius: calc(var(--radius-md) - 2px);
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 0.73rem;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
-  white-space: nowrap;
-}
-
-.profile-seg-btn:hover:not(:disabled) {
-  color: var(--text-main);
-  background: color-mix(in srgb, var(--text-muted) 10%, transparent);
-}
-
-.profile-seg-btn.active {
-  background: var(--surface-strong);
-  color: var(--accent-blue);
-  font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
-}
-
-.profile-seg-btn:disabled {
-  cursor: not-allowed;
 }
 
 .toolbar-right {
@@ -1287,151 +1055,128 @@ const handleRecallEdit = async () => {
   border: 1px solid transparent;
   border-radius: var(--radius-md);
   color: var(--text-soft);
-  padding: 0 9px;
-  font-size: 0.78rem;
+  padding: 0 8px;
+  font-size: 0.8rem;
   font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: 5px;
   cursor: pointer;
-  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+  transition: background var(--transition-fast), color var(--transition-fast);
 }
 
-.work-mode-btn:hover {
+.work-mode-btn:hover,
+.work-mode-btn.open {
   background: var(--surface-1);
-  border-color: transparent;
   color: var(--text-main);
-}
-
-.work-mode-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-.work-mode-dot.chat { background: var(--text-muted); }
-.work-mode-dot.edit { background: var(--text-muted); }
-.work-mode-dot.plan { background: var(--text-muted); }
-.work-mode-dot.readonly { background: var(--text-muted); }
-.work-mode-dot.request_approval { background: var(--text-muted); }
-.work-mode-dot.auto_approve { background: var(--text-muted); }
-.work-mode-dot.full_approve { background: var(--surface-danger); }
-/* 完全批准是危险选项：标题用警示红，与普通档位区分 */
-.work-mode-menu-name.is-danger,
-.work-mode-label.is-danger {
-  color: var(--surface-danger);
-}
-
-.work-mode-btn.readonly {
-  border-color: var(--glass-border);
-}
-
-.work-mode-menu-hint {
-  font-size: 0.68rem;
-  color: var(--text-muted);
-  padding: 4px 14px 2px;
 }
 
 .work-mode-label {
   white-space: nowrap;
 }
 
+.work-mode-caret {
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: transform var(--transition-fast), color var(--transition-fast);
+}
+
+.work-mode-btn:hover .work-mode-caret,
+.work-mode-btn.open .work-mode-caret {
+  color: var(--text-main);
+}
+
+.work-mode-caret.open {
+  transform: rotate(180deg);
+}
+
+/* 与 ModelSelectorMenu 保持同一套紧凑卡片视觉口径 */
 .work-mode-menu {
   position: absolute;
-  bottom: calc(100% + 12px);
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 100;
-  min-width: 200px;
+  bottom: calc(100% + 10px);
+  left: 0;
+  z-index: 120;
+  min-width: 196px;
 }
 
 .work-mode-menu-inner {
-  background: var(--surface-strong);
-  border: 1px solid color-mix(in srgb, var(--text-muted) 22%, transparent);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-lg);
+  background: var(--surface-overlay);
+  border: 1px solid color-mix(in srgb, var(--border-color) 80%, transparent);
+  border-radius: 11px;
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.08),
+    0 1px 4px rgba(0, 0, 0, 0.04);
   overflow: hidden;
-  animation: popIn var(--transition-fast);
-  padding: 8px;
+  animation: popIn 140ms cubic-bezier(0.2, 0, 0, 1);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+}
+
+:global(body.dark-mode) .work-mode-menu-inner {
+  box-shadow:
+    0 14px 34px rgba(0, 0, 0, 0.44),
+    0 2px 8px rgba(0, 0, 0, 0.24);
+}
+
+.work-mode-menu-header {
+  padding: 5px 8px 3px;
+  font-size: 0.74rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  user-select: none;
 }
 
 .work-mode-menu-item {
+  width: 100%;
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 10px;
-  padding: 10px 14px;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-main);
+  font-family: inherit;
+  text-align: left;
   cursor: pointer;
   transition: background var(--transition-fast);
-  border-radius: var(--radius-md);
-  margin-bottom: 2px;
-}
-
-.work-mode-menu-item:last-child {
-  margin-bottom: 0;
 }
 
 .work-mode-menu-item:hover {
-  background: color-mix(in srgb, var(--accent-blue) 10%, transparent);
-}
-
-.work-mode-menu-item.active {
-  background: color-mix(in srgb, var(--accent-blue) 12%, transparent);
+  background: var(--surface-1);
 }
 
 .work-mode-menu-text {
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
 
 .work-mode-menu-name {
-  font-size: 0.85rem;
-  font-weight: 600;
+  font-size: 0.8125rem;
+  font-weight: 400;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
   color: var(--text-main);
 }
 
+.work-mode-menu-item.active .work-mode-menu-name {
+  font-weight: 500;
+}
+
 .work-mode-menu-desc {
-  font-size: 0.7rem;
+  font-size: 0.71rem;
+  font-weight: 400;
+  line-height: 1.35;
   color: var(--text-muted);
-  margin-top: 2px;
+  margin-top: 1px;
 }
 
-.work-mode-menu-sep {
-  height: 1px;
-  margin: 6px 8px;
-  background: color-mix(in srgb, var(--text-muted) 22%, transparent);
-}
-
-.work-mode-menu-item.readonly-item .work-mode-menu-text {
-  flex: 1;
-}
-
-.work-mode-switch {
-  width: 30px;
-  height: 17px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--text-muted) 35%, transparent);
-  display: inline-flex;
-  align-items: center;
-  padding: 2px;
+.work-mode-check {
+  color: var(--text-main);
   flex-shrink: 0;
-  transition: background var(--transition-fast);
-}
-
-.work-mode-switch.on {
-  background: var(--accent-blue);
-}
-
-.work-mode-switch-knob {
-  width: 13px;
-  height: 13px;
-  border-radius: 50%;
-  background: #fff;
-  transition: transform var(--transition-fast);
-}
-
-.work-mode-switch.on .work-mode-switch-knob {
-  transform: translateX(13px);
 }
 
 .input-row {

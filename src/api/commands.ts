@@ -37,15 +37,18 @@ import type {
   GitCommitMessageDraft,
   GitDiffResponse,
   GitHubAuthState,
+  GitHubCloneTask,
   GitHubDeviceFlowView,
   GitHubFailedJobLog,
   GitHubInlineReviewComment,
   GitHubIssueDetail,
   GitHubIssueDraft,
   GitHubIssueLabel,
+  GitHubIssuePage,
   GitHubIssueSummary,
   GitHubPrDetail,
   GitHubPrDraft,
+  GitHubPrPage,
   GitHubPrSummary,
   GitHubPublishResult,
   GitHubReleaseNotesDraft,
@@ -523,12 +526,23 @@ export interface CommandMap {
     args: { workingDir: string; name: string; email: string; scope: GitIdentityScope };
     result: GitIdentity;
   };
-  git_status: { args: { workingDir: string }; result: GitStatusResponse };
+  git_status: {
+    args: {
+      workingDir: string;
+      limit?: number | null;
+      offset?: number | null;
+      search?: string | null;
+    };
+    result: GitStatusResponse;
+  };
   git_working_diff: {
     args: { workingDir: string; path: string; staged: boolean; untracked: boolean };
     result: GitDiffResponse;
   };
-  git_refs: { args: { workingDir: string }; result: GitRefsResponse };
+  git_refs: {
+    args: { workingDir: string; remoteLimit?: number | null; tagLimit?: number | null };
+    result: GitRefsResponse;
+  };
   git_log: {
     args: {
       workingDir: string;
@@ -539,7 +553,10 @@ export interface CommandMap {
     };
     result: GitLogResponse;
   };
-  git_commit_detail: { args: { workingDir: string; hash: string }; result: GitCommitDetail };
+  git_commit_detail: {
+    args: { workingDir: string; hash: string; fileLimit?: number | null };
+    result: GitCommitDetail;
+  };
   git_commit_file_diff: {
     args: { workingDir: string; hash: string; path: string };
     result: GitDiffResponse;
@@ -637,9 +654,30 @@ export interface CommandMap {
     args: { query?: string | null; page?: number | null; perPage?: number | null };
     result: GitHubRepoItem[];
   };
-  github_clone_repo: {
-    args: { cloneUrl: string; parentDir: string; folderName?: string | null };
-    result: ProjectMeta;
+  github_start_clone: {
+    args: {
+      cloneUrl: string;
+      parentDir: string;
+      folderName?: string | null;
+      shallow?: boolean | null;
+    };
+    result: GitHubCloneTask;
+  };
+  github_cancel_clone: {
+    args: { taskId: string };
+    result: GitHubCloneTask;
+  };
+  github_list_clone_tasks: {
+    args: undefined;
+    result: GitHubCloneTask[];
+  };
+  github_dismiss_clone_task: {
+    args: { taskId: string };
+    result: boolean;
+  };
+  github_clear_finished_clone_tasks: {
+    args: undefined;
+    result: number;
   };
   github_open_url: { args: { url: string }; result: void };
   github_parse_repo_from_dir: {
@@ -662,8 +700,13 @@ export interface CommandMap {
     result: GitHubPrSummary;
   };
   github_list_prs: {
-    args: { scope: string; repoFullName?: string | null };
-    result: GitHubPrSummary[];
+    args: {
+      scope: string;
+      repoFullName?: string | null;
+      page?: number | null;
+      perPage?: number | null;
+    };
+    result: GitHubPrPage;
   };
   github_get_pr_detail: {
     args: { owner: string; repo: string; number: number };
@@ -685,8 +728,15 @@ export interface CommandMap {
     result: void;
   };
   github_list_issues: {
-    args: { owner: string; repo: string; state?: string | null; assignee?: string | null };
-    result: GitHubIssueSummary[];
+    args: {
+      owner: string;
+      repo: string;
+      state?: string | null;
+      assignee?: string | null;
+      page?: number | null;
+      perPage?: number | null;
+    };
+    result: GitHubIssuePage;
   };
   github_get_issue_detail: {
     args: { owner: string; repo: string; number: number };

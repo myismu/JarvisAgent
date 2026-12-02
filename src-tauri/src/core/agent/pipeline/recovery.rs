@@ -477,6 +477,7 @@ impl PipelineState {
                 session_id: self.sid.clone(),
                 loop_count: Some(self.total_loop_count + 1),
                 is_sub_agent: None,
+                seq: crate::infra::types::events::next_timeline_seq(),
             },
         );
         // 弹权限确认：允许 → 继续并重置本轮计数；超时/拒绝 → 置可续跑标记
@@ -503,6 +504,7 @@ impl PipelineState {
                     session_id: self.sid.clone(),
                     loop_count: Some(self.total_loop_count + 1),
                     is_sub_agent: None,
+                    seq: crate::infra::types::events::next_timeline_seq(),
                 },
             );
             true

@@ -8,6 +8,7 @@
 //! - `run_git_output()`: 执行 Git 命令并返回原始 `Output`（供 `git merge` 等需检查非零退出码的场景）
 //! - `run_git_raw()`: 执行 Git 命令并返回原始字节（供 `-z` NUL 分隔输出解析）
 //! - `run_git_network()` / `run_git_network_with_token()`: 执行远程网络同步命令，自动适配 Windows 原生 OpenSSH 与 GitHub HTTPS 临时安全凭据
+//! - `build_tokio_git_network_command()`: 构造可流式读取 stderr 与中途取消的异步网络 `git` 命令（供后台克隆进度推送使用）
 //! - `resolve_repo_root()` / `resolve_primary_remote_url()`: 探测仓库根目录与主远程 URL
 //! - `is_github_https_url()` / `build_github_auth_env()`: GitHub HTTPS URL 精确匹配与零落盘环境变量认证构造
 //!
@@ -205,6 +206,37 @@ pub fn run_git_network_with_token(
     } else {
         Ok(stderr)
     }
+}
+
+/// 构造支持异步流式读取进度与随时中止的远程网络 `git` 命令（与 `run_git_network_with_token` 共享完全一致的编码、SSH 与临时令牌策略）
+pub fn build_tokio_git_network_command(
+    cwd: &Path,
+    args: &[&str],
+    github_token: Option<&str>,
+) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.current_dir(cwd);
+    cmd.arg("-c").arg("core.quotepath=false");
+    cmd.env("LANG", "C.UTF-8");
+    cmd.env("LC_ALL", "C.UTF-8");
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
+
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let native_ssh = "C:/Windows/System32/OpenSSH/ssh.exe";
+        if Path::new(native_ssh).exists() {
+            cmd.arg("-c").arg(format!("core.sshCommand={}", native_ssh));
+        }
+    }
+
+    if let Some(tok) = github_token.map(str::trim).filter(|s| !s.is_empty()) {
+        for (k, v) in build_github_auth_env(tok) {
+            cmd.env(k, v);
+        }
+    }
+    cmd.args(args);
+    cmd
 }
 
 /// 执行 Git 远程网络命令（push / pull / fetch）：

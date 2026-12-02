@@ -75,6 +75,16 @@ async function handleInlineGitHubLogin() {
   }
 }
 
+async function handleRefreshGitHubProfile() {
+  localError.value = '';
+  try {
+    await github.refreshProfile();
+    syncGitHubEmailChoice();
+  } catch (err) {
+    localError.value = extractCommandErrorMessage(err);
+  }
+}
+
 async function handleCopyDeviceCode() {
   const code = github.pendingFlow?.userCode;
   if (!code) return;
@@ -300,6 +310,22 @@ async function handleSubmit() {
                   </option>
                 </select>
               </template>
+
+              <div v-else-if="github.loggedIn" class="gh-quick-row">
+                <span class="gh-quick-hint">{{ t('github.quickFillProfileMissingHint') }}</span>
+                <button
+                  type="button"
+                  class="gh-mini-btn primary"
+                  :disabled="saving || !!github.busyAction"
+                  @click="handleRefreshGitHubProfile"
+                >
+                  {{
+                    github.busyAction === 'refreshProfile'
+                      ? t('common.processing')
+                      : t('github.syncProfileNowBtn')
+                  }}
+                </button>
+              </div>
 
               <template v-else-if="github.pendingFlow">
                 <div class="gh-flow-line">

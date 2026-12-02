@@ -128,6 +128,7 @@ pub(super) async fn run_subagent_tool_batch(
                             session_id: ctx.session_id.to_string(),
                             loop_count: None,
                             is_sub_agent: Some(true),
+                            seq: crate::infra::types::events::next_timeline_seq(),
                         },
                     );
                 }
@@ -141,6 +142,7 @@ pub(super) async fn run_subagent_tool_batch(
                         session_id: ctx.session_id.to_string(),
                         loop_count: None,
                         is_sub_agent: Some(true),
+                        seq: crate::infra::types::events::next_timeline_seq(),
                     },
                 );
 
@@ -202,6 +204,7 @@ pub(super) async fn run_subagent_tool_batch(
                         session_id: ctx.session_id.to_string(),
                         loop_count: None,
                         is_sub_agent: Some(true),
+                        seq: crate::infra::types::events::next_timeline_seq(),
                     },
                 );
                 SubAgentMonitor::record_tool_result(
