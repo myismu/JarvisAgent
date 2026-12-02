@@ -18,9 +18,11 @@ use crate::infra::types::models::{Message, MessageSource, SessionContextSnapshot
 use rusqlite::{params, types::Value, OptionalExtension, Row};
 use std::collections::HashMap;
 
+#[cfg(test)]
+use super::branches::resolve_branch_ancestor_segments_in;
 use super::branches::{
     build_branch_filter_sql, get_current_branch_in, load_branch_memory_json_in,
-    resolve_branch_ancestor_segments_in, resolve_current_branch_ancestor_segments_in,
+    resolve_current_branch_ancestor_segments_in,
 };
 #[derive(Debug, Clone)]
 pub struct StoredSessionMessage {
@@ -229,6 +231,7 @@ pub(super) fn list_visible_session_messages_in(
 }
 
 /// 按指定分支的祖先链查询全部可见消息（connection 版本）。
+#[cfg(test)]
 pub(super) fn list_visible_session_messages_for_branch_in(
     conn: &rusqlite::Connection,
     session_id: &str,
