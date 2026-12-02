@@ -24,11 +24,13 @@ import {
   sandboxPublish,
   snapshotCreate,
   snapshotCreateBranch,
+  snapshotDeleteBranch,
   snapshotGetCurrent,
   snapshotGetDetail,
   snapshotGetSummaries,
   snapshotGetTreeView,
   snapshotRollback,
+  snapshotCheckout,
   snapshotSwitchBranch,
 } from "../api";
 import type {
@@ -120,8 +122,19 @@ export class SnapshotTimelineService {
     this.treeCache = null;
   }
 
+  async deleteBranch(branchName: string, targetDir?: string | null): Promise<void> {
+    await snapshotDeleteBranch(this.sessionId, branchName, targetDir);
+    this.treeCache = null;
+  }
+
   async rollback(snapshotId: string, targetDir: string): Promise<void> {
     await snapshotRollback(this.sessionId, snapshotId, targetDir);
+    this.treeCache = null;
+  }
+
+  /** 切换到任意快照节点（支持前进、后退与跨分支切换工作区文件） */
+  async checkout(snapshotId: string, targetDir: string): Promise<void> {
+    await snapshotCheckout(this.sessionId, snapshotId, targetDir);
     this.treeCache = null;
   }
 

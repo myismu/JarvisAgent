@@ -412,7 +412,15 @@ export interface CommandMap {
     result: void;
   };
   snapshot_switch_branch: { args: { sessionId: string; branchName: string }; result: void };
+  snapshot_delete_branch: {
+    args: { sessionId: string; branchName: string; targetDir?: string | null };
+    result: void;
+  };
   snapshot_rollback: {
+    args: { sessionId: string; snapshotId: string; targetDir: string };
+    result: Workspace;
+  };
+  snapshot_checkout: {
     args: { sessionId: string; snapshotId: string; targetDir: string };
     result: Workspace;
   };

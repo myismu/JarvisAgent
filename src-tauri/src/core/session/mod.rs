@@ -1298,6 +1298,59 @@ pub fn session_message_stats(session_id: &str) -> Result<(i64, Option<i64>), Str
     repository::session_message_stats(session_id)
 }
 
+/// 获取会话当前活跃分支名称（默认 `"main"`）
+pub fn get_current_branch(session_id: &str) -> Result<String, String> {
+    repository::get_current_branch(session_id)
+}
+
+/// 切换会话当前活跃分支名称（仅更新数据库列；完整三位一体切换由分支编排服务负责）
+pub fn set_current_branch(session_id: &str, branch_name: &str) -> Result<(), String> {
+    repository::set_current_branch(session_id, branch_name)
+}
+
+/// 列出指定会话的全部分支元数据
+pub fn list_session_branches(session_id: &str) -> Result<Vec<repository::SessionBranchMeta>, String> {
+    repository::list_session_branches(session_id)
+}
+
+/// 查询指定分支的元数据
+pub fn get_session_branch(
+    session_id: &str,
+    branch_name: &str,
+) -> Result<Option<repository::SessionBranchMeta>, String> {
+    repository::get_session_branch(session_id, branch_name)
+}
+
+/// 写入或更新分支元数据
+pub fn upsert_session_branch(meta: &repository::SessionBranchMeta) -> Result<(), String> {
+    repository::upsert_session_branch(meta)
+}
+
+/// 删除指定分支的元数据、专属对话消息与对应分支记忆（禁止删除 `main`），返回父分支名称
+pub fn delete_session_branch(session_id: &str, branch_name: &str) -> Result<String, String> {
+    repository::delete_session_branch(session_id, branch_name)
+}
+
+/// 写入或更新指定分支的 AI 记忆
+pub fn upsert_branch_memory(
+    session_id: &str,
+    branch_name: &str,
+    memory: &SessionMemory,
+    updated_at: u64,
+) -> Result<(), String> {
+    repository::upsert_branch_memory(session_id, branch_name, memory, updated_at)
+}
+
+/// 深拷贝源分支的 AI 记忆到目标分支
+pub fn copy_branch_memory(
+    session_id: &str,
+    from_branch: &str,
+    to_branch: &str,
+    now: u64,
+) -> Result<bool, String> {
+    repository::copy_branch_memory(session_id, from_branch, to_branch, now)
+}
+
 /// 广播「会话消息集合发生变化」。
 ///
 /// 只在**可见消息条数或最新 seq 真的变了**时才发事件：同一轮里落库可能发生多次

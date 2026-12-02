@@ -12,6 +12,7 @@
 //! - Internal: `messages`, `projects`, `sessions`, `usage`
 //! - External: `rusqlite`
 
+mod branches;
 mod messages;
 mod projects;
 mod sessions;
@@ -19,6 +20,13 @@ mod usage;
 
 #[cfg(test)]
 mod tests;
+
+pub use branches::{
+    compute_branch_ancestor_segments, copy_branch_memory, delete_session_branch,
+    get_current_branch, get_session_branch, list_session_branches, normalize_branch_name,
+    set_current_branch, upsert_branch_memory, upsert_session_branch, BranchAncestorSegment,
+    SessionBranchMeta, DEFAULT_BRANCH_NAME,
+};
 
 pub use messages::{
     append_or_upsert_session_messages, delete_session_messages_by_source,
@@ -54,9 +62,19 @@ pub(super) use usage::{
 #[cfg(test)]
 use crate::infra::types::models::{Message, MessageSource};
 #[cfg(test)]
+use branches::{
+    copy_branch_memory_in, delete_session_branch_in, ensure_root_branch_in, get_session_branch_in,
+    list_session_branches_in, set_current_branch_in, upsert_branch_memory_in,
+    upsert_session_branch_in,
+};
+#[cfg(test)]
 use messages::{
-    find_session_message_by_id_in, is_turn_start_message, session_message_stats_in,
-    stored_session_message_from_row, SESSION_MESSAGE_COLUMNS,
+    append_or_upsert_session_messages_in, delete_session_messages_from_seq_in,
+    find_session_message_by_id_in, hide_orphan_session_messages_in,
+    hide_session_messages_from_seq_in, is_turn_start_message,
+    list_visible_session_messages_for_branch_in, list_visible_session_messages_in,
+    list_visible_session_messages_paged_in, load_session_for_branch_in, load_session_in,
+    session_message_stats_in, stored_session_message_from_row, SESSION_MESSAGE_COLUMNS,
 };
 #[cfg(test)]
 use projects::{list_projects_in, PROJECT_META_COLUMNS};

@@ -1010,7 +1010,7 @@ export type Snapshot = { id: string, parentId?: string | null, branchName: strin
 
 export type SnapshotBranch = { name: string, sessionId: string, headSnapshotId: string, createdAt: number, agentId?: string | null, description: string, isActive: boolean, };
 
-export type SnapshotNode = { id: string, message?: string | null, timestamp: number, isCheckpoint: boolean, agentId?: string | null, children: Array<SnapshotNode>, };
+export type SnapshotNode = { id: string, branchName: string, message?: string | null, timestamp: number, isCheckpoint: boolean, agentId?: string | null, children: Array<SnapshotNode>, };
 
 export type BranchView = { name: string, description: string, agentId?: string | null, isActive: boolean, root: SnapshotNode, };
 

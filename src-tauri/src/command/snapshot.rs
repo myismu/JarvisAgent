@@ -13,6 +13,17 @@
 use crate::core::rollback::{Patch, Snapshot, SnapshotSummary, SnapshotTreeView, Workspace};
 use crate::core::runtime::SnapshotRegistry;
 use crate::infra::types::error::CommandError;
+use tauri::Emitter;
+
+/// 会话分支变更事件载荷（派发 `session-branch-changed` 事件通知前端刷新对话流与分支状态）
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionBranchChangedEvent {
+    session_id: String,
+    branch_name: String,
+    snapshot_id: String,
+    reason: String,
+}
 
 /// 基于 patch 列表创建快照
 #[tauri::command]
@@ -81,6 +92,7 @@ pub async fn snapshot_create_branch(
 
 #[tauri::command]
 pub async fn snapshot_switch_branch(
+    app: tauri::AppHandle,
     session_id: String,
     branch_name: String,
     registry: tauri::State<'_, SnapshotRegistry>,
@@ -89,7 +101,18 @@ pub async fn snapshot_switch_branch(
     manager
         .switch_branch(&branch_name)
         .await
-        .map_err(CommandError::from)
+        .map_err(CommandError::from)?;
+    let snapshot_id = manager.get_current_snapshot_id().await;
+    let _ = app.emit(
+        "session-branch-changed",
+        SessionBranchChangedEvent {
+            session_id,
+            branch_name,
+            snapshot_id,
+            reason: "switch_branch".to_string(),
+        },
+    );
+    Ok(())
 }
 
 #[tauri::command]
@@ -114,6 +137,65 @@ pub async fn snapshot_rollback(
         );
     }
     Ok(workspace)
+}
+
+#[tauri::command]
+pub async fn snapshot_checkout(
+    app: tauri::AppHandle,
+    session_id: String,
+    snapshot_id: String,
+    target_dir: String,
+    registry: tauri::State<'_, SnapshotRegistry>,
+) -> Result<Workspace, CommandError> {
+    let manager = registry.0.read().await.get_or_create(&session_id).await?;
+    let target_path = std::path::PathBuf::from(target_dir);
+    let (workspace, outcome) = manager.checkout_to(&snapshot_id, &target_path).await?;
+    if !outcome.restore_failures.is_empty() {
+        eprintln!(
+            "[Checkout] 会话 {} 有 {} 个对象未能恢复: {:?}",
+            session_id,
+            outcome.restore_failures.len(),
+            outcome.restore_failures
+        );
+    }
+    let branch_name = manager.get_current_branch().await;
+    let _ = app.emit(
+        "session-branch-changed",
+        SessionBranchChangedEvent {
+            session_id,
+            branch_name,
+            snapshot_id,
+            reason: "checkout".to_string(),
+        },
+    );
+    Ok(workspace)
+}
+
+#[tauri::command]
+pub async fn snapshot_delete_branch(
+    app: tauri::AppHandle,
+    session_id: String,
+    branch_name: String,
+    target_dir: Option<String>,
+    registry: tauri::State<'_, SnapshotRegistry>,
+) -> Result<(), CommandError> {
+    let manager = registry.0.read().await.get_or_create(&session_id).await?;
+    let target_path = target_dir.map(std::path::PathBuf::from);
+    let (switched, current_branch, current_snapshot_id) = manager
+        .delete_branch(&branch_name, target_path.as_ref())
+        .await?;
+    if switched {
+        let _ = app.emit(
+            "session-branch-changed",
+            SessionBranchChangedEvent {
+                session_id,
+                branch_name: current_branch,
+                snapshot_id: current_snapshot_id,
+                reason: "delete".to_string(),
+            },
+        );
+    }
+    Ok(())
 }
 
 #[tauri::command]

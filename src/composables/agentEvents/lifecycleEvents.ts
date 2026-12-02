@@ -286,6 +286,27 @@ export async function registerLifecycleEvents(
       });
       scheduleMessagesChangedFlush();
     });
+
+    // 会话分支切换事件：分支切换会改变可见祖先链消息，需整页重置当前会话对话流
+    await on("session-branch-changed", async (event) => {
+      const p = event.payload;
+      if (!p?.sessionId || disposed) return;
+
+      // 活跃会话：立即调用 loadSessionMessagesReset 重置并重新拉取目标分支消息
+      if (p.sessionId === session.activeSessionId) {
+        try {
+          await chat.loadSessionMessagesReset(p.sessionId, "branch-changed");
+          syncActiveSessionView(p.sessionId, true);
+        } catch (err) {
+          console.error("分支切换后刷新会话消息失败:", err);
+          session.setSessionLoadError(p.sessionId, true);
+        }
+        return;
+      }
+
+      // 非活跃会话：仅标记视图过期，待用户切回该会话时再按新分支重载
+      chat.markSessionViewStale(p.sessionId, "branch-changed");
+    });
   }
 
   // active session changed

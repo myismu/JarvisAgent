@@ -1076,3 +1076,392 @@ mod usage_tests {
         assert!(!session_usage_writable_in(&conn, "s-missing").unwrap());
     }
 }
+
+#[cfg(test)]
+mod branch_repository_tests {
+    //! 多分支对话树仓储与祖先链过滤单元测试。
+
+    use super::*;
+    use crate::infra::types::models::{Content, SessionMemory};
+    use rusqlite::Connection;
+    use std::collections::HashMap;
+
+    fn init_conn() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::infra::db::schema::init_schema(&conn).expect("建表");
+        conn
+    }
+
+    fn insert_session(conn: &Connection, id: &str) {
+        conn.execute(
+            "INSERT INTO sessions(id, title, created_at, updated_at, message_count, current_branch)
+             VALUES(?1, 'branch test', 1000, 1000, 0, 'main')",
+            params![id],
+        )
+        .unwrap();
+        ensure_root_branch_in(conn, id, 1000).unwrap();
+    }
+
+    fn user_msg(text: &str) -> Message {
+        Message::User {
+            content: Content::Single(text.to_string()),
+        }
+    }
+
+    fn assistant_msg(text: &str) -> Message {
+        Message::Assistant {
+            content: Content::Single(text.to_string()),
+        }
+    }
+
+    fn branch_meta(
+        session_id: &str,
+        branch_name: &str,
+        parent_branch: Option<&str>,
+        fork_seq: Option<i64>,
+    ) -> SessionBranchMeta {
+        SessionBranchMeta {
+            session_id: session_id.to_string(),
+            branch_name: branch_name.to_string(),
+            parent_branch: parent_branch.map(str::to_string),
+            fork_seq,
+            fork_snapshot_id: None,
+            created_at: 1000,
+            updated_at: 1000,
+        }
+    }
+
+    #[test]
+    fn compute_ancestor_segments_handles_multilevel_and_cycle() {
+        let mut map = HashMap::new();
+        map.insert("main".to_string(), branch_meta("s1", "main", None, None));
+        map.insert(
+            "feat-a".to_string(),
+            branch_meta("s1", "feat-a", Some("main"), Some(4)),
+        );
+        map.insert(
+            "feat-a-sub".to_string(),
+            branch_meta("s1", "feat-a-sub", Some("feat-a"), Some(7)),
+        );
+
+        let segments = compute_branch_ancestor_segments(&map, "feat-a-sub");
+        assert_eq!(
+            segments,
+            vec![
+                BranchAncestorSegment {
+                    branch_name: "feat-a-sub".to_string(),
+                    max_seq_inclusive: None,
+                },
+                BranchAncestorSegment {
+                    branch_name: "feat-a".to_string(),
+                    max_seq_inclusive: Some(7),
+                },
+                BranchAncestorSegment {
+                    branch_name: "main".to_string(),
+                    max_seq_inclusive: Some(4),
+                },
+            ]
+        );
+
+        // 异常环路保护：a -> b -> a 不应死循环
+        let mut cyclic = HashMap::new();
+        cyclic.insert("a".to_string(), branch_meta("s1", "a", Some("b"), Some(10)));
+        cyclic.insert("b".to_string(), branch_meta("s1", "b", Some("a"), Some(5)));
+        let cyclic_segments = compute_branch_ancestor_segments(&cyclic, "a");
+        assert_eq!(cyclic_segments.len(), 2);
+        assert_eq!(cyclic_segments[0].branch_name, "a");
+        assert_eq!(cyclic_segments[1].branch_name, "b");
+    }
+
+    #[test]
+    fn branch_messages_ancestor_chain_filter_and_paging() {
+        let conn = init_conn();
+        insert_session(&conn, "s1");
+
+        // 1. main 分支写入 seq 0, 1, 2, 3
+        append_or_upsert_session_messages_in(
+            &conn,
+            "s1",
+            &[
+                user_msg("m0"),
+                assistant_msg("m1"),
+                user_msg("m2"),
+                assistant_msg("m3"),
+            ],
+            &[
+                "m0".to_string(),
+                "m1".to_string(),
+                "m2".to_string(),
+                "m3".to_string(),
+            ],
+            &[MessageSource::Chat; 4],
+            &[None, None, None, None],
+            1000,
+        )
+        .unwrap();
+
+        // 2. 从 main 的 seq=1 分叉出 feat-a，并写入 seq 4, 5
+        upsert_session_branch_in(&conn, &branch_meta("s1", "feat-a", Some("main"), Some(1)))
+            .unwrap();
+        set_current_branch_in(&conn, "s1", "feat-a").unwrap();
+        append_or_upsert_session_messages_in(
+            &conn,
+            "s1",
+            &[user_msg("a4"), assistant_msg("a5")],
+            &["a4".to_string(), "a5".to_string()],
+            &[MessageSource::Chat; 2],
+            &[None, None],
+            2000,
+        )
+        .unwrap();
+
+        // 3. 切回 main 继续写入 seq 6, 7
+        set_current_branch_in(&conn, "s1", "main").unwrap();
+        append_or_upsert_session_messages_in(
+            &conn,
+            "s1",
+            &[user_msg("m6"), assistant_msg("m7")],
+            &["m6".to_string(), "m7".to_string()],
+            &[MessageSource::Chat; 2],
+            &[None, None],
+            3000,
+        )
+        .unwrap();
+
+        // 4. 从 feat-a 的 seq=4 二级分叉出 feat-a-sub，写入 seq 8, 9
+        upsert_session_branch_in(
+            &conn,
+            &branch_meta("s1", "feat-a-sub", Some("feat-a"), Some(4)),
+        )
+        .unwrap();
+        set_current_branch_in(&conn, "s1", "feat-a-sub").unwrap();
+        append_or_upsert_session_messages_in(
+            &conn,
+            "s1",
+            &[user_msg("sub8"), assistant_msg("sub9")],
+            &["sub8".to_string(), "sub9".to_string()],
+            &[MessageSource::Chat; 2],
+            &[None, None],
+            4000,
+        )
+        .unwrap();
+
+        // 验证三级分支各自的可见消息集合完全精准隔离
+        let main_ids: Vec<String> = list_visible_session_messages_for_branch_in(&conn, "s1", "main")
+            .unwrap()
+            .into_iter()
+            .map(|m| m.message_id)
+            .collect();
+        assert_eq!(main_ids, vec!["m0", "m1", "m2", "m3", "m6", "m7"]);
+
+        let feat_a_ids: Vec<String> =
+            list_visible_session_messages_for_branch_in(&conn, "s1", "feat-a")
+                .unwrap()
+                .into_iter()
+                .map(|m| m.message_id)
+                .collect();
+        assert_eq!(feat_a_ids, vec!["m0", "m1", "a4", "a5"]);
+
+        // 当前活跃分支为 feat-a-sub：验证默认查询、统计与分页游标均按祖先链过滤
+        let sub_ids: Vec<String> = list_visible_session_messages_in(&conn, "s1")
+            .unwrap()
+            .into_iter()
+            .map(|m| m.message_id)
+            .collect();
+        assert_eq!(sub_ids, vec!["m0", "m1", "a4", "sub8", "sub9"]);
+
+        let (count, newest_seq) = session_message_stats_in(&conn, "s1").unwrap();
+        assert_eq!(count, 5);
+        assert_eq!(newest_seq, Some(9));
+
+        // 首屏取最近 2 条：[sub8, sub9]
+        let page1 = list_visible_session_messages_paged_in(&conn, "s1", None, 2).unwrap();
+        let page1_ids: Vec<String> = page1.iter().map(|m| m.message_id.clone()).collect();
+        assert_eq!(page1_ids, vec!["sub8", "sub9"]);
+
+        // 上滑取 seq < 8 的最近 2 条：[m1, a4]（精确跳过 main 的 m2/m3/m6/m7 与 feat-a 的 a5）
+        let page2 = list_visible_session_messages_paged_in(&conn, "s1", Some(8), 2).unwrap();
+        let page2_ids: Vec<String> = page2.iter().map(|m| m.message_id.clone()).collect();
+        assert_eq!(page2_ids, vec!["m1", "a4"]);
+    }
+
+    #[test]
+    fn branch_recall_and_orphan_hide_do_not_corrupt_other_branches() {
+        let conn = init_conn();
+        insert_session(&conn, "s1");
+
+        // main 写入 seq 0, 1
+        append_or_upsert_session_messages_in(
+            &conn,
+            "s1",
+            &[user_msg("m0"), assistant_msg("m1")],
+            &["m0".to_string(), "m1".to_string()],
+            &[MessageSource::Chat; 2],
+            &[None, None],
+            1000,
+        )
+        .unwrap();
+
+        // 分叉 feat-a (fork_seq = 1) 并写入 seq 2, 3
+        upsert_session_branch_in(&conn, &branch_meta("s1", "feat-a", Some("main"), Some(1)))
+            .unwrap();
+        set_current_branch_in(&conn, "s1", "feat-a").unwrap();
+        append_or_upsert_session_messages_in(
+            &conn,
+            "s1",
+            &[user_msg("a2"), assistant_msg("a3")],
+            &["a2".to_string(), "a3".to_string()],
+            &[MessageSource::Chat; 2],
+            &[None, None],
+            2000,
+        )
+        .unwrap();
+
+        // 切回 main 写入 seq 4, 5
+        set_current_branch_in(&conn, "s1", "main").unwrap();
+        append_or_upsert_session_messages_in(
+            &conn,
+            "s1",
+            &[user_msg("m4"), assistant_msg("m5")],
+            &["m4".to_string(), "m5".to_string()],
+            &[MessageSource::Chat; 2],
+            &[None, None],
+            3000,
+        )
+        .unwrap();
+
+        // 切回 feat-a：查 main 的 m4 必须不可见
+        set_current_branch_in(&conn, "s1", "feat-a").unwrap();
+        assert!(find_session_message_by_id_in(&conn, "s1", "m4")
+            .unwrap()
+            .is_none());
+        assert!(find_session_message_by_id_in(&conn, "s1", "a2")
+            .unwrap()
+            .is_some());
+
+        // 在 feat-a 上撤回 seq >= 2：仅隐藏 a2/a3，绝不误伤 main 的 m4/m5
+        hide_session_messages_from_seq_in(&conn, "s1", 2, true).unwrap();
+        let feat_a_after_recall: Vec<String> = list_visible_session_messages_in(&conn, "s1")
+            .unwrap()
+            .into_iter()
+            .map(|m| m.message_id)
+            .collect();
+        assert_eq!(feat_a_after_recall, vec!["m0", "m1"]);
+
+        // 切回 main 验证 m0, m1, m4, m5 完好无损
+        set_current_branch_in(&conn, "s1", "main").unwrap();
+        let main_ids: Vec<String> = list_visible_session_messages_in(&conn, "s1")
+            .unwrap()
+            .into_iter()
+            .map(|m| m.message_id)
+            .collect();
+        assert_eq!(main_ids, vec!["m0", "m1", "m4", "m5"]);
+
+        // 切回 feat-a 写入新消息 a6，再调用 hide_orphan_session_messages_in 仅保留 a6：
+        // 不应误隐藏 main 分支的 m0/m1/m4/m5
+        set_current_branch_in(&conn, "s1", "feat-a").unwrap();
+        append_or_upsert_session_messages_in(
+            &conn,
+            "s1",
+            &[user_msg("a6")],
+            &["a6".to_string()],
+            &[MessageSource::Chat],
+            &[None],
+            4000,
+        )
+        .unwrap();
+        hide_orphan_session_messages_in(&conn, "s1", &["a6".to_string()]).unwrap();
+
+        let main_ids_after_orphan: Vec<String> =
+            list_visible_session_messages_for_branch_in(&conn, "s1", "main")
+                .unwrap()
+                .into_iter()
+                .map(|m| m.message_id)
+                .collect();
+        assert_eq!(main_ids_after_orphan, vec!["m0", "m1", "m4", "m5"]);
+
+        // 删除 feat-a 上 seq >= 6 的消息，同样不影响 main
+        delete_session_messages_from_seq_in(&conn, "s1", 6).unwrap();
+        let feat_a_after_delete: Vec<String> = list_visible_session_messages_in(&conn, "s1")
+            .unwrap()
+            .into_iter()
+            .map(|m| m.message_id)
+            .collect();
+        assert_eq!(feat_a_after_delete, vec!["m0", "m1"]);
+    }
+
+    #[test]
+    fn branch_memory_isolation_copy_and_delete() {
+        let conn = init_conn();
+        insert_session(&conn, "s1");
+
+        // 准备 main 和 feat-a 的消息
+        append_or_upsert_session_messages_in(
+            &conn,
+            "s1",
+            &[user_msg("hello main")],
+            &["m0".to_string()],
+            &[MessageSource::Chat],
+            &[None],
+            1000,
+        )
+        .unwrap();
+
+        let main_mem = SessionMemory {
+            messages: vec![user_msg("hello main")],
+            message_ids: vec!["m0".to_string()],
+            sources: vec![MessageSource::Chat],
+            interrupt_kinds: vec![None],
+            snapshot_seq: 1,
+            plan_documents: vec![],
+        };
+        upsert_branch_memory_in(&conn, "s1", "main", &main_mem, 1000).unwrap();
+
+        // 创建 feat-a 并深拷贝 main 记忆
+        upsert_session_branch_in(&conn, &branch_meta("s1", "feat-a", Some("main"), Some(0)))
+            .unwrap();
+        assert!(copy_branch_memory_in(&conn, "s1", "main", "feat-a", 2000).unwrap());
+
+        // 切到 feat-a 并更新其独立记忆
+        set_current_branch_in(&conn, "s1", "feat-a").unwrap();
+        append_or_upsert_session_messages_in(
+            &conn,
+            "s1",
+            &[user_msg("hello feat-a")],
+            &["a1".to_string()],
+            &[MessageSource::Chat],
+            &[None],
+            2000,
+        )
+        .unwrap();
+        let feat_mem = SessionMemory {
+            messages: vec![user_msg("hello main"), user_msg("hello feat-a")],
+            message_ids: vec!["m0".to_string(), "a1".to_string()],
+            sources: vec![MessageSource::Chat, MessageSource::Chat],
+            interrupt_kinds: vec![None, None],
+            snapshot_seq: 2,
+            plan_documents: vec![],
+        };
+        upsert_branch_memory_in(&conn, "s1", "feat-a", &feat_mem, 2000).unwrap();
+
+        // 当前在 feat-a，load_session_in 应返回 feat-a 的记忆
+        let loaded_feat = load_session_in(&conn, "s1").unwrap();
+        assert_eq!(loaded_feat.message_ids, vec!["m0", "a1"]);
+        assert_eq!(loaded_feat.snapshot_seq, 2);
+
+        // 切回 main，load_session_in 应返回 main 的记忆，互不污染
+        set_current_branch_in(&conn, "s1", "main").unwrap();
+        let loaded_main = load_session_in(&conn, "s1").unwrap();
+        assert_eq!(loaded_main.message_ids, vec!["m0"]);
+        assert_eq!(loaded_main.snapshot_seq, 1);
+
+        // 禁止删除 main，允许删除 feat-a
+        assert!(delete_session_branch_in(&conn, "s1", "main").is_err());
+        delete_session_branch_in(&conn, "s1", "feat-a").unwrap();
+        assert!(get_session_branch_in(&conn, "s1", "feat-a")
+            .unwrap()
+            .is_none());
+        assert!(load_session_for_branch_in(&conn, "s1", "feat-a").is_err());
+        assert_eq!(list_session_branches_in(&conn, "s1").unwrap().len(), 1);
+    }
+}

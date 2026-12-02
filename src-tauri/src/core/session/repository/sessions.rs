@@ -64,13 +64,15 @@ pub fn upsert_session(meta: &SessionMeta, memory: &SessionMemory) -> Result<(), 
         )
         .map_err(|e| e.to_string())?;
 
-        let memory_json = serde_json::to_string(memory).map_err(|e| e.to_string())?;
-        tx.execute(
-            "INSERT INTO session_memory(session_id, memory_json) VALUES(?1, ?2)
-             ON CONFLICT(session_id) DO UPDATE SET memory_json = excluded.memory_json",
-            params![meta.id, memory_json],
-        )
-        .map_err(|e| e.to_string())?;
+        let current_branch = super::branches::get_current_branch_in(tx, &meta.id)?;
+        super::branches::ensure_root_branch_in(tx, &meta.id, meta.created_at)?;
+        super::branches::upsert_branch_memory_in(
+            tx,
+            &meta.id,
+            &current_branch,
+            memory,
+            meta.updated_at,
+        )?;
 
         Ok(())
     })
@@ -157,14 +159,14 @@ pub fn ensure_session_exists(id: &str, title: Option<&str>, created_at: u64) -> 
         )
         .map_err(|e| e.to_string())?;
 
-        let memory_json =
-            serde_json::to_string(&SessionMemory::default()).map_err(|e| e.to_string())?;
-        conn.execute(
-            "INSERT INTO session_memory(session_id, memory_json) VALUES(?1, ?2)
-             ON CONFLICT(session_id) DO NOTHING",
-            params![id, memory_json],
-        )
-        .map_err(|e| e.to_string())?;
+        super::branches::ensure_root_branch_in(conn, id, created_at)?;
+        super::branches::upsert_branch_memory_in(
+            conn,
+            id,
+            super::branches::DEFAULT_BRANCH_NAME,
+            &SessionMemory::default(),
+            created_at,
+        )?;
 
         Ok(())
     })

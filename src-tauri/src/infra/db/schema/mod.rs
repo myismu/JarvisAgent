@@ -25,7 +25,7 @@ use migrations_v16_v29::{
     migrate_v24_subagent_trace, migrate_v25_subagent_trace_run_label, migrate_v26_run_wait_ms,
     migrate_v27_project_archive, migrate_v28_request_usage,
     migrate_v29_checkpoint_links_message_id, migrate_v30_add_session_context_window,
-    migrate_v31_add_session_thinking_effort,
+    migrate_v31_add_session_thinking_effort, migrate_v32_multi_branch_conversation,
 };
 use migrations_v1_v15::{
     migrate_v10_add_projects, migrate_v11_add_session_thinking_mode,
@@ -40,7 +40,7 @@ use migrations_v1_v15::{
 /// 3. 把新结构同步进 `init_schema` 末尾的建表 DDL（新库不跑迁移，DDL 就是它的全部结构）。
 ///
 /// 三者缺一，新库与升级库的结构就会分叉。
-pub const SCHEMA_VERSION: i64 = 31;
+pub const SCHEMA_VERSION: i64 = 32;
 
 pub fn init_schema(conn: &Connection) -> Result<(), String> {
     // 获取当前 schema 版本。
@@ -197,6 +197,10 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
             migrate_v31_add_session_thinking_effort(conn)
                 .map_err(|e| format!("v31 迁移失败: {}", e))?;
         }
+        if current_version < 32 {
+            migrate_v32_multi_branch_conversation(conn)
+                .map_err(|e| format!("v32 迁移失败: {}", e))?;
+        }
     }
 
     conn.execute_batch(
@@ -237,6 +241,8 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
             agent_audience TEXT,
             max_context_tokens_override INTEGER,
             thinking_effort_override TEXT,
+            -- v32：当前会话所处的活跃分支名称，与快照树当前分支保持一致
+            current_branch TEXT NOT NULL DEFAULT 'main',
             FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE SET NULL
         );
 
@@ -244,6 +250,29 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
             session_id TEXT PRIMARY KEY,
             memory_json TEXT NOT NULL,
             FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
+        );
+
+        -- v32：会话分支元数据与父子拓扑，支撑祖先链回溯与前端分支树展示
+        CREATE TABLE IF NOT EXISTS session_branches (
+            session_id TEXT NOT NULL,
+            branch_name TEXT NOT NULL,
+            parent_branch TEXT,
+            fork_seq INTEGER,
+            fork_snapshot_id TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (session_id, branch_name),
+            FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+        );
+
+        -- v32：按分支隔离的 AI 记忆（与 session_memory.memory_json 结构一致）
+        CREATE TABLE IF NOT EXISTS session_branch_memory (
+            session_id TEXT NOT NULL,
+            branch_name TEXT NOT NULL,
+            memory_json TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (session_id, branch_name),
+            FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
         );
 
         CREATE TABLE IF NOT EXISTS session_messages (
@@ -259,6 +288,8 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
             hidden_at INTEGER,
             source TEXT NOT NULL DEFAULT 'chat',
             interrupt_kind TEXT,
+            -- v32：该条消息所属的分支名称
+            branch_name TEXT NOT NULL DEFAULT 'main',
             FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE,
             UNIQUE(session_id, seq)
         );
@@ -455,6 +486,8 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
         CREATE INDEX IF NOT EXISTS idx_session_messages_session_seq ON session_messages(session_id, seq);
         CREATE UNIQUE INDEX IF NOT EXISTS idx_session_messages_session_message_id ON session_messages(session_id, message_id);
         CREATE INDEX IF NOT EXISTS idx_session_messages_visible_seq ON session_messages(session_id, hidden_at, recalled_at, source, seq);
+        CREATE INDEX IF NOT EXISTS idx_session_messages_branch_seq ON session_messages(session_id, branch_name, seq);
+        CREATE INDEX IF NOT EXISTS idx_session_branches_parent ON session_branches(session_id, parent_branch);
         CREATE INDEX IF NOT EXISTS idx_agent_runs_session_started ON agent_runs(session_id, started_at DESC);
         CREATE INDEX IF NOT EXISTS idx_agent_runs_message_id ON agent_runs(message_id);
         CREATE INDEX IF NOT EXISTS idx_agent_run_events_run_loop ON agent_run_events(run_id, loop_index);

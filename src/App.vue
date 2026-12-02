@@ -46,6 +46,8 @@ import ExtensionHub from "./components/extension/ExtensionHub.vue";
 import ArchiveManager from "./components/archive/ArchiveManager.vue";
 import GitView from "./components/git/GitView.vue";
 import SubAgentChatPane from "./components/chat/SubAgentChatPane.vue";
+import ChangeHistoryPane from "./components/snapshot/ChangeHistoryPane.vue";
+import { useSessionSnapshotTree } from "./composables/snapshot/useSessionSnapshotTree";
 import type { ProjectMeta, SubAgentConversationItem } from "./types";
 
 const sidebarRef = ref<InstanceType<typeof Sidebar> | null>(null);
@@ -161,10 +163,28 @@ const gitProjectName = computed(() => {
 let unlistenMonitorWindowClosed: (() => void) | null = null;
 let unwatchWindowState: (() => void) | null = null;
 let unlistenSessionCompacted: UnlistenFn | null = null;
+let unlistenSessionBranchChanged: UnlistenFn | null = null;
 let unlistenSubAgentChatRequested: UnlistenFn | null = null;
-const activeConversationTab = ref<'main' | 'subagents'>('main');
+const activeConversationTab = ref<'main' | 'subagents' | 'changes'>('main');
 const activeSubAgentRunId = ref<string | null>(null);
 const selectedSubAgentBySession = ref<Record<string, string>>({});
+
+// 接入当前会话快照树状态，用于驱动顶部「改动记录」页签显隐、节点计数角标与当前分支状态提示
+const {
+  currentBranch: snapshotCurrentBranch,
+  totalSnapshots: snapshotTotalCount,
+  hasSnapshots: hasSessionSnapshots,
+  refresh: refreshSessionSnapshots,
+} = useSessionSnapshotTree({
+  sessionId: () => session.activeSessionId,
+  workspacePath: () => session.workingDirectory,
+});
+
+/** 当前是否处于非 main 分支（用于在主对话区顶部展示分支状态提示） */
+const isNonMainBranch = computed(() => {
+  const branch = snapshotCurrentBranch.value?.trim();
+  return Boolean(branch && branch !== 'main');
+});
 
 const subAgentConversationItems = computed<SubAgentConversationItem[]>(() =>
   agent.currentSubAgentTraceRuns.map((summary) => {
@@ -220,13 +240,31 @@ const openSubAgentChat = async (runId: string, sessionId: string) => {
 };
 
 const selectMainConversation = () => { activeConversationTab.value = 'main'; };
+const selectChangesView = () => { activeConversationTab.value = 'changes'; };
+
+/** 顶部会话页签栏显示条件：当前会话存在子 Agent 轨迹或存在快照改动记录时显示 */
+const showConversationTabs = computed(
+  () => subAgentConversationItems.value.length > 0 || hasSessionSnapshots.value,
+);
+
+/** 工作区回滚完成后同步刷新快照计数与标题栏 Git 摘要 */
+const handleSnapshotRolledBack = () => {
+  void refreshSessionSnapshots();
+  if (session.workingDirectory) {
+    void git.refreshSummary();
+  }
+};
 
 let subAgentSessionLoadGeneration = 0;
 watch(() => session.activeSessionId, async (sessionId) => {
   const generation = ++subAgentSessionLoadGeneration;
   activeSubAgentRunId.value = null;
+  // 切换会话时若处于「改动记录」页签，回退到主对话，避免跨会话状态残留或无快照时页签栏消失导致视图卡住
+  if (activeConversationTab.value === 'changes') {
+    activeConversationTab.value = 'main';
+  }
   if (!sessionId) {
-    if (activeConversationTab.value === 'subagents') activeConversationTab.value = 'main';
+    if (activeConversationTab.value !== 'main') activeConversationTab.value = 'main';
     return;
   }
 
@@ -292,6 +330,12 @@ onMounted(async () => {
       await chat.reloadSessionView(sid, 'compaction');
     } catch { /* ignore */ }
   });
+  // 监听会话分支切换事件，同步刷新当前会话快照树以更新主对话区顶部的分支提示条
+  unlistenSessionBranchChanged = await listenTyped('session-branch-changed', (event) => {
+    const sid = event.payload?.sessionId;
+    if (!sid || sid !== session.activeSessionId) return;
+    void refreshSessionSnapshots();
+  });
   await initListeners();
   unlistenSubAgentChatRequested = await listenTyped("open-subagent-chat", (event) => {
     const { runId, sessionId } = event.payload ?? {};
@@ -326,6 +370,7 @@ onBeforeUnmount(() => {
   unlistenMonitorWindowClosed?.();
   unwatchWindowState?.();
   unlistenSessionCompacted?.();
+  unlistenSessionBranchChanged?.();
   unlistenSubAgentChatRequested?.();
 });
 </script>
@@ -394,8 +439,8 @@ onBeforeUnmount(() => {
           </template>
           <template v-else>
             <div class="conversation-workspace">
-              <!-- 仅当当前会话存在子 Agent 轨迹时才显示切换页签栏，避免纯主对话时顶部出现多余空行 -->
-              <div v-if="subAgentConversationItems.length > 0" class="conversation-tabs" role="tablist" :aria-label="t('monitor.subAgentChat.title')">
+              <!-- 当当前会话存在子 Agent 轨迹或快照改动记录时显示切换页签栏，避免纯主对话时顶部出现多余空行 -->
+              <div v-if="showConversationTabs" class="conversation-tabs" role="tablist" :aria-label="t('monitor.subAgentChat.title')">
                 <button
                   class="conversation-tab parent-conversation-tab"
                   :class="{ active: activeConversationTab === 'main' }"
@@ -416,9 +461,50 @@ onBeforeUnmount(() => {
                   <span>{{ t('monitor.subAgentChat.subAgents') }}</span>
                   <span class="conversation-tab-count">{{ t('monitor.subAgentChat.subAgentCount', { count: subAgentConversationItems.length }) }}</span>
                 </button>
+                <button
+                  v-if="hasSessionSnapshots"
+                  class="conversation-tab parent-conversation-tab"
+                  :class="{ active: activeConversationTab === 'changes' }"
+                  role="tab"
+                  :aria-selected="activeConversationTab === 'changes'"
+                  @click="selectChangesView"
+                >
+                  <span>{{ t('changes.tab') }}</span>
+                  <span class="conversation-tab-count">{{ t('changes.tabCount', { count: snapshotTotalCount }) }}</span>
+                </button>
               </div>
               <div class="conversation-view">
                 <section class="primary-chat-pane" v-show="activeConversationTab === 'main'">
+                  <!-- 非 main 分支状态提示条：提醒用户当前对话与代码改动将落在分支上，并支持快速跳转管理分支 -->
+                  <div v-if="isNonMainBranch" class="branch-status-banner" role="status">
+                    <svg
+                      class="branch-status-icon"
+                      viewBox="0 0 24 24"
+                      width="14"
+                      height="14"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      fill="none"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    >
+                      <line x1="6" y1="3" x2="6" y2="15"></line>
+                      <circle cx="18" cy="6" r="3"></circle>
+                      <circle cx="6" cy="18" r="3"></circle>
+                      <path d="M18 9a9 9 0 0 1-9 9"></path>
+                    </svg>
+                    <span class="branch-status-text">
+                      {{ t('changes.nonMainBranchBanner', { name: snapshotCurrentBranch }) }}
+                    </span>
+                    <button
+                      v-if="hasSessionSnapshots"
+                      type="button"
+                      class="branch-status-action"
+                      @click="selectChangesView"
+                    >
+                      {{ t('changes.manageBranches') }}
+                    </button>
+                  </div>
                   <ChatArea />
                   <PlanPreviewPanel />
                   <div class="floating-terminal-container">
@@ -437,6 +523,12 @@ onBeforeUnmount(() => {
                   :run="selectedSubAgent"
                   :events="activeSubAgentTrace"
                   @select-run="selectSubAgent"
+                />
+                <ChangeHistoryPane
+                  v-if="activeConversationTab === 'changes'"
+                  :session-id="session.activeSessionId"
+                  :workspace-path="session.workingDirectory"
+                  @rolled-back="handleSnapshotRolledBack"
                 />
               </div>
             </div>
@@ -578,6 +670,48 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+.branch-status-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  flex-shrink: 0;
+  font-size: 0.78rem;
+  color: var(--accent-blue);
+  background: color-mix(in srgb, var(--accent-blue) 8%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent-blue) 22%, transparent);
+}
+
+.branch-status-icon {
+  flex-shrink: 0;
+}
+
+.branch-status-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.branch-status-action {
+  flex-shrink: 0;
+  padding: 2px 10px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid color-mix(in srgb, var(--accent-blue) 32%, transparent);
+  background: transparent;
+  color: var(--accent-blue);
+  font: inherit;
+  font-size: 0.74rem;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.branch-status-action:hover {
+  background: color-mix(in srgb, var(--accent-blue) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent-blue) 48%, transparent);
 }
 
 .tab-bar {

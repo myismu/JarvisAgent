@@ -391,10 +391,90 @@ impl SessionSnapshotManager {
             description,
         )?;
 
+        self.store
+            .save_tree(&tree)
+            .map_err(|e| format!("保存树失败: {}", e))?;
+
+        // 解析分叉锚点快照与父分支名称，用于将代码快照分叉与会话分支拓扑对齐
+        let resolved_snapshot_id = from_snapshot_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .or_else(|| {
+                let cur = tree.current_snapshot_id.trim();
+                if cur.is_empty() {
+                    None
+                } else {
+                    Some(cur.to_string())
+                }
+            });
+
+        let parent_branch = resolved_snapshot_id
+            .as_deref()
+            .and_then(|sid| tree.nodes.get(sid))
+            .map(|node| node.branch_name.trim().to_string())
+            .filter(|b| !b.is_empty())
+            .unwrap_or_else(|| {
+                let cur = tree.current_branch.trim();
+                if cur.is_empty() {
+                    crate::core::session::repository::DEFAULT_BRANCH_NAME.to_string()
+                } else {
+                    cur.to_string()
+                }
+            });
+
+        // 从分叉快照的元数据中提取触发本轮对话的用户消息 ID，据此计算对话分叉点 fork_after_seq
+        let trigger_user_message_id = resolved_snapshot_id
+            .as_deref()
+            .and_then(|sid| tree.nodes.get(sid))
+            .and_then(|node| node.metadata.get("trigger_user_message_id"))
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+
+        drop(tree);
+
+        let fork_after_seq = Self::compute_fork_after_seq(
+            &self.session_id,
+            trigger_user_message_id.as_deref(),
+        );
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+
+        // 写入 session_branches 分支拓扑记录，并从父分支克隆 AI 记忆到新分支
+        let branch_meta = crate::core::session::repository::SessionBranchMeta {
+            session_id: self.session_id.clone(),
+            branch_name: branch_name.clone(),
+            parent_branch: Some(parent_branch.clone()),
+            fork_seq: fork_after_seq,
+            fork_snapshot_id: resolved_snapshot_id.clone(),
+            created_at: now,
+            updated_at: now,
+        };
+        if let Err(e) = crate::core::session::upsert_session_branch(&branch_meta) {
+            eprintln!(
+                "[Snapshot] 会话 {} 写入分支元数据 '{}' 失败: {}",
+                self.session_id, branch_name, e
+            );
+        }
+        if let Err(e) = crate::core::session::copy_branch_memory(
+            &self.session_id,
+            &parent_branch,
+            &branch_name,
+            now,
+        ) {
+            eprintln!(
+                "[Snapshot] 会话 {} 克隆分支记忆 '{} -> {}' 失败: {}",
+                self.session_id, parent_branch, branch_name, e
+            );
+        }
+
         let mut journal = self.journal.write().await;
         let entry = JournalEntry::CreateBranch {
             name: branch_name,
-            from_snapshot_id: from_snapshot_id.unwrap_or_default(),
+            from_snapshot_id: resolved_snapshot_id.unwrap_or_default(),
             agent_id,
         };
         journal
@@ -404,9 +484,81 @@ impl SessionSnapshotManager {
         Ok(())
     }
 
+    /// 判断一条落库消息是否为「下一轮真实用户发言」：
+    /// 必须同时满足 role == "user"、source == MessageSource::Chat，且内容中不包含
+    /// `ContentBlock::ToolResult`（工具调用结果在协议层同样以 user 角色入库，属于当前轮次的一部分）。
+    fn is_real_user_turn_message(
+        msg: &crate::core::session::repository::StoredSessionMessage,
+    ) -> bool {
+        if msg.role != "user"
+            || msg.source != crate::infra::types::models::MessageSource::Chat
+        {
+            return false;
+        }
+        match &msg.content {
+            crate::infra::types::models::Message::User {
+                content: crate::infra::types::models::Content::Multiple(blocks),
+            } => !blocks.iter().any(|b| {
+                matches!(
+                    b,
+                    crate::infra::types::models::ContentBlock::ToolResult { .. }
+                )
+            }),
+            _ => true,
+        }
+    }
+
+    /// 根据分叉快照关联的 `trigger_user_message_id` 计算对话分叉点 `fork_after_seq`。
+    ///
+    /// 快照在单轮 Agent 执行结束时生成，因此分叉点应包含该用户消息及其后续同轮回复
+    /// （含多步工具调用与工具结果，直到下一条真实 `user` 发言之前）；
+    /// 若无触发消息或未命中，则回退到当前会话最新可见消息序号。
+    fn compute_fork_after_seq(
+        session_id: &str,
+        trigger_user_message_id: Option<&str>,
+    ) -> Option<i64> {
+        if let Some(msg_id) = trigger_user_message_id {
+            if let Ok(messages) = crate::core::session::list_visible_session_messages(session_id) {
+                if let Some(idx) = messages.iter().position(|m| m.message_id == msg_id) {
+                    let mut end_seq = messages[idx].seq as i64;
+                    for msg in messages.iter().skip(idx + 1) {
+                        if Self::is_real_user_turn_message(msg) {
+                            break;
+                        }
+                        end_seq = msg.seq as i64;
+                    }
+                    return Some(end_seq);
+                }
+            }
+            if let Ok(Some(msg)) =
+                crate::core::session::find_session_message_by_id(session_id, msg_id)
+            {
+                return Some(msg.seq as i64);
+            }
+        }
+
+        crate::core::session::session_message_stats(session_id)
+            .ok()
+            .and_then(|(_, newest_seq)| newest_seq)
+    }
+
     pub async fn switch_branch(&self, branch_name: &str) -> Result<(), String> {
         let mut tree = self.tree.write().await;
         tree.switch_branch(branch_name)?;
+
+        self.store
+            .save_tree(&tree)
+            .map_err(|e| format!("保存树失败: {}", e))?;
+
+        drop(tree);
+
+        // 同步更新数据库中的 sessions.current_branch，保持代码分支与对话分支一致
+        if let Err(e) = crate::core::session::set_current_branch(&self.session_id, branch_name) {
+            eprintln!(
+                "[Snapshot] 会话 {} 同步当前分支 '{}' 到数据库失败: {}",
+                self.session_id, branch_name, e
+            );
+        }
 
         let mut journal = self.journal.write().await;
         let entry = JournalEntry::SwitchBranch {
@@ -417,6 +569,52 @@ impl SessionSnapshotManager {
             .map_err(|e| format!("写入日志失败: {}", e))?;
 
         Ok(())
+    }
+
+    /// 删除指定分支（禁止删除 `main` 或存在子分支的分支）。
+    ///
+    /// 联动清理：
+    /// 1. 清理数据库中该分支的元数据、专属对话消息与分支记忆（同时校验无子分支）；
+    /// 2. 从快照树中移除该分支及其独占的快照节点并持久化；
+    /// 3. 若被删的是当前活跃分支，自动切回父分支，更新 `sessions.current_branch`，
+    ///    并在提供了 `target_dir` 时同步恢复工作区磁盘文件到父分支最新节点。
+    ///
+    /// 返回 `(switched, current_branch, current_snapshot_id)`。
+    pub async fn delete_branch(
+        &self,
+        branch_name: &str,
+        target_dir: Option<&PathBuf>,
+    ) -> Result<(bool, String, String), String> {
+        let parent_branch =
+            crate::core::session::delete_session_branch(&self.session_id, branch_name)?;
+
+        let (switched, new_branch, new_snapshot_id) = {
+            let mut tree = self.tree.write().await;
+            let switched = tree.delete_branch(branch_name, &parent_branch)?;
+            self.store
+                .save_tree(&tree)
+                .map_err(|e| format!("保存树失败: {}", e))?;
+            (
+                switched,
+                tree.current_branch.clone(),
+                tree.current_snapshot_id.clone(),
+            )
+        };
+
+        if switched {
+            if let Err(e) = crate::core::session::set_current_branch(&self.session_id, &new_branch)
+            {
+                eprintln!(
+                    "[Snapshot] 会话 {} 删除分支后同步当前分支 '{}' 失败: {}",
+                    self.session_id, new_branch, e
+                );
+            }
+            if let Some(dir) = target_dir {
+                let _ = self.checkout_to(&new_snapshot_id, dir).await?;
+            }
+        }
+
+        Ok((switched, new_branch, new_snapshot_id))
     }
 
     /// 回滚到指定快照。返回 `(目标工作区, 执行结果)` —— 结果里的 `restore_failures`
@@ -442,6 +640,52 @@ impl SessionSnapshotManager {
         self.store
             .save_tree(&tree)
             .map_err(|e| format!("保存树失败: {}", e))?;
+        crate::infra::config::data_paths::refresh_session_manifest(
+            &self.session_id,
+            None,
+            None,
+            None,
+        );
+
+        Ok((workspace, outcome))
+    }
+
+    /// 检出/切换到任意快照节点（支持前进、后退与跨分支切换工作区文件）。
+    pub async fn checkout_to(
+        &self,
+        snapshot_id: &str,
+        target_dir: &PathBuf,
+    ) -> Result<(Workspace, super::replay::RollbackOutcome), String> {
+        let mut tree = self.tree.write().await;
+
+        let workspace = self
+            .replay_engine
+            .rebuild_workspace(&tree, snapshot_id)
+            .map_err(|e| format!("重建工作区失败: {}", e))?;
+
+        let outcome = self
+            .replay_engine
+            .checkout_to(&mut tree, snapshot_id, target_dir)
+            .await
+            .map_err(|e| format!("切换快照失败: {}", e))?;
+
+        self.store
+            .save_tree(&tree)
+            .map_err(|e| format!("保存树失败: {}", e))?;
+        let current_branch = tree.current_branch.clone();
+        drop(tree);
+
+        // 检出目标快照后同步更新 sessions.current_branch，确保跨分支检出时对话流同步切换
+        if !current_branch.is_empty() {
+            if let Err(e) =
+                crate::core::session::set_current_branch(&self.session_id, &current_branch)
+            {
+                eprintln!(
+                    "[Snapshot] 会话 {} 检出快照后同步当前分支 '{}' 到数据库失败: {}",
+                    self.session_id, current_branch, e
+                );
+            }
+        }
         crate::infra::config::data_paths::refresh_session_manifest(
             &self.session_id,
             None,

@@ -71,6 +71,13 @@ export interface ActiveSessionChangedEvent {
   activeSessionId?: string | null;
 }
 
+/** `session-branch-changed` 事件载荷（会话切换或创建分支后触发，用于同步主对话流与快照树） */
+export interface SessionBranchChangedEvent {
+  sessionId: string;
+  branchName: string;
+  previousBranch?: string | null;
+}
+
 /**
  * `agent-step` 事件载荷：覆盖 Rust 侧 `AgentStepEvent` 判别联合与前端扩展过程步骤。
  * 使用联合类型后，在 `streamEvents.ts` 中按 `step.type` 判断可自动收窄各分支字段类型。
@@ -152,6 +159,7 @@ export interface EventMap {
     hasOperations?: boolean;
   };
   "session-messages-changed": SessionMessagesChangedEvent;
+  "session-branch-changed": SessionBranchChangedEvent;
   "active-session-changed": ActiveSessionChangedEvent;
   /**
    * 后端两处发送点：`set_session_thinking_enabled` 发完整 `SessionThinkingSnapshot`，

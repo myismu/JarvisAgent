@@ -35,11 +35,23 @@ export const snapshotCreateBranch = (
 export const snapshotSwitchBranch = (sessionId: string, branchName: string) =>
   invokeTyped("snapshot_switch_branch", { sessionId, branchName });
 
+export const snapshotDeleteBranch = (
+  sessionId: string,
+  branchName: string,
+  targetDir?: string | null,
+) => invokeTyped("snapshot_delete_branch", { sessionId, branchName, targetDir });
+
 export const snapshotRollback = (
   sessionId: string,
   snapshotId: string,
   targetDir: string,
 ) => invokeTyped("snapshot_rollback", { sessionId, snapshotId, targetDir });
+
+export const snapshotCheckout = (
+  sessionId: string,
+  snapshotId: string,
+  targetDir: string,
+) => invokeTyped("snapshot_checkout", { sessionId, snapshotId, targetDir });
 
 export const snapshotList = (sessionId: string, branchName?: string | null) =>
   invokeTyped("snapshot_list", { sessionId, branchName });

@@ -1602,3 +1602,216 @@ fn v29_checkpoint_links_rebuilds_on_message_id() {
         .expect("count links");
     assert_eq!(total, 2, "按 message_id 覆盖后仍应是两条");
 }
+
+/// v32：老库（v31）升级到 v32，验证新增列、新表、存量数据回填及重复迁移幂等性。
+#[test]
+fn v32_migration_adds_branch_columns_tables_and_backfills_legacy_data() {
+    let conn = Connection::open_in_memory().expect("open memory db");
+    conn.execute_batch(
+        "CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         INSERT INTO app_state(key, value) VALUES('schema_version', '31');
+         CREATE TABLE sessions (
+             id TEXT PRIMARY KEY,
+             title TEXT NOT NULL,
+             created_at INTEGER NOT NULL,
+             updated_at INTEGER NOT NULL,
+             message_count INTEGER NOT NULL,
+             is_smart_named INTEGER NOT NULL DEFAULT 0,
+             profile_id TEXT,
+             total_input_tokens INTEGER NOT NULL DEFAULT 0,
+             total_output_tokens INTEGER NOT NULL DEFAULT 0,
+             total_cache_hit_tokens INTEGER NOT NULL DEFAULT 0,
+             total_cache_miss_tokens INTEGER NOT NULL DEFAULT 0,
+             title_source TEXT NOT NULL DEFAULT 'default',
+             project_id TEXT,
+             deleted_at INTEGER,
+             thinking_mode INTEGER NOT NULL DEFAULT 0,
+             work_mode TEXT,
+             approval_mode TEXT,
+             agent_audience TEXT,
+             max_context_tokens_override INTEGER,
+             thinking_effort_override TEXT
+         );
+         CREATE TABLE session_memory (
+             session_id TEXT PRIMARY KEY,
+             memory_json TEXT NOT NULL
+         );
+         CREATE TABLE session_messages (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             session_id TEXT NOT NULL,
+             message_id TEXT,
+             seq INTEGER NOT NULL,
+             role TEXT NOT NULL,
+             content_json TEXT NOT NULL,
+             created_at INTEGER NOT NULL,
+             updated_at INTEGER,
+             recalled_at INTEGER,
+             hidden_at INTEGER,
+             source TEXT NOT NULL DEFAULT 'chat',
+             interrupt_kind TEXT,
+             UNIQUE(session_id, seq)
+         );
+         INSERT INTO sessions(id, title, created_at, updated_at, message_count)
+             VALUES('s1', '存量会话', 1000, 2000, 1);
+         INSERT INTO session_memory(session_id, memory_json)
+             VALUES('s1', '{\"messages\":[\"hello\"]}');
+         INSERT INTO session_messages(session_id, message_id, seq, role, content_json, created_at)
+             VALUES('s1', 'm1', 1, 'user', '{\"text\":\"hi\"}', 1500);",
+    )
+    .expect("create v31 legacy db");
+
+    assert!(!column_exists(&conn, "sessions", "current_branch"));
+    assert!(!column_exists(&conn, "session_messages", "branch_name"));
+
+    init_schema(&conn).expect("upgrade v31 -> v32");
+
+    // 1. 版本号推进到 32
+    let version: i64 = conn
+        .query_row(
+            "SELECT CAST(value AS INTEGER) FROM app_state WHERE key = 'schema_version'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("read schema_version");
+    assert_eq!(version, SCHEMA_VERSION);
+    assert_eq!(version, 32);
+
+    // 2. 新增列存在且存量行默认归属 'main'
+    assert!(column_exists(&conn, "sessions", "current_branch"));
+    assert!(column_exists(&conn, "session_messages", "branch_name"));
+
+    let current_branch: String = conn
+        .query_row(
+            "SELECT current_branch FROM sessions WHERE id = 's1'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("read current_branch");
+    assert_eq!(current_branch, "main");
+
+    let msg_branch: String = conn
+        .query_row(
+            "SELECT branch_name FROM session_messages WHERE session_id = 's1' AND seq = 1",
+            [],
+            |r| r.get(0),
+        )
+        .expect("read branch_name");
+    assert_eq!(msg_branch, "main");
+
+    // 3. session_branches 回填默认根分支 'main'
+    let (parent_branch, fork_seq, fork_snapshot_id, created_at, updated_at): (
+        Option<String>,
+        Option<i64>,
+        Option<String>,
+        i64,
+        i64,
+    ) = conn
+        .query_row(
+            "SELECT parent_branch, fork_seq, fork_snapshot_id, created_at, updated_at
+             FROM session_branches
+             WHERE session_id = 's1' AND branch_name = 'main'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .expect("read backfilled session_branches");
+    assert_eq!(parent_branch, None);
+    assert_eq!(fork_seq, None);
+    assert_eq!(fork_snapshot_id, None);
+    assert_eq!(created_at, 1000);
+    assert_eq!(updated_at, 2000);
+
+    // 4. session_branch_memory 回填存量 session_memory 到 'main'
+    let (memory_json, mem_updated_at): (String, i64) = conn
+        .query_row(
+            "SELECT memory_json, updated_at
+             FROM session_branch_memory
+             WHERE session_id = 's1' AND branch_name = 'main'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("read backfilled session_branch_memory");
+    assert_eq!(memory_json, "{\"messages\":[\"hello\"]}");
+    assert_eq!(mem_updated_at, 2000);
+
+    // 5. 幂等性验证：修改数据后重复执行迁移与 init_schema 不报错且不覆盖已有值
+    conn.execute(
+        "UPDATE sessions SET current_branch = 'feat-a' WHERE id = 's1'",
+        [],
+    )
+    .expect("update current_branch");
+    conn.execute(
+        "UPDATE session_branch_memory SET memory_json = '{\"updated\":true}' WHERE session_id = 's1' AND branch_name = 'main'",
+        [],
+    )
+    .expect("update branch memory");
+
+    migrate_v32_multi_branch_conversation(&conn).expect("re-run v32 migration idempotent");
+    init_schema(&conn).expect("re-run init_schema idempotent");
+
+    let branch_after: String = conn
+        .query_row(
+            "SELECT current_branch FROM sessions WHERE id = 's1'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("re-read current_branch");
+    assert_eq!(branch_after, "feat-a");
+
+    let mem_after: String = conn
+        .query_row(
+            "SELECT memory_json FROM session_branch_memory WHERE session_id = 's1' AND branch_name = 'main'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("re-read branch memory");
+    assert_eq!(mem_after, "{\"updated\":true}");
+}
+
+/// v32：全新空库初始化后与迁移库同构，且外键级联删除生效。
+#[test]
+fn fresh_db_v32_schema_matches_migrated_schema() {
+    let conn = Connection::open_in_memory().expect("open memory db");
+    conn.execute_batch("PRAGMA foreign_keys = ON;")
+        .expect("enable foreign keys");
+
+    init_schema(&conn).expect("init fresh db");
+
+    assert!(column_exists(&conn, "sessions", "current_branch"));
+    assert!(column_exists(&conn, "session_messages", "branch_name"));
+
+    conn.execute_batch(
+        "INSERT INTO sessions(id, title, created_at, updated_at, message_count)
+             VALUES('s_fresh', '新会话', 100, 100, 0);
+         INSERT INTO session_branches(session_id, branch_name, parent_branch, fork_seq, fork_snapshot_id, created_at, updated_at)
+             VALUES('s_fresh', 'main', NULL, NULL, NULL, 100, 100),
+                   ('s_fresh', 'feat-1', 'main', 2, 'snap-2', 200, 200);
+         INSERT INTO session_branch_memory(session_id, branch_name, memory_json, updated_at)
+             VALUES('s_fresh', 'main', '{}', 100),
+                   ('s_fresh', 'feat-1', '{\"k\":1}', 200);",
+    )
+    .expect("insert branch data");
+
+    // 删除会话后，session_branches 和 session_branch_memory 应级联清空
+    conn.execute("DELETE FROM sessions WHERE id = 's_fresh'", [])
+        .expect("delete session");
+
+    let branch_count: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM session_branches WHERE session_id = 's_fresh'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count branches");
+    let mem_count: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM session_branch_memory WHERE session_id = 's_fresh'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("count branch memory");
+    assert_eq!(branch_count, 0, "删除会话后 session_branches 必须级联清空");
+    assert_eq!(
+        mem_count, 0,
+        "删除会话后 session_branch_memory 必须级联清空"
+    );
+}

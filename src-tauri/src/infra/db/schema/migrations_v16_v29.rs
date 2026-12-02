@@ -1007,3 +1007,124 @@ pub(super) fn migrate_v31_add_session_thinking_effort(
     }
     Ok(())
 }
+
+/// v32：多分支对话树 Schema 扩展（代码 + 对话 + AI 记忆三位一体联动）。
+///
+/// ## 变更内容
+/// 1. `sessions` 新增 `current_branch TEXT NOT NULL DEFAULT 'main'`（当前活跃分支）；
+/// 2. `session_messages` 新增 `branch_name TEXT NOT NULL DEFAULT 'main'` 及联合索引 `idx_session_messages_branch_seq`；
+/// 3. 新增 `session_branches` 表（记录会话内分支父子拓扑与分叉点 `fork_seq`/`fork_snapshot_id`）及索引 `idx_session_branches_parent`；
+/// 4. 新增 `session_branch_memory` 表（按分支隔离的 AI 记忆）；
+/// 5. 为存量会话回填默认 `'main'` 根分支记录，并将存量 `session_memory` 拷贝回填到 `'main'` 分支记忆。
+pub(super) fn migrate_v32_multi_branch_conversation(
+    conn: &Connection,
+) -> Result<(), rusqlite::Error> {
+    // 1. 为 sessions 补充 current_branch 列
+    let has_sessions = db_table_exists(conn, "sessions")?;
+    if has_sessions {
+        let has_current_branch = {
+            let mut stmt = conn.prepare("PRAGMA table_info(sessions)")?;
+            let found = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .filter_map(Result::ok)
+                .any(|column| column == "current_branch");
+            found
+        };
+        if !has_current_branch {
+            conn.execute(
+                "ALTER TABLE sessions ADD COLUMN current_branch TEXT NOT NULL DEFAULT 'main'",
+                [],
+            )?;
+        }
+    }
+
+    // 2. 为 session_messages 补充 branch_name 列及联合索引
+    if db_table_exists(conn, "session_messages")? {
+        let has_branch_name = {
+            let mut stmt = conn.prepare("PRAGMA table_info(session_messages)")?;
+            let found = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .filter_map(Result::ok)
+                .any(|column| column == "branch_name");
+            found
+        };
+        if !has_branch_name {
+            conn.execute(
+                "ALTER TABLE session_messages ADD COLUMN branch_name TEXT NOT NULL DEFAULT 'main'",
+                [],
+            )?;
+        }
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_session_messages_branch_seq
+                ON session_messages(session_id, branch_name, seq)",
+            [],
+        )?;
+    }
+
+    // 3. 创建 session_branches 与 session_branch_memory 表（幂等）
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS session_branches (
+            session_id TEXT NOT NULL,
+            branch_name TEXT NOT NULL,
+            parent_branch TEXT,
+            fork_seq INTEGER,
+            fork_snapshot_id TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (session_id, branch_name),
+            FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_session_branches_parent
+            ON session_branches(session_id, parent_branch);
+
+        CREATE TABLE IF NOT EXISTS session_branch_memory (
+            session_id TEXT NOT NULL,
+            branch_name TEXT NOT NULL,
+            memory_json TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (session_id, branch_name),
+            FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+        );
+        "#,
+    )?;
+
+    // 4. 为存量会话回填默认根分支 'main'
+    if has_sessions {
+        conn.execute(
+            "INSERT OR IGNORE INTO session_branches (
+                session_id, branch_name, parent_branch, fork_seq, fork_snapshot_id, created_at, updated_at
+             )
+             SELECT id, 'main', NULL, NULL, NULL, created_at, updated_at
+             FROM sessions",
+            [],
+        )?;
+    }
+
+    // 5. 将存量 session_memory 回填到 session_branch_memory 的 'main' 分支
+    if db_table_exists(conn, "session_memory")? {
+        if has_sessions {
+            conn.execute(
+                "INSERT OR IGNORE INTO session_branch_memory (
+                    session_id, branch_name, memory_json, updated_at
+                 )
+                 SELECT sm.session_id, 'main', sm.memory_json, COALESCE(s.updated_at, 0)
+                 FROM session_memory sm
+                 LEFT JOIN sessions s ON s.id = sm.session_id",
+                [],
+            )?;
+        } else {
+            conn.execute(
+                "INSERT OR IGNORE INTO session_branch_memory (
+                    session_id, branch_name, memory_json, updated_at
+                 )
+                 SELECT session_id, 'main', memory_json, 0
+                 FROM session_memory",
+                [],
+            )?;
+        }
+    }
+
+    Ok(())
+}

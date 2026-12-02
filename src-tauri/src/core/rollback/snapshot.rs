@@ -119,6 +119,7 @@ pub struct BranchView {
 #[ts(rename_all = "camelCase")]
 pub struct SnapshotNode {
     pub id: String,
+    pub branch_name: String,
     #[ts(optional = nullable)]
     pub message: Option<String>,
     #[ts(type = "number")]
@@ -199,27 +200,14 @@ impl Workspace {
             }
             Patch::UpdateFile {
                 path,
-                old_content,
                 new_content,
                 content_hash,
                 ..
             } => {
-                let old = resolve_content(old_content, content_hash.as_ref().map(|h| &h.0));
+                // 重放时以补丁记录的完整目标内容为准：即使此前用户手动改过磁盘文件
+                // 或历史快照存在基线漂移，也能可靠重建到该快照对应的真实文件内容。
                 let new = resolve_content(new_content, content_hash.as_ref().map(|h| &h.1));
-                match self.files.get(path) {
-                    Some(current) => {
-                        if *current != old {
-                            return Err(PatchError::HashMismatch {
-                                expected: Patch::content_hash(&old),
-                                actual: Patch::content_hash(current),
-                            });
-                        }
-                    }
-                    None => {
-                        self.files.insert(path.clone(), old.clone());
-                    }
-                }
-                self.files.insert(path.clone(), new.clone());
+                self.files.insert(path.clone(), new);
                 Ok(())
             }
             Patch::RenameFile { old_path, new_path } => {
@@ -482,6 +470,54 @@ impl SnapshotTree {
         Ok(())
     }
 
+    /// 删除指定分支及其独占的快照节点（禁止删除 `main`）。
+    ///
+    /// - 若被删分支为当前活跃分支，则自动切回 `fallback_branch`（若不存在则回退到 `"main"`），
+    ///   并返回 `Ok(true)` 表示需要调用方同步工作区与会话当前分支；否则返回 `Ok(false)`。
+    pub fn delete_branch(
+        &mut self,
+        branch_name: &str,
+        fallback_branch: &str,
+    ) -> Result<bool, String> {
+        if branch_name == "main" {
+            return Err("不能删除默认根分支 main".to_string());
+        }
+        if !self.branches.contains_key(branch_name) {
+            return Err(format!("分支 '{}' 不存在", branch_name));
+        }
+
+        // 先移除分支条目
+        self.branches.remove(branch_name);
+
+        // 收集所有剩余分支的 head 及其祖先节点，确保只清理被删分支独占的节点
+        let mut reachable = std::collections::HashSet::new();
+        for branch in self.branches.values() {
+            let mut cur = Some(branch.head_snapshot_id.clone());
+            while let Some(id) = cur {
+                if !reachable.insert(id.clone()) {
+                    break;
+                }
+                cur = self.nodes.get(&id).and_then(|n| n.parent_id.clone());
+            }
+        }
+        self.nodes
+            .retain(|id, node| node.branch_name != branch_name || reachable.contains(id));
+
+        let switched = if self.current_branch == branch_name {
+            let target = if self.branches.contains_key(fallback_branch) {
+                fallback_branch.to_string()
+            } else {
+                "main".to_string()
+            };
+            self.switch_branch(&target)?;
+            true
+        } else {
+            false
+        };
+
+        Ok(switched)
+    }
+
     /// 生成前端展示用的树形视图
     pub fn to_view(&self) -> SnapshotTreeView {
         let branches: Vec<BranchView> = self
@@ -496,6 +532,7 @@ impl SnapshotTree {
                         is_active: branch.is_active,
                         root: SnapshotNode {
                             id: String::new(),
+                            branch_name: branch.name.clone(),
                             message: Some("空分支".to_string()),
                             timestamp: branch.created_at,
                             is_checkpoint: false,
@@ -505,7 +542,8 @@ impl SnapshotTree {
                     };
                 }
 
-                let root = self.build_tree_from(&branch.head_snapshot_id);
+                let root_id = self.find_root_for(&branch.head_snapshot_id);
+                let root = self.build_tree_from(&root_id);
                 BranchView {
                     name: branch.name.clone(),
                     description: branch.description.clone(),
@@ -523,12 +561,28 @@ impl SnapshotTree {
         }
     }
 
+    /// 从指定快照节点沿 parent_id 向上回溯至整棵树的根节点（带防环保护）
+    fn find_root_for(&self, start_id: &str) -> String {
+        let mut current = start_id.to_string();
+        let mut visited = HashSet::new();
+        while visited.insert(current.clone()) {
+            match self.nodes.get(&current).and_then(|s| s.parent_id.as_ref()) {
+                Some(parent_id) if self.nodes.contains_key(parent_id) => {
+                    current = parent_id.clone();
+                }
+                _ => break,
+            }
+        }
+        current
+    }
+
     fn build_tree_from(&self, snapshot_id: &str) -> SnapshotNode {
         let snapshot = match self.nodes.get(snapshot_id) {
             Some(s) => s,
             None => {
                 return SnapshotNode {
                     id: snapshot_id.to_string(),
+                    branch_name: String::new(),
                     message: None,
                     timestamp: 0,
                     is_checkpoint: false,
@@ -547,6 +601,7 @@ impl SnapshotTree {
 
         SnapshotNode {
             id: snapshot.id.clone(),
+            branch_name: snapshot.branch_name.clone(),
             message: snapshot.message.clone(),
             timestamp: snapshot.created_at,
             is_checkpoint: snapshot.is_checkpoint,
@@ -594,4 +649,37 @@ fn current_timestamp() -> u64 {
 fn generate_id() -> String {
     use uuid::Uuid;
     format!("snap_{}", &Uuid::new_v4().to_string()[..8])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn count_nodes(node: &SnapshotNode) -> usize {
+        if node.id.is_empty() {
+            return 0;
+        }
+        1 + node.children.iter().map(count_nodes).sum::<usize>()
+    }
+
+    #[test]
+    fn to_view_returns_full_ancestor_chain_from_root() {
+        let mut tree = SnapshotTree::new("session_test");
+        let s1 = tree.create_snapshot(vec![], Some("first".to_string()), None, None, false, None);
+        let s2 = tree.create_snapshot(vec![], Some("second".to_string()), None, None, false, None);
+        let s3 = tree.create_snapshot(vec![], Some("third".to_string()), None, None, false, None);
+
+        let view = tree.to_view();
+        assert_eq!(view.current_snapshot_id, s3.id);
+        let main_branch = view
+            .branches
+            .iter()
+            .find(|b| b.name == "main")
+            .expect("main branch should exist");
+
+        assert_eq!(main_branch.root.id, s1.id);
+        assert_eq!(count_nodes(&main_branch.root), 3);
+        assert_eq!(main_branch.root.children[0].id, s2.id);
+        assert_eq!(main_branch.root.children[0].children[0].id, s3.id);
+    }
 }

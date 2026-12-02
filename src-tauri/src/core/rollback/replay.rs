@@ -720,6 +720,64 @@ impl ReplayEngine {
 
         Ok(outcome)
     }
+
+    /// 检出/切换到快照树中的任意目标节点（支持前进、后退与跨分支切换）。
+    ///
+    /// 与 [`Self::rollback_to`]（严格单向撤回）不同：
+    /// 1. 不要求目标必须是当前节点的祖先；通过 LCA（最近公共祖先）计算需清理的残留路径；
+    /// 2. 切换后更新 `current_snapshot_id` 与 `current_branch`，但不覆写原分支的 `head_snapshot_id`，
+    ///    确保各分支历史链路完整保留，随时可自由往返切换。
+    pub async fn checkout_to(
+        &self,
+        tree: &mut SnapshotTree,
+        target_id: &str,
+        target_dir: &PathBuf,
+    ) -> Result<RollbackOutcome, ReplayError> {
+        let target_branch = tree
+            .nodes
+            .get(target_id)
+            .ok_or_else(|| ReplayError::SnapshotNotFound(target_id.to_string()))?
+            .branch_name
+            .clone();
+
+        let mut workspace = self.rebuild_workspace(tree, target_id)?;
+
+        // 计算从当前节点到最近公共祖先（LCA）之间新建/改名产生的路径：
+        // 若这些路径在目标工作区中不存在，必须加入清理清单，避免跨分支切换留下孤儿文件。
+        if !tree.current_snapshot_id.is_empty() && tree.current_snapshot_id != target_id {
+            let lca = self.find_lowest_common_ancestor(tree, &tree.current_snapshot_id, target_id)?;
+            let undo_patches = self.collect_undo_patches(tree, &tree.current_snapshot_id, &lca)?;
+            for patch in &undo_patches {
+                let path = match patch {
+                    Patch::CreateFile { path, .. } => path.as_str(),
+                    Patch::RenameFile { new_path, .. } => new_path.as_str(),
+                    _ => continue,
+                };
+                if !workspace.files.contains_key(path) {
+                    workspace.delete_paths.insert(path.to_string());
+                }
+            }
+        }
+
+        let ctx = RollbackContext {
+            known_paths: known_paths_in_tree(tree),
+            trash_restores: self.trash_restores_between(tree, target_id)?,
+        };
+
+        let atomic_rollback =
+            AtomicFileRollback::prepare(&workspace, target_dir, &self.session_id, &ctx)?;
+        let outcome = atomic_rollback.execute().await?;
+
+        tree.current_snapshot_id = target_id.to_string();
+        if !target_branch.is_empty() && tree.branches.contains_key(&target_branch) {
+            tree.current_branch = target_branch.clone();
+            for b in tree.branches.values_mut() {
+                b.is_active = b.name == target_branch;
+            }
+        }
+
+        Ok(outcome)
+    }
 }
 
 impl AtomicFileRollback {
@@ -1674,5 +1732,97 @@ mod sweep_tests {
             restores.get("C:/ws/deleted.txt").map(String::as_str),
             Some("C:/trash/2_deleted.txt")
         );
+    }
+
+    /// 跨分支无损检出（checkout_to）：
+    /// 验证通过 LCA 双向重放时，原分支新建文件被清理、目标分支文件完整恢复，
+    /// 且各分支的 head_snapshot_id 均无损保留，可自由往返切换。
+    #[tokio::test]
+    async fn checkout_to_supports_cross_branch_and_preserves_branch_heads() {
+        init_agent_home();
+        let root = fresh_root("checkout_cross_branch");
+        let base_path = root.join("base.txt");
+        let main_path = root.join("main_only.txt");
+        let feat_path = root.join("feat_only.txt");
+
+        let mut tree = SnapshotTree::new("s-checkout-cross");
+
+        // main: snap1 (base.txt) -> snap2 (main_only.txt)
+        let snap1 = snapshot(
+            &mut tree,
+            vec![Patch::CreateFile {
+                path: base_path.to_string_lossy().into_owned(),
+                content: "base v1".to_string(),
+            }],
+            "main base",
+        );
+        let snap2 = snapshot(
+            &mut tree,
+            vec![Patch::CreateFile {
+                path: main_path.to_string_lossy().into_owned(),
+                content: "main content".to_string(),
+            }],
+            "main only",
+        );
+
+        // 从 snap1 分叉出 feat 分支并切换过去提交 snap3 (feat_only.txt)
+        tree.create_branch(
+            "feat".to_string(),
+            Some(snap1.id.clone()),
+            None,
+            Some("feature branch".into()),
+        )
+        .expect("create feat branch");
+        tree.switch_branch("feat").expect("switch to feat");
+        let snap3 = snapshot(
+            &mut tree,
+            vec![Patch::CreateFile {
+                path: feat_path.to_string_lossy().into_owned(),
+                content: "feat content".to_string(),
+            }],
+            "feat only",
+        );
+
+        // 模拟当前磁盘处于 feat(snap3) 状态
+        std::fs::write(&base_path, "base v1").unwrap();
+        std::fs::write(&feat_path, "feat content").unwrap();
+        assert!(!main_path.exists());
+
+        let engine = ReplayEngine::new("s-checkout-cross");
+
+        // 1. 从 feat(snap3) 跨分支检出到 main(snap2)
+        let outcome1 = engine
+            .checkout_to(&mut tree, &snap2.id, &root)
+            .await
+            .expect("checkout feat -> main");
+        assert!(outcome1.restore_failures.is_empty());
+        assert_eq!(tree.current_branch, "main");
+        assert_eq!(tree.current_snapshot_id, snap2.id);
+        // 无损保留原分支 head
+        assert_eq!(
+            tree.branches.get("feat").unwrap().head_snapshot_id,
+            snap3.id
+        );
+        assert_eq!(std::fs::read_to_string(&base_path).unwrap(), "base v1");
+        assert_eq!(std::fs::read_to_string(&main_path).unwrap(), "main content");
+        assert!(!feat_path.exists(), "切到 main 后 feat 独有文件必须被清理");
+
+        // 2. 再次从 main(snap2) 跨分支切回 feat(snap3)
+        let outcome2 = engine
+            .checkout_to(&mut tree, &snap3.id, &root)
+            .await
+            .expect("checkout main -> feat");
+        assert!(outcome2.restore_failures.is_empty());
+        assert_eq!(tree.current_branch, "feat");
+        assert_eq!(tree.current_snapshot_id, snap3.id);
+        assert_eq!(
+            tree.branches.get("main").unwrap().head_snapshot_id,
+            snap2.id
+        );
+        assert_eq!(std::fs::read_to_string(&base_path).unwrap(), "base v1");
+        assert_eq!(std::fs::read_to_string(&feat_path).unwrap(), "feat content");
+        assert!(!main_path.exists(), "切回 feat 后 main 独有文件必须被清理");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

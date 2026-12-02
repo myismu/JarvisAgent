@@ -15,8 +15,13 @@
 //! - External: `rusqlite`, `serde_json`
 
 use crate::infra::types::models::{Message, MessageSource, SessionContextSnapshot, SessionMemory};
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, types::Value, OptionalExtension, Row};
 use std::collections::HashMap;
+
+use super::branches::{
+    build_branch_filter_sql, get_current_branch_in, load_branch_memory_json_in,
+    resolve_branch_ancestor_segments_in, resolve_current_branch_ancestor_segments_in,
+};
 #[derive(Debug, Clone)]
 pub struct StoredSessionMessage {
     pub message_id: String,
@@ -43,117 +48,153 @@ pub fn append_or_upsert_session_messages(
     now: u64,
 ) -> Result<(), String> {
     crate::infra::db::with_transaction(|tx| {
-        let mut next_seq: i64 = tx
+        append_or_upsert_session_messages_in(
+            tx,
+            session_id,
+            messages,
+            message_ids,
+            sources,
+            interrupt_kinds,
+            now,
+        )
+    })
+}
+
+/// [`append_or_upsert_session_messages`] 的 connection 版本（供事务与内存库单测复用）。
+///
+/// 新写入的消息自动标记为当前活跃分支 `sessions.current_branch`；
+/// 若命中已有 `message_id` 触发 `ON CONFLICT DO UPDATE`，**刻意不覆盖 `branch_name`**，
+/// 以确保分叉点之前的祖先消息始终保留其原始归属分支（不可变前缀）。
+pub(super) fn append_or_upsert_session_messages_in(
+    tx: &rusqlite::Connection,
+    session_id: &str,
+    messages: &[Message],
+    message_ids: &[String],
+    sources: &[MessageSource],
+    interrupt_kinds: &[Option<String>],
+    now: u64,
+) -> Result<(), String> {
+    let (current_branch, segments) = resolve_current_branch_ancestor_segments_in(tx, session_id)?;
+    let (branch_clause, branch_values) = build_branch_filter_sql(&segments, 2);
+
+    let mut next_seq: i64 = tx
+        .query_row(
+            "SELECT COALESCE(MAX(seq), -1) + 1 FROM session_messages WHERE session_id = ?1",
+            [session_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+
+    let mut content_params: Vec<Value> = vec![Value::Text(session_id.to_string())];
+    content_params.extend(branch_values);
+    let existing_sql = format!(
+        "SELECT message_id, seq, role, content_json
+         FROM session_messages
+         WHERE session_id = ?1
+           AND hidden_at IS NULL
+           AND recalled_at IS NULL
+           AND {}",
+        branch_clause
+    );
+    let mut existing_by_content = tx
+        .prepare(&existing_sql)
+        .map_err(|e| e.to_string())?
+        .query_map(rusqlite::params_from_iter(content_params.iter()), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+
+    for (idx, message) in messages.iter().enumerate() {
+        let Some(message_id) = message_ids.get(idx).filter(|id| !id.trim().is_empty()) else {
+            continue;
+        };
+        // 与消息平行的来源；缺来源按 `Chat` 补（口径同 `normalize_message_ids`）
+        let source = sources
+            .get(idx)
+            .copied()
+            .unwrap_or(MessageSource::Chat)
+            .as_db();
+        // 中断类型（None = 非中断消息）；与 messages/sources 平行取值
+        let interrupt_kind = interrupt_kinds.get(idx).and_then(|k| k.as_deref());
+        let role = match message {
+            Message::User { .. } => "user",
+            Message::Assistant { .. } => "assistant",
+        };
+        let content_json = serde_json::to_string(message).map_err(|e| e.to_string())?;
+        let existing_seq: Option<i64> = tx
             .query_row(
-                "SELECT COALESCE(MAX(seq), -1) + 1 FROM session_messages WHERE session_id = ?1",
-                [session_id],
+                "SELECT seq FROM session_messages WHERE session_id = ?1 AND message_id = ?2",
+                params![session_id, message_id],
                 |row| row.get(0),
             )
+            .optional()
             .map_err(|e| e.to_string())?;
-
-        let mut existing_by_content = tx
-            .prepare(
-                "SELECT message_id, seq, role, content_json
-                 FROM session_messages
-                 WHERE session_id = ?1 AND hidden_at IS NULL AND recalled_at IS NULL",
-            )
-            .map_err(|e| e.to_string())?
-            .query_map([session_id], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                ))
-            })
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-
-        for (idx, message) in messages.iter().enumerate() {
-            let Some(message_id) = message_ids.get(idx).filter(|id| !id.trim().is_empty()) else {
-                continue;
-            };
-            // 与消息平行的来源；缺来源按 `Chat` 补（口径同 `normalize_message_ids`）
-            let source = sources
-                .get(idx)
-                .copied()
-                .unwrap_or(MessageSource::Chat)
-                .as_db();
-            // 中断类型（None = 非中断消息）；与 messages/sources 平行取值
-            let interrupt_kind = interrupt_kinds.get(idx).and_then(|k| k.as_deref());
-            let role = match message {
-                Message::User { .. } => "user",
-                Message::Assistant { .. } => "assistant",
-            };
-            let content_json = serde_json::to_string(message).map_err(|e| e.to_string())?;
-            let existing_seq: Option<i64> = tx
-                .query_row(
-                    "SELECT seq FROM session_messages WHERE session_id = ?1 AND message_id = ?2",
-                    params![session_id, message_id],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(|e| e.to_string())?;
-            let seq = if let Some(seq) = existing_seq {
-                seq
-            } else if let Some(position) = existing_by_content.iter().position(
-                |(existing_message_id, _, existing_role, existing_content_json)| {
-                    existing_message_id != message_id
-                        && existing_role == role
-                        && existing_content_json == &content_json
-                },
-            ) {
-                let (_, seq, _, _) = existing_by_content.remove(position);
-                tx.execute(
-                    "UPDATE session_messages
-                     SET message_id = ?3, updated_at = ?4, source = ?5, interrupt_kind = ?6
-                     WHERE session_id = ?1 AND seq = ?2",
-                    params![
-                        session_id,
-                        seq,
-                        message_id,
-                        now as i64,
-                        source,
-                        interrupt_kind
-                    ],
-                )
-                .map_err(|e| e.to_string())?;
-                seq
-            } else {
-                let seq = next_seq;
-                next_seq += 1;
-                seq
-            };
-
+        let seq = if let Some(seq) = existing_seq {
+            seq
+        } else if let Some(position) = existing_by_content.iter().position(
+            |(existing_message_id, _, existing_role, existing_content_json)| {
+                existing_message_id != message_id
+                    && existing_role == role
+                    && existing_content_json == &content_json
+            },
+        ) {
+            let (_, seq, _, _) = existing_by_content.remove(position);
             tx.execute(
-                "INSERT INTO session_messages(
-                    session_id, message_id, seq, role, content_json, created_at, updated_at, source, interrupt_kind
-                 ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8)
-                 ON CONFLICT(session_id, message_id) DO UPDATE SET
-                    role = excluded.role,
-                    content_json = excluded.content_json,
-                    updated_at = excluded.updated_at,
-                    source = excluded.source,
-                    interrupt_kind = excluded.interrupt_kind,
-                    hidden_at = NULL,
-                    recalled_at = NULL",
+                "UPDATE session_messages
+                 SET message_id = ?3, updated_at = ?4, source = ?5, interrupt_kind = ?6
+                 WHERE session_id = ?1 AND seq = ?2",
                 params![
                     session_id,
-                    message_id,
                     seq,
-                    role,
-                    content_json,
+                    message_id,
                     now as i64,
                     source,
-                    interrupt_kind,
+                    interrupt_kind
                 ],
             )
             .map_err(|e| e.to_string())?;
-        }
+            seq
+        } else {
+            let seq = next_seq;
+            next_seq += 1;
+            seq
+        };
 
-        Ok(())
-    })
+        tx.execute(
+            "INSERT INTO session_messages(
+                session_id, message_id, seq, role, content_json, created_at, updated_at, source, interrupt_kind, branch_name
+             ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9)
+             ON CONFLICT(session_id, message_id) DO UPDATE SET
+                role = excluded.role,
+                content_json = excluded.content_json,
+                updated_at = excluded.updated_at,
+                source = excluded.source,
+                interrupt_kind = excluded.interrupt_kind,
+                hidden_at = NULL,
+                recalled_at = NULL",
+            params![
+                session_id,
+                message_id,
+                seq,
+                role,
+                content_json,
+                now as i64,
+                source,
+                interrupt_kind,
+                current_branch,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    Ok(())
 }
 
 /// `session_messages` 的 SELECT 列清单（**本表所有 SELECT 共用这一份，不许各自抄一份**）。
@@ -173,30 +214,63 @@ pub(super) const SESSION_MESSAGE_COLUMNS: &str =
 pub fn list_visible_session_messages(
     session_id: &str,
 ) -> Result<Vec<StoredSessionMessage>, String> {
-    crate::infra::db::with_read_connection(|conn| {
-        let mut stmt = conn
-            .prepare(&format!(
-                "SELECT {} FROM session_messages
-                 WHERE session_id = ?1
-                   AND hidden_at IS NULL
-                   AND recalled_at IS NULL
-                   AND source != ?2
-                 ORDER BY seq ASC",
-                SESSION_MESSAGE_COLUMNS
-            ))
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(
-                params![session_id, MessageSource::Compact.as_db()],
-                stored_session_message_from_row,
-            )
-            .map_err(|e| e.to_string())?;
-        let mut messages = Vec::new();
-        for row in rows {
-            messages.push(row.map_err(|e| e.to_string())?);
-        }
-        Ok(messages)
-    })
+    crate::infra::db::with_read_connection(|conn| list_visible_session_messages_in(conn, session_id))
+}
+
+/// [`list_visible_session_messages`] 的 connection 版本（按当前分支祖先链过滤）。
+pub(super) fn list_visible_session_messages_in(
+    conn: &rusqlite::Connection,
+    session_id: &str,
+) -> Result<Vec<StoredSessionMessage>, String> {
+    let (_, segments) = resolve_current_branch_ancestor_segments_in(conn, session_id)?;
+    list_visible_session_messages_with_segments_in(conn, session_id, &segments)
+}
+
+/// 按指定分支的祖先链查询全部可见消息（connection 版本）。
+pub(super) fn list_visible_session_messages_for_branch_in(
+    conn: &rusqlite::Connection,
+    session_id: &str,
+    branch_name: &str,
+) -> Result<Vec<StoredSessionMessage>, String> {
+    let segments = resolve_branch_ancestor_segments_in(conn, session_id, branch_name)?;
+    list_visible_session_messages_with_segments_in(conn, session_id, &segments)
+}
+
+fn list_visible_session_messages_with_segments_in(
+    conn: &rusqlite::Connection,
+    session_id: &str,
+    segments: &[super::branches::BranchAncestorSegment],
+) -> Result<Vec<StoredSessionMessage>, String> {
+    let (branch_clause, branch_values) = build_branch_filter_sql(segments, 3);
+    let mut query_params: Vec<Value> = vec![
+        Value::Text(session_id.to_string()),
+        Value::Text(MessageSource::Compact.as_db().to_string()),
+    ];
+    query_params.extend(branch_values);
+
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {} FROM session_messages
+             WHERE session_id = ?1
+               AND hidden_at IS NULL
+               AND recalled_at IS NULL
+               AND source != ?2
+               AND {}
+             ORDER BY seq ASC",
+            SESSION_MESSAGE_COLUMNS, branch_clause
+        ))
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(
+            rusqlite::params_from_iter(query_params.iter()),
+            stored_session_message_from_row,
+        )
+        .map_err(|e| e.to_string())?;
+    let mut messages = Vec::new();
+    for row in rows {
+        messages.push(row.map_err(|e| e.to_string())?);
+    }
+    Ok(messages)
 }
 
 /// 分页读取可见消息（懒加载）：以 `before_seq` 为游标向**更早**方向取 `limit` 条，
@@ -215,12 +289,22 @@ pub fn list_visible_session_messages_paged(
     })
 }
 
-fn list_visible_session_messages_paged_in(
+pub(super) fn list_visible_session_messages_paged_in(
     conn: &rusqlite::Connection,
     session_id: &str,
     before_seq: Option<i64>,
     limit: usize,
 ) -> Result<Vec<StoredSessionMessage>, String> {
+    let (_, segments) = resolve_current_branch_ancestor_segments_in(conn, session_id)?;
+    let (branch_clause, branch_values) = build_branch_filter_sql(&segments, 5);
+    let mut query_params: Vec<Value> = vec![
+        Value::Text(session_id.to_string()),
+        before_seq.map(Value::Integer).unwrap_or(Value::Null),
+        Value::Integer(limit as i64),
+        Value::Text(MessageSource::Compact.as_db().to_string()),
+    ];
+    query_params.extend(branch_values);
+
     let mut stmt = conn
         .prepare(&format!(
             "SELECT {} FROM session_messages
@@ -229,19 +313,15 @@ fn list_visible_session_messages_paged_in(
                AND recalled_at IS NULL
                AND source != ?4
                AND (?2 IS NULL OR seq < ?2)
+               AND {}
              ORDER BY seq DESC
              LIMIT ?3",
-            SESSION_MESSAGE_COLUMNS
+            SESSION_MESSAGE_COLUMNS, branch_clause
         ))
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map(
-            rusqlite::params![
-                session_id,
-                before_seq,
-                limit as i64,
-                MessageSource::Compact.as_db()
-            ],
+            rusqlite::params_from_iter(query_params.iter()),
             stored_session_message_from_row,
         )
         .map_err(|e| e.to_string())?;
@@ -407,15 +487,24 @@ pub(super) fn find_session_message_by_id_in(
     session_id: &str,
     message_id: &str,
 ) -> Result<Option<StoredSessionMessage>, String> {
+    let (_, segments) = resolve_current_branch_ancestor_segments_in(conn, session_id)?;
+    let (branch_clause, branch_values) = build_branch_filter_sql(&segments, 3);
+    let mut query_params: Vec<Value> = vec![
+        Value::Text(session_id.to_string()),
+        Value::Text(message_id.to_string()),
+    ];
+    query_params.extend(branch_values);
+
     conn.query_row(
         &format!(
             "SELECT {} FROM session_messages
              WHERE session_id = ?1 AND message_id = ?2
                AND hidden_at IS NULL
-               AND recalled_at IS NULL",
-            SESSION_MESSAGE_COLUMNS
+               AND recalled_at IS NULL
+               AND {}",
+            SESSION_MESSAGE_COLUMNS, branch_clause
         ),
-        params![session_id, message_id],
+        rusqlite::params_from_iter(query_params.iter()),
         stored_session_message_from_row,
     )
     .optional()
@@ -428,39 +517,78 @@ pub fn hide_session_messages_from_seq(
     recalled: bool,
 ) -> Result<(), String> {
     crate::infra::db::with_connection(|conn| {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
-        if recalled {
-            conn.execute(
-                "UPDATE session_messages
-                 SET hidden_at = COALESCE(hidden_at, ?3), recalled_at = COALESCE(recalled_at, ?3)
-                 WHERE session_id = ?1 AND seq >= ?2",
-                params![session_id, seq as i64, now as i64],
-            )
-        } else {
-            conn.execute(
-                "UPDATE session_messages
-                 SET hidden_at = COALESCE(hidden_at, ?3)
-                 WHERE session_id = ?1 AND seq >= ?2",
-                params![session_id, seq as i64, now as i64],
-            )
-        }
-        .map_err(|e| e.to_string())?;
-        Ok(())
+        hide_session_messages_from_seq_in(conn, session_id, seq, recalled)
     })
+}
+
+/// [`hide_session_messages_from_seq`] 的 connection 版本：仅作用于当前分支祖先链上的消息，
+/// 避免撤回/回滚误伤父分支分叉后新增的消息或兄弟分支的消息。
+pub(super) fn hide_session_messages_from_seq_in(
+    conn: &rusqlite::Connection,
+    session_id: &str,
+    seq: usize,
+    recalled: bool,
+) -> Result<(), String> {
+    let (_, segments) = resolve_current_branch_ancestor_segments_in(conn, session_id)?;
+    let (branch_clause, branch_values) = build_branch_filter_sql(&segments, 4);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+    let mut query_params: Vec<Value> = vec![
+        Value::Text(session_id.to_string()),
+        Value::Integer(seq as i64),
+        Value::Integer(now),
+    ];
+    query_params.extend(branch_values);
+
+    let sql = if recalled {
+        format!(
+            "UPDATE session_messages
+             SET hidden_at = COALESCE(hidden_at, ?3), recalled_at = COALESCE(recalled_at, ?3)
+             WHERE session_id = ?1 AND seq >= ?2 AND {}",
+            branch_clause
+        )
+    } else {
+        format!(
+            "UPDATE session_messages
+             SET hidden_at = COALESCE(hidden_at, ?3)
+             WHERE session_id = ?1 AND seq >= ?2 AND {}",
+            branch_clause
+        )
+    };
+    conn.execute(&sql, rusqlite::params_from_iter(query_params.iter()))
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 pub fn delete_session_messages_from_seq(session_id: &str, seq: usize) -> Result<(), String> {
     crate::infra::db::with_connection(|conn| {
-        conn.execute(
-            "DELETE FROM session_messages WHERE session_id = ?1 AND seq >= ?2",
-            params![session_id, seq as i64],
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(())
+        delete_session_messages_from_seq_in(conn, session_id, seq)
     })
+}
+
+/// [`delete_session_messages_from_seq`] 的 connection 版本：仅删除当前分支祖先链上 `seq >= target` 的消息。
+pub(super) fn delete_session_messages_from_seq_in(
+    conn: &rusqlite::Connection,
+    session_id: &str,
+    seq: usize,
+) -> Result<(), String> {
+    let (_, segments) = resolve_current_branch_ancestor_segments_in(conn, session_id)?;
+    let (branch_clause, branch_values) = build_branch_filter_sql(&segments, 3);
+    let mut query_params: Vec<Value> = vec![
+        Value::Text(session_id.to_string()),
+        Value::Integer(seq as i64),
+    ];
+    query_params.extend(branch_values);
+
+    let sql = format!(
+        "DELETE FROM session_messages WHERE session_id = ?1 AND seq >= ?2 AND {}",
+        branch_clause
+    );
+    conn.execute(&sql, rusqlite::params_from_iter(query_params.iter()))
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// 删除 session_messages 中指定 source 的消息（压缩时清理 internal/background）
@@ -482,52 +610,63 @@ pub fn delete_session_messages_by_source(
     })
 }
 
-/// 隐藏 session_messages 中已不在 memory.message_ids 里的孤儿行
-/// 压缩后 message_ids 被替换为新ID，旧行需要标记 hidden 以保持两表一致
+/// 隐藏 session_messages 中已不在 memory.message_ids 里的孤儿行（仅限当前活跃分支）
+/// 压缩后 message_ids 被替换为新ID，旧行需要标记 hidden 以保持两表一致；
+/// 仅作用于当前分支，避免误隐藏父分支或兄弟分支的历史消息。
 pub fn hide_orphan_session_messages(
     session_id: &str,
     alive_message_ids: &[String],
 ) -> Result<usize, String> {
     crate::infra::db::with_connection(|conn| {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as i64;
-        // 将不在 alive_message_ids 中且未被隐藏的行标记 hidden_at
-        let placeholders: Vec<String> = alive_message_ids
-            .iter()
-            .enumerate()
-            .map(|(i, _)| format!("?{}", i + 3))
-            .collect();
-        let sql = if alive_message_ids.is_empty() {
+        hide_orphan_session_messages_in(conn, session_id, alive_message_ids)
+    })
+}
+
+pub(super) fn hide_orphan_session_messages_in(
+    conn: &rusqlite::Connection,
+    session_id: &str,
+    alive_message_ids: &[String],
+) -> Result<usize, String> {
+    let current_branch = get_current_branch_in(conn, session_id)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+    // 将当前分支中不在 alive_message_ids 中且未被隐藏的行标记 hidden_at
+    let placeholders: Vec<String> = alive_message_ids
+        .iter()
+        .enumerate()
+        .map(|(i, _)| format!("?{}", i + 5))
+        .collect();
+    let sql = if alive_message_ids.is_empty() {
+        "UPDATE session_messages
+         SET hidden_at = COALESCE(hidden_at, ?1), updated_at = ?2
+         WHERE session_id = ?3 AND branch_name = ?4 AND hidden_at IS NULL"
+            .to_string()
+    } else {
+        format!(
             "UPDATE session_messages
              SET hidden_at = COALESCE(hidden_at, ?1), updated_at = ?2
-             WHERE session_id = ?3 AND hidden_at IS NULL"
-                .to_string()
-        } else {
-            format!(
-                "UPDATE session_messages
-                 SET hidden_at = COALESCE(hidden_at, ?1), updated_at = ?2
-                 WHERE session_id = ?3 AND hidden_at IS NULL AND message_id NOT IN ({})",
-                placeholders.join(",")
-            )
-        };
-        let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![
-            Box::new(now),
-            Box::new(now),
-            Box::new(session_id.to_string()),
-        ];
-        for id in alive_message_ids {
-            params.push(Box::new(id.clone()));
-        }
-        let affected = conn
-            .execute(
-                &sql,
-                rusqlite::params_from_iter(params.iter().map(|p| p.as_ref())),
-            )
-            .map_err(|e| e.to_string())?;
-        Ok(affected)
-    })
+             WHERE session_id = ?3 AND branch_name = ?4 AND hidden_at IS NULL AND message_id NOT IN ({})",
+            placeholders.join(",")
+        )
+    };
+    let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![
+        Box::new(now),
+        Box::new(now),
+        Box::new(session_id.to_string()),
+        Box::new(current_branch),
+    ];
+    for id in alive_message_ids {
+        params.push(Box::new(id.clone()));
+    }
+    let affected = conn
+        .execute(
+            &sql,
+            rusqlite::params_from_iter(params.iter().map(|p| p.as_ref())),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(affected)
 }
 
 pub fn session_messages_count(session_id: &str) -> Result<usize, String> {
@@ -568,13 +707,25 @@ pub(super) fn session_message_stats_in(
     conn: &rusqlite::Connection,
     session_id: &str,
 ) -> Result<(i64, Option<i64>), String> {
+    let (_, segments) = resolve_current_branch_ancestor_segments_in(conn, session_id)?;
+    let (branch_clause, branch_values) = build_branch_filter_sql(&segments, 3);
+    let mut query_params: Vec<Value> = vec![
+        Value::Text(session_id.to_string()),
+        Value::Text(MessageSource::Compact.as_db().to_string()),
+    ];
+    query_params.extend(branch_values);
+
     conn.query_row(
-        "SELECT COUNT(*), MAX(seq) FROM session_messages
-         WHERE session_id = ?1
-           AND hidden_at IS NULL
-           AND recalled_at IS NULL
-           AND source != ?2",
-        params![session_id, MessageSource::Compact.as_db()],
+        &format!(
+            "SELECT COUNT(*), MAX(seq) FROM session_messages
+             WHERE session_id = ?1
+               AND hidden_at IS NULL
+               AND recalled_at IS NULL
+               AND source != ?2
+               AND {}",
+            branch_clause
+        ),
+        rusqlite::params_from_iter(query_params.iter()),
         |row| {
             let count: i64 = row.get(0)?;
             // 空结果集时 MAX(seq) 是 SQL NULL —— 正好映射成 None（= 本会话没有可见消息）
@@ -647,78 +798,85 @@ pub(super) fn stored_session_message_from_row(
 }
 
 pub fn load_session(id: &str) -> Result<SessionMemory, String> {
-    crate::infra::db::with_read_connection(|conn| {
-        let json = conn
-            .query_row(
-                "SELECT memory_json FROM session_memory
-                 JOIN sessions ON sessions.id = session_memory.session_id
-                 WHERE session_id = ?1 AND sessions.deleted_at IS NULL",
-                [id],
-                |row| row.get::<_, String>(0),
+    crate::infra::db::with_read_connection(|conn| load_session_in(conn, id))
+}
+
+/// [`load_session`] 的 connection 版本：自动按会话当前活跃分支加载对应的 `SessionMemory`。
+pub(super) fn load_session_in(
+    conn: &rusqlite::Connection,
+    id: &str,
+) -> Result<SessionMemory, String> {
+    let current_branch = get_current_branch_in(conn, id)?;
+    load_session_for_branch_in(conn, id, &current_branch)
+}
+
+/// 按指定分支加载对应的 `SessionMemory`（connection 版本）。
+pub(super) fn load_session_for_branch_in(
+    conn: &rusqlite::Connection,
+    id: &str,
+    branch_name: &str,
+) -> Result<SessionMemory, String> {
+    let json = load_branch_memory_json_in(conn, id, branch_name)?
+        .ok_or_else(|| format!("会话 {} 不存在", id))?;
+
+    let mut memory: SessionMemory = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+
+    // 从 session_messages 表重建 messages 和 sources
+    // 按 message_ids 的顺序加载，而非依赖 seq（seq 可能因 upsert 错位）
+    if !memory.message_ids.is_empty() {
+        let placeholders: Vec<String> = memory
+            .message_ids
+            .iter()
+            .enumerate()
+            .map(|(i, _)| format!("?{}", i + 2))
+            .collect();
+        let sql = format!(
+            "SELECT message_id, content_json, source, interrupt_kind FROM session_messages
+             WHERE session_id = ?1 AND message_id IN ({})",
+            placeholders.join(",")
+        );
+        let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(id.to_string())];
+        for mid in &memory.message_ids {
+            params.push(Box::new(mid.clone()));
+        }
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(
+                rusqlite::params_from_iter(params.iter().map(|p| p.as_ref())),
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                },
             )
-            .optional()
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("会话 {} 不存在", id))?;
-
-        let mut memory: SessionMemory = serde_json::from_str(&json).map_err(|e| e.to_string())?;
-
-        // 从 session_messages 表重建 messages 和 sources
-        // 按 message_ids 的顺序加载，而非依赖 seq（seq 可能因 upsert 错位）
-        if !memory.message_ids.is_empty() {
-            let placeholders: Vec<String> = memory
-                .message_ids
-                .iter()
-                .enumerate()
-                .map(|(i, _)| format!("?{}", i + 2))
-                .collect();
-            let sql = format!(
-                "SELECT message_id, content_json, source, interrupt_kind FROM session_messages
-                 WHERE session_id = ?1 AND message_id IN ({})",
-                placeholders.join(",")
-            );
-            let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![Box::new(id.to_string())];
-            for mid in &memory.message_ids {
-                params.push(Box::new(mid.clone()));
-            }
-            let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-            let rows = stmt
-                .query_map(
-                    rusqlite::params_from_iter(params.iter().map(|p| p.as_ref())),
-                    |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, String>(2)?,
-                            row.get::<_, Option<String>>(3)?,
-                        ))
-                    },
-                )
-                .map_err(|e| e.to_string())?;
-            // source 在**读边界**就还原成枚举（未知值报错），不把字符串带进内存：
-            // 内存里的 `sources` 从此只有 `MessageSource` 一种形态，
-            // "这条消息该被谁看见"不会再出现第二套字符串口径。
-            let mut content_by_id: HashMap<String, (String, MessageSource, Option<String>)> =
-                HashMap::new();
-            for row in rows {
-                let (mid, content_json, raw_source, kind) = row.map_err(|e| e.to_string())?;
-                let source = MessageSource::from_db(&raw_source)
-                    .map_err(|msg| format!("会话 {} 的消息 {} 读取失败：{}", id, mid, msg))?;
-                content_by_id.insert(mid, (content_json, source, kind));
-            }
-            // 严格按 message_ids 数组顺序重建 messages / sources / interrupt_kinds，保证三数组平行
-            for mid in &memory.message_ids {
-                if let Some((content_json, source, kind)) = content_by_id.get(mid) {
-                    if let Ok(msg) = serde_json::from_str::<Message>(content_json) {
-                        memory.messages.push(msg);
-                        memory.sources.push(*source);
-                        memory.interrupt_kinds.push(kind.clone());
-                    }
+            .map_err(|e| e.to_string())?;
+        // source 在**读边界**就还原成枚举（未知值报错），不把字符串带进内存：
+        // 内存里的 `sources` 从此只有 `MessageSource` 一种形态，
+        // "这条消息该被谁看见"不会再出现第二套字符串口径。
+        let mut content_by_id: HashMap<String, (String, MessageSource, Option<String>)> =
+            HashMap::new();
+        for row in rows {
+            let (mid, content_json, raw_source, kind) = row.map_err(|e| e.to_string())?;
+            let source = MessageSource::from_db(&raw_source)
+                .map_err(|msg| format!("会话 {} 的消息 {} 读取失败：{}", id, mid, msg))?;
+            content_by_id.insert(mid, (content_json, source, kind));
+        }
+        // 严格按 message_ids 数组顺序重建 messages / sources / interrupt_kinds，保证三数组平行
+        for mid in &memory.message_ids {
+            if let Some((content_json, source, kind)) = content_by_id.get(mid) {
+                if let Ok(msg) = serde_json::from_str::<Message>(content_json) {
+                    memory.messages.push(msg);
+                    memory.sources.push(*source);
+                    memory.interrupt_kinds.push(kind.clone());
                 }
             }
         }
+    }
 
-        Ok(memory)
-    })
+    Ok(memory)
 }
 
 pub fn upsert_context_snapshot(snapshot: &SessionContextSnapshot) -> Result<(), String> {
