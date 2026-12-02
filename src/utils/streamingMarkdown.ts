@@ -216,8 +216,11 @@ function renderTokenToHtml(token: MarkedTokenLike, allowRawFallback: boolean): s
       const viewToggle = previewable
         ? `<div class="md-code-view-toggle" role="tablist"><button type="button" class="md-code-view-btn active" data-md-action="view-code" role="tab" aria-selected="true">${escapeHtml(String(t("execution.viewCode")))}</button><button type="button" class="md-code-view-btn" data-md-action="view-preview" role="tab" aria-selected="false">${escapeHtml(String(t("execution.viewPreview")))}</button></div>`
         : "";
+      const expandBtn = previewable
+        ? `<button type="button" class="md-code-copy-btn md-code-expand-btn" data-md-action="expand-preview" title="放大预览" aria-label="放大预览">放大</button>`
+        : "";
       const copyBtn = `<button type="button" class="md-code-copy-btn" data-md-action="copy" title="${escapeAttr(copyTitle)}" aria-label="${escapeAttr(copyTitle)}">${escapeHtml(copyLabel)}</button>`;
-      const header = `<div class="md-code-header"><span class="md-code-lang">${escapeHtml(langLabel)}</span><div class="md-code-actions">${viewToggle}${copyBtn}</div></div>`;
+      const header = `<div class="md-code-header"><span class="md-code-lang">${escapeHtml(langLabel)}</span><div class="md-code-actions">${viewToggle}${expandBtn}${copyBtn}</div></div>`;
       const previewHost = previewable ? '<div class="md-code-preview-host" hidden></div>' : "";
       const previewAttr = previewable ? ` data-preview-lang="${escapeAttr(lang.toLowerCase())}"` : "";
       const highlightedCode = highlightCodeToHtml(String(token.text ?? ""), lang);

@@ -7,12 +7,9 @@
 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import type { UnlistenFn } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   getLspStatus,
-  installLspServer,
-  listenTyped,
   restartLspServers,
   saveLspSettings,
   startLspServer,
@@ -21,6 +18,7 @@ import {
   validateLspPath,
 } from "../../api";
 import { useSessionStore } from "../../stores/session";
+import { useLspInstallStore } from "../../stores/lspInstall";
 import { extractCommandErrorMessage } from "../../utils/commandError";
 import type {
   ActiveLspInstanceView,
@@ -32,6 +30,7 @@ import type {
 } from "../../types";
 
 const session = useSessionStore();
+const lspInstall = useLspInstallStore();
 const sessionWorkspace = computed(() => (session.workingDirectory || "").trim());
 /** 当前在设置页中选中的操作目标项目（默认跟随当前会话项目，可在活跃项目列表单击切换） */
 const selectedWorkspace = ref(sessionWorkspace.value);
@@ -47,9 +46,17 @@ const loading = ref(false);
 const saving = ref(false);
 const errorText = ref("");
 const statusData = ref<LspStatusResponse | null>(null);
-const installingLang = ref<string | null>(null);
+const installingLang = computed<string | null>(
+  () => lspInstall.activeTasks[0]?.language ?? null,
+);
 const togglingLang = ref<string | null>(null);
-const installLogs = ref<Record<string, string[]>>({});
+const installLogs = computed<Record<string, string[]>>(() => {
+  const map: Record<string, string[]> = {};
+  for (const task of lspInstall.tasks) {
+    map[task.language] = task.logs;
+  }
+  return map;
+});
 const editingPathLang = ref<string | null>(null);
 const customPathDraft = ref("");
 const javaHomeDraft = ref("");
@@ -68,8 +75,6 @@ let customPathTimer: ReturnType<typeof setTimeout> | null = null;
 let javaHomeTimer: ReturnType<typeof setTimeout> | null = null;
 let customPathSeq = 0;
 let javaHomeSeq = 0;
-
-let unlistenProgress: UnlistenFn | null = null;
 
 function resetPathChecks() {
   if (customPathTimer) {
@@ -348,17 +353,24 @@ async function saveCustomPath(langId: string) {
 }
 
 async function handleInstall(langId: string) {
-  installingLang.value = langId;
-  installLogs.value = { ...installLogs.value, [langId]: [] };
   errorText.value = "";
-  try {
-    statusData.value = await installLspServer(langId);
-  } catch (err) {
-    errorText.value = extractCommandErrorMessage(err);
-  } finally {
-    installingLang.value = null;
+  const langView = statusData.value?.languages.find((item) => item.language === langId);
+  const result = await lspInstall.startInstall(langId, langView?.displayName);
+  if (result.status) {
+    statusData.value = result.status;
+  } else if (result.error) {
+    errorText.value = result.error;
   }
 }
+
+watch(
+  () => lspInstall.latestStatusPayload,
+  (latest) => {
+    if (latest) {
+      statusData.value = latest;
+    }
+  },
+);
 
 async function handleUninstall(langId: string) {
   saving.value = true;
@@ -506,22 +518,11 @@ function statusBadgeClass(status: string): string {
 
 onMounted(async () => {
   await refreshStatus();
-  try {
-    unlistenProgress = await listenTyped("lsp-install-progress", (ev) => {
-      const { language, message } = ev.payload;
-      const prev = installLogs.value[language] ?? [];
-      const next = [...prev.slice(-24), message];
-      installLogs.value = { ...installLogs.value, [language]: next };
-    });
-  } catch {
-    // 测试或非 Tauri 环境忽略
-  }
+  void lspInstall.ensureProgressListener();
 });
 
 onBeforeUnmount(() => {
   resetPathChecks();
-  unlistenProgress?.();
-  unlistenProgress = null;
 });
 </script>
 

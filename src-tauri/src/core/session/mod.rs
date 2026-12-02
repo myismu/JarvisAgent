@@ -731,8 +731,14 @@ fn set_manual_title_source(meta: &mut SessionMeta) {
 }
 
 /// 从消息列表中提取标题（取第一条用户消息的前 30 个字符）
-fn extract_title(messages: &[Message]) -> String {
-    for msg in messages {
+/// 从消息列表中提取第一条真实用户发言作为默认标题。
+/// 仅检查 `MessageSource::Chat` 消息，跳过上下文压缩占位（`Placeholder`）、摘要（`Compact`）与系统注入（`Inject`）。
+fn extract_title(messages: &[Message], sources: &[MessageSource]) -> Option<String> {
+    for (idx, msg) in messages.iter().enumerate() {
+        let source = sources.get(idx).copied().unwrap_or(MessageSource::Chat);
+        if source != MessageSource::Chat {
+            continue;
+        }
         if let Message::User { content } = msg {
             let text = match content {
                 Content::Single(s) => s.clone(),
@@ -758,17 +764,19 @@ fn extract_title(messages: &[Message]) -> String {
                     .chars()
                     .take(crate::infra::types::constants::MAX_SESSION_TITLE_LEN)
                     .collect();
-                return if user_input.chars().count()
-                    > crate::infra::types::constants::MAX_SESSION_TITLE_LEN
-                {
-                    format!("{}...", title)
-                } else {
-                    title
-                };
+                return Some(
+                    if user_input.chars().count()
+                        > crate::infra::types::constants::MAX_SESSION_TITLE_LEN
+                    {
+                        format!("{}...", title)
+                    } else {
+                        title
+                    },
+                );
             }
         }
     }
-    "新会话".to_string()
+    None
 }
 
 /// 列出所有会话（按更新时间倒序）
@@ -1186,8 +1194,15 @@ pub fn save_session(
         meta.updated_at = now_ts();
     }
     meta.message_count = new_count;
-    if is_default_title_source(&meta.title_source) && !normalized_memory.messages.is_empty() {
-        meta.title = extract_title(&normalized_memory.messages);
+    if is_default_title_source(&meta.title_source)
+        && (meta.title.trim().is_empty() || meta.title == "新会话")
+        && !normalized_memory.messages.is_empty()
+    {
+        if let Some(extracted) =
+            extract_title(&normalized_memory.messages, &normalized_memory.sources)
+        {
+            meta.title = extracted;
+        }
     }
 
     let filtered_memory = SessionMemory {

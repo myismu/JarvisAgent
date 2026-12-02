@@ -11,6 +11,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import { useWindow } from '../../composables/useWindow';
 import TitlebarCloneMenu from './TitlebarCloneMenu.vue';
+import TitlebarLspMenu from './TitlebarLspMenu.vue';
 import TitlebarUpdateMenu from './TitlebarUpdateMenu.vue';
 import type { GitRepoSummary, ProjectMeta } from '../../types';
 
@@ -138,6 +139,7 @@ onBeforeUnmount(() => {
 
     <!-- 右侧区域：后台克隆微标 + 应用更新微标（均在有状态时显现，零布局跳动）+ 标准 Windows 窗口控制按钮 -->
     <div class="header-right-actions">
+      <TitlebarLspMenu />
       <TitlebarCloneMenu @open-project="emit('open-project', $event)" />
       <TitlebarUpdateMenu />
       <div class="window-controls">

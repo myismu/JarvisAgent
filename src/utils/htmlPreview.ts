@@ -9,8 +9,9 @@
  */
 
 export const PREVIEW_HEIGHT_MSG_TYPE = "jarvis-md-preview-height";
-export const PREVIEW_MIN_HEIGHT = 120;
-export const PREVIEW_MAX_HEIGHT = 640;
+export const PREVIEW_MIN_HEIGHT = 180;
+export const PREVIEW_DEFAULT_HEIGHT = 420;
+export const PREVIEW_MAX_HEIGHT = 900;
 
 const PREVIEWABLE_LANGS = new Set(["html", "htm", "svg"]);
 

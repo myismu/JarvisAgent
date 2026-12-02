@@ -25,6 +25,8 @@ import {
 import {
   buildSandboxedPreviewSrcdoc,
   parsePreviewHeightMessage,
+  PREVIEW_DEFAULT_HEIGHT,
+  PREVIEW_MIN_HEIGHT,
 } from '../../utils/htmlPreview';
 
 const props = defineProps<{
@@ -80,7 +82,59 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-/** 统一事件委托：处理所有代码块的「复制」与 HTML/SVG 的「代码 / 预览」视图切换 */
+/** 当前放大弹窗预览的沙箱文档 */
+const expandedPreview = ref<{ srcdoc: string; lang: string } | null>(null);
+
+function closeExpandedPreview() {
+  expandedPreview.value = null;
+}
+
+function handleModalKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && expandedPreview.value) {
+    event.preventDefault();
+    closeExpandedPreview();
+  }
+}
+
+/** 绑定预览框底部拖拽手柄，支持手动自由拉高/拉矮 */
+function attachPreviewResizer(hostEl: HTMLElement, iframe: HTMLIFrameElement) {
+  const resizer = document.createElement('div');
+  resizer.className = 'md-code-preview-resizer';
+  resizer.title = '拖动调整预览高度';
+  resizer.innerHTML = '<span class="md-code-preview-resizer-bar"></span>';
+
+  resizer.addEventListener('mousedown', (startEvent) => {
+    startEvent.preventDefault();
+    const startY = startEvent.clientY;
+    const startHeight = iframe.getBoundingClientRect().height || PREVIEW_DEFAULT_HEIGHT;
+    iframe.style.pointerEvents = 'none';
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'ns-resize';
+
+    const onMouseMove = (moveEvent: MouseEvent) => {
+      const nextHeight = Math.round(
+        Math.min(1200, Math.max(PREVIEW_MIN_HEIGHT, startHeight + (moveEvent.clientY - startY))),
+      );
+      iframe.style.height = `${nextHeight}px`;
+      iframe.dataset.manualHeight = 'true';
+    };
+
+    const onMouseUp = () => {
+      iframe.style.pointerEvents = '';
+      document.body.style.userSelect = '';
+      document.body.style.cursor = '';
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+  });
+
+  hostEl.appendChild(resizer);
+}
+
+/** 统一事件委托：处理所有代码块的「复制」与 HTML/SVG 的「代码 / 预览 / 放大」视图切换 */
 async function handleContainerClick(event: MouseEvent) {
   const target = event.target as HTMLElement | null;
   const actionBtn = target?.closest<HTMLButtonElement>('button[data-md-action]');
@@ -105,6 +159,17 @@ async function handleContainerClick(event: MouseEvent) {
       copyTimers.delete(actionBtn);
     }, 1500);
     copyTimers.set(actionBtn, timer);
+    return;
+  }
+
+  if (action === 'expand-preview') {
+    const rawCode = codeBlock.querySelector('pre > code')?.textContent ?? '';
+    const lang = codeBlock.dataset.previewLang || 'html';
+    const previewId = `md-preview-modal-${Date.now()}-${previewSeq++}`;
+    expandedPreview.value = {
+      srcdoc: buildSandboxedPreviewSrcdoc(rawCode, lang, previewId),
+      lang,
+    };
     return;
   }
 
@@ -141,6 +206,7 @@ async function handleContainerClick(event: MouseEvent) {
       iframe.srcdoc = buildSandboxedPreviewSrcdoc(rawCode, lang, previewId);
       hostEl.innerHTML = '';
       hostEl.appendChild(iframe);
+      attachPreviewResizer(hostEl, iframe);
       hostEl.dataset.renderedSource = rawCode;
     }
 
@@ -161,15 +227,19 @@ function handleWindowMessage(event: MessageEvent) {
     `iframe.md-code-preview-frame[data-preview-id="${CSS.escape(parsed.previewId)}"]`,
   );
   if (!frame || frame.contentWindow !== event.source) return;
-  frame.style.height = `${parsed.height}px`;
+  // 若用户已手动拖拽锁定高度，则不再被自动高度上报覆盖
+  if (frame.dataset.manualHeight === 'true') return;
+  frame.style.height = `${Math.max(PREVIEW_DEFAULT_HEIGHT, parsed.height)}px`;
 }
 
 onMounted(() => {
   window.addEventListener('message', handleWindowMessage);
+  window.addEventListener('keydown', handleModalKeydown);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener('message', handleWindowMessage);
+  window.removeEventListener('keydown', handleModalKeydown);
 });
 
 watch(
@@ -221,6 +291,41 @@ watch(
 
     <!-- 活跃区：仅包含当前未闭合的最后一个段落/代码块 -->
     <div v-if="activeHtml" class="md-block-slot md-active-slot" v-html="activeHtml" />
+
+    <!-- HTML/SVG 放大全屏预览弹窗 -->
+    <Teleport to="body">
+      <div
+        v-if="expandedPreview"
+        class="md-preview-modal-backdrop"
+        role="dialog"
+        aria-modal="true"
+        aria-label="HTML 放大预览"
+        @click.self="closeExpandedPreview"
+      >
+        <div class="md-preview-modal-panel">
+          <header class="md-preview-modal-header">
+            <span class="md-preview-modal-title">
+              {{ expandedPreview.lang.toUpperCase() }} 预览
+            </span>
+            <button
+              type="button"
+              class="md-preview-modal-close"
+              title="关闭 (Esc)"
+              @click="closeExpandedPreview"
+            >
+              关闭
+            </button>
+          </header>
+          <iframe
+            class="md-preview-modal-frame"
+            sandbox="allow-scripts"
+            referrerpolicy="no-referrer"
+            :srcdoc="expandedPreview.srcdoc"
+            title="HTML 放大预览"
+          />
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -427,9 +532,32 @@ watch(
 :deep(.md-code-preview-frame) {
   display: block;
   width: 100%;
-  height: 240px;
+  height: 420px;
   border: 0;
   background: #ffffff;
+}
+
+:deep(.md-code-preview-resizer) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 12px;
+  background: var(--surface-1);
+  border-top: 1px solid var(--glass-border-subtle);
+  cursor: ns-resize;
+  user-select: none;
+  transition: background var(--transition-fast);
+}
+
+:deep(.md-code-preview-resizer:hover) {
+  background: var(--bg-hover);
+}
+
+:deep(.md-code-preview-resizer-bar) {
+  width: 36px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--border-strong);
 }
 
 :deep(.md-code-block pre) {
@@ -539,5 +667,66 @@ watch(
 .streaming-markdown :deep(del) {
   text-decoration: line-through;
   color: var(--text-muted);
+}
+
+/* 放大预览弹窗样式（Teleport 到 body，使用非 scoped 效果需用 :global） */
+:global(.md-preview-modal-backdrop) {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(15, 23, 42, 0.56);
+  backdrop-filter: blur(2px);
+  padding: 24px;
+}
+
+:global(.md-preview-modal-panel) {
+  display: flex;
+  flex-direction: column;
+  width: min(92vw, 1360px);
+  height: 86vh;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border-color);
+  background: var(--bg-panel);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.28);
+}
+
+:global(.md-preview-modal-header) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--surface-1);
+}
+
+:global(.md-preview-modal-title) {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+:global(.md-preview-modal-close) {
+  padding: 4px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-panel);
+  color: var(--text-main);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+:global(.md-preview-modal-close:hover) {
+  background: var(--bg-hover);
+}
+
+:global(.md-preview-modal-frame) {
+  flex: 1;
+  width: 100%;
+  border: 0;
+  background: #ffffff;
 }
 </style>
