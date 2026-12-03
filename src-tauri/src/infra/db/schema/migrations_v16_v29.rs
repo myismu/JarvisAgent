@@ -3,7 +3,8 @@
 //! 承载近期数据库版本（v16 毫秒时间戳统一至 v29 checkpoint 主键迁移）的增量升级逻辑与时间归一化辅助函数。
 //!
 //! ## Key Exports
-//! - `migrate_v16_timestamps_to_millis()` .. `migrate_v29_checkpoint_links_message_id()`: 近期版本迁移函数
+//! - `migrate_v16_timestamps_to_millis()` .. `migrate_v33_session_todo_groups()`: 近期版本迁移函数
+//!   （文件名保留 v16_v29，实际已承载到 v33；新增迁移统一追加在本文件末尾）
 //!
 //! ## Dependencies
 //! - External: `rusqlite`, `serde_json`
@@ -1126,5 +1127,48 @@ pub(super) fn migrate_v32_multi_branch_conversation(
         }
     }
 
+    Ok(())
+}
+
+/// v33：新增 `session_todo_groups` 表——按「组」持久化会话待办清单（todowrite 写入的 todo 组）。
+///
+/// ## 为什么必须落库
+/// `todowrite` 产生的待办只活在 Agent 运行时内存里，会话冷加载（重启应用 / 切回历史会话）
+/// 后待办面板会变空白，进度信息丢失。`session_tasks` 只存 plan 计划图，通用组没有载体。
+///
+/// ## 为什么粒度取「组」而不是「条目」
+/// 1. 待办面板（前端 `TodoPanel`）本身就是「组 + 条目」两级结构，一组内条目共享 group id
+///    与来源（plan / general 等），按组存能一次性拿到组元信息，不必反推；
+/// 2. 落库集合的口径是「组内仍有未完成条目就整组写入（含已完成条目）」——这样刷新后
+///    「3/5 已完成」这类进度不会失真；整组完成时该组自然不在写入集合里，
+///    等价于「完成后自动消失」，无需额外删除逻辑，也不会留下残影；
+/// 3. `plan` 组不落这张表：它由 `session_tasks` 按 `planId` 恢复时重投影，
+///    双写会造出两份真值。组 id 与条目 id 复用 `core/orchestration/todo_sync.rs` 的生成函数，
+///    因此本表与 plan 组投影共用同一套 id，前端无需区分来源。
+///
+/// ## 列语义
+/// - `session_id`：所属会话（级联删除，会话删除即清空待办）
+/// - `group_id`：组的稳定标识，与 `todo_sync` 生成的组 id 同源
+/// - `group_json`：整组的序列化结构（组标题、来源、条目数组等）
+/// - `updated_at`：最近一次写入时间（毫秒；本表自 v33 起就是毫秒，不需要 v16 的秒转毫秒）
+///
+/// ## 幂等
+/// 用 `CREATE TABLE IF NOT EXISTS`：老库升级、重复调用、以及全新库（走 `init_schema` 建表 DDL）
+/// 三种路径得到完全相同的结构，不报「table already exists」。
+pub(super) fn migrate_v33_session_todo_groups(
+    conn: &Connection,
+) -> Result<(), rusqlite::Error> {
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS session_todo_groups (
+            session_id TEXT NOT NULL,
+            group_id TEXT NOT NULL,
+            group_json TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (session_id, group_id),
+            FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+        );
+        "#,
+    )?;
     Ok(())
 }

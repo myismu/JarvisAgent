@@ -3,7 +3,7 @@
 use rusqlite::{params, OptionalExtension};
 use std::path::Path;
 
-use crate::infra::types::models::Task;
+use crate::infra::types::models::{Task, TodoGroup, TodoStatus};
 
 /// 当前时间戳（**毫秒**，Unix epoch）——全项目 DB 时间戳统一毫秒口径（v16 起）。
 fn now_ts() -> u64 {
@@ -126,6 +126,106 @@ pub fn delete_attachment(filename: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
         Ok(())
     })
+}
+
+// ---------------------------------------------------------------------------
+// 会话待办组（session_todo_groups，schema v33）
+// ---------------------------------------------------------------------------
+
+/// 判断一组待办是否还需要落库：组内**仍有未完成条目**（pending 或 in_progress）。
+///
+/// 写入口径的单位是「组」而不是「条目」：只要组里还有一条没干完，就把**整组**
+/// （含组内已完成的条目）存下来，这样恢复后 done/total 进度不会失真；
+/// 整组条目全部完成时不再写入，会话恢复时它自然就不出现了，等于自动消失。
+fn todo_group_needs_persist(group: &TodoGroup) -> bool {
+    group.items.iter().any(|item| item.status != TodoStatus::Completed)
+}
+
+/// `save_todo_groups` 的纯 SQL 部分（接收连接，便于内存库单测）。
+///
+/// 调用方必须提供事务上下文（`&Transaction` 会解引用成 `&Connection`）：
+/// 先删掉该会话的全部旧组，再插入本轮仍需保留的组，属于**全量替换**语义。
+/// 为什么不能只做 UPSERT：只 upsert 的话，上一轮存在、本轮已经整组完成的组
+/// 会永远留在库里，恢复时又冒出来。
+fn replace_todo_groups_in(
+    conn: &rusqlite::Connection,
+    session_id: &str,
+    groups: &[TodoGroup],
+) -> Result<(), String> {
+    conn.execute(
+        "DELETE FROM session_todo_groups WHERE session_id = ?1",
+        [session_id],
+    )
+    .map_err(|e| e.to_string())?;
+
+    // 同一次保存内所有组共用一个时间戳；组间先后顺序靠插入顺序（rowid）保证
+    let now = now_ts() as i64;
+    for group in groups {
+        if !todo_group_needs_persist(group) {
+            continue; // 整组已完成：本轮不写入（等于从库里消失）
+        }
+        // 序列化**整组**（含已完成条目）：进度信息必须完整，恢复后端上 done/total 才对得上
+        let group_json = serde_json::to_string(group).map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO session_todo_groups(session_id, group_id, group_json, updated_at)
+             VALUES(?1, ?2, ?3, ?4)
+             ON CONFLICT(session_id, group_id) DO UPDATE SET
+                group_json = excluded.group_json,
+                updated_at = excluded.updated_at",
+            params![session_id, group.id, group_json, now],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// 全量覆盖写入某会话的待办组。
+///
+/// `groups` 是会话当前内存里的全部组；其中整组已完成的组不会被写库（见
+/// `todo_group_needs_persist`）。`plan:` 前缀的组由上层决定是否传入——
+/// 仓储层不识别 "plan" 语义，避免把编排概念渗进持久层。
+pub fn save_todo_groups(session_id: &str, groups: &[TodoGroup]) -> Result<(), String> {
+    ensure_session_record(session_id)?;
+    crate::infra::db::with_transaction(|tx| replace_todo_groups_in(tx, session_id, groups))
+}
+
+/// 读取某会话持久化的待办组（按写入时间升序，同批写入按插入顺序）。
+///
+/// 单行 JSON 解析失败不中断整体恢复：打印告警后跳过该组，剩下能用的照常返回——
+/// 一条脏数据不该让整个会话的待办面板变成空白+报错。
+pub fn load_todo_groups(session_id: &str) -> Result<Vec<TodoGroup>, String> {
+    crate::infra::db::with_read_connection(|conn| query_todo_groups(conn, session_id))
+}
+
+/// `load_todo_groups` 的纯 SQL 部分（接收连接，便于内存库单测）。
+fn query_todo_groups(
+    conn: &rusqlite::Connection,
+    session_id: &str,
+) -> Result<Vec<TodoGroup>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT group_id, group_json FROM session_todo_groups WHERE session_id = ?1 \
+             ORDER BY updated_at ASC, rowid ASC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([session_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+
+    let mut groups = Vec::new();
+    for row in rows {
+        let (group_id, group_json) = row.map_err(|e| e.to_string())?;
+        match serde_json::from_str::<TodoGroup>(&group_json) {
+            Ok(group) => groups.push(group),
+            Err(err) => eprintln!(
+                "[TODO] 会话 {} 的待办组 {} 反序列化失败，已跳过: {}",
+                session_id, group_id, err
+            ),
+        }
+    }
+    Ok(groups)
 }
 
 pub fn save_transcript(
@@ -324,5 +424,198 @@ mod attachment_isolation_tests {
         assert!(!is_safe_attachment_name("a/b.png"));
         assert!(!is_safe_attachment_name("a\\b.png"));
         assert!(!is_safe_attachment_name(".."));
+    }
+}
+
+#[cfg(test)]
+mod todo_group_persistence_tests {
+    //! 待办组持久化口径：整组完成不落库、混合状态整组落库（含已完成条目）、
+    //! 重复保存为全量替换、脏行跳过。
+    //!
+    //! 全部跑内存库（直接调纯 SQL 函数），不依赖全局 DB 初始化。
+
+    use super::*;
+    use crate::infra::types::models::TodoItem;
+    use rusqlite::Connection;
+
+    const SID: &str = "sess_todo";
+
+    fn item(id: &str, status: TodoStatus) -> TodoItem {
+        TodoItem {
+            id: id.to_string(),
+            content: format!("{} 的内容", id),
+            active_form: format!("正在处理 {}", id),
+            status,
+            progress: None,
+        }
+    }
+
+    /// 造一组：条目 id 形如 `{group_id}:{idx}`
+    fn group(group_id: &str, statuses: &[TodoStatus]) -> TodoGroup {
+        TodoGroup {
+            id: group_id.to_string(),
+            items: statuses
+                .iter()
+                .enumerate()
+                .map(|(idx, status)| item(&format!("{}:{}", group_id, idx), status.clone()))
+                .collect(),
+        }
+    }
+
+    fn conn_with_session() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::infra::db::schema::init_schema(&conn).expect("建表");
+        conn.execute(
+            "INSERT INTO sessions(id, title, created_at, updated_at, message_count) \
+             VALUES(?1, '待办会话', 0, 0, 0)",
+            params![SID],
+        )
+        .unwrap();
+        conn
+    }
+
+    /// 以事务形状调纯 SQL 写入口（与 `save_todo_groups` 内部一致）
+    fn save(conn: &mut Connection, groups: &[TodoGroup]) {
+        let tx = conn.transaction().unwrap();
+        replace_todo_groups_in(&tx, SID, groups).unwrap();
+        tx.commit().unwrap();
+    }
+
+    fn row_count(conn: &Connection) -> i64 {
+        conn.query_row(
+            "SELECT count(*) FROM session_todo_groups WHERE session_id = ?1",
+            params![SID],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    /// 整组条目全部 completed → 一行都不写（等于自动消失）。
+    #[test]
+    fn fully_completed_group_is_not_persisted() {
+        let mut conn = conn_with_session();
+        save(
+            &mut conn,
+            &[group(
+                "g_done",
+                &[TodoStatus::Completed, TodoStatus::Completed],
+            )],
+        );
+
+        assert_eq!(row_count(&conn), 0, "整组完成不得落库");
+        assert!(query_todo_groups(&conn, SID).unwrap().is_empty());
+        // 空组（没有条目）同样没必要落库
+        assert!(!todo_group_needs_persist(&group("g_empty", &[])));
+    }
+
+    /// 混合状态整组落库，且**已完成条目也要在**（否则恢复后 done/total 失真）。
+    #[test]
+    fn mixed_group_is_persisted_with_completed_items() {
+        let mut conn = conn_with_session();
+        let mixed = group(
+            "g_mix",
+            &[
+                TodoStatus::Completed,
+                TodoStatus::InProgress,
+                TodoStatus::Pending,
+            ],
+        );
+        save(&mut conn, &[mixed.clone()]);
+
+        assert_eq!(row_count(&conn), 1);
+        let loaded = query_todo_groups(&conn, SID).unwrap();
+        assert_eq!(loaded, vec![mixed], "必须整组存取，字段一一相等");
+
+        let done = loaded[0]
+            .items
+            .iter()
+            .filter(|i| i.status == TodoStatus::Completed)
+            .count();
+        assert_eq!(done, 1, "已完成的条目必须保留，进度才不失真");
+        assert_eq!(loaded[0].items.len(), 3, "总数必须是 3（done/total 分母）");
+    }
+
+    /// 重复保存是全量替换：上一轮还在、本轮已整组完成的旧组必须从库里消失。
+    #[test]
+    fn repeated_save_replaces_all_previous_groups() {
+        let mut conn = conn_with_session();
+        save(
+            &mut conn,
+            &[
+                group("g_old", &[TodoStatus::InProgress]),
+                group("g_keep", &[TodoStatus::Pending]),
+            ],
+        );
+        assert_eq!(row_count(&conn), 2);
+
+        // 第二轮：g_old 整组完成（不再写），g_keep 仍在进行，新增 g_new
+        save(
+            &mut conn,
+            &[
+                group("g_old", &[TodoStatus::Completed]),
+                group("g_keep", &[TodoStatus::InProgress]),
+                group("g_new", &[TodoStatus::Pending]),
+            ],
+        );
+
+        let ids: Vec<String> = query_todo_groups(&conn, SID)
+            .unwrap()
+            .into_iter()
+            .map(|g| g.id)
+            .collect();
+        assert_eq!(
+            ids,
+            vec!["g_keep".to_string(), "g_new".to_string()],
+            "旧的全量替换 + 插入顺序保持"
+        );
+
+        // 同一组重复写：主键冲突走 UPSERT，不得堆出第二行
+        save(&mut conn, &[group("g_keep", &[TodoStatus::Pending])]);
+        assert_eq!(row_count(&conn), 1);
+        assert_eq!(
+            query_todo_groups(&conn, SID).unwrap()[0].items[0].status,
+            TodoStatus::Pending,
+            "同组覆写后内容应是最新一份"
+        );
+    }
+
+    /// 单行脏数据只跳过自身，不拖垮整次恢复。
+    #[test]
+    fn corrupt_row_is_skipped_without_failing_the_load() {
+        let mut conn = conn_with_session();
+        save(&mut conn, &[group("g_good", &[TodoStatus::InProgress])]);
+        conn.execute(
+            "INSERT INTO session_todo_groups(session_id, group_id, group_json, updated_at) \
+             VALUES(?1, 'g_bad', '{\"id\":不合法 JSON', 1)",
+            params![SID],
+        )
+        .unwrap();
+
+        let loaded = query_todo_groups(&conn, SID).unwrap();
+        assert_eq!(loaded.len(), 1, "脏行必须被跳过");
+        assert_eq!(loaded[0].id, "g_good");
+    }
+
+    /// 会话隔离：别的会话的待办不得被读到。
+    #[test]
+    fn loading_is_scoped_to_the_given_session() {
+        let mut conn = conn_with_session();
+        conn.execute(
+            "INSERT INTO sessions(id, title, created_at, updated_at, message_count) \
+             VALUES('sess_other', '别的会话', 0, 0, 0)",
+            [],
+        )
+        .unwrap();
+        save(&mut conn, &[group("g_mine", &[TodoStatus::Pending])]);
+        conn.execute(
+            "INSERT INTO session_todo_groups(session_id, group_id, group_json, updated_at) \
+             VALUES('sess_other', 'g_other', '{\"id\":\"g_other\",\"items\":[]}', 2)",
+            [],
+        )
+        .unwrap();
+
+        let loaded = query_todo_groups(&conn, SID).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, "g_mine");
     }
 }

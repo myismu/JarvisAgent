@@ -325,6 +325,17 @@ pub const TOOL_POLICIES: &[(&str, ToolPolicy)] = &[
             patch_field: None,
         },
     ),
+    // 读取待办清单：纯内存态只读，不碰工作区也不落库，直接放行。
+    // 必须登记：未登记会落入“未分类”分支，变成每次都要问用户。
+    (
+        "GetTodos",
+        ToolPolicy {
+            class: READ_ONLY,
+            path_fields: &[],
+            command_field: None,
+            patch_field: None,
+        },
+    ),
     (
         "GetTask",
         ToolPolicy {

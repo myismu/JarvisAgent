@@ -1674,7 +1674,8 @@ fn v32_migration_adds_branch_columns_tables_and_backfills_legacy_data() {
         )
         .expect("read schema_version");
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(version, 32);
+    // v31 库走完整迁移链，版本号直达当前最新版（v33 起 SCHEMA_VERSION 已推进到 33）
+    assert!(version >= 32, "v32 升级后版本号至少到 32（实际 {}）", version);
 
     // 2. 新增列存在且存量行默认归属 'main'
     assert!(column_exists(&conn, "sessions", "current_branch"));
@@ -1814,4 +1815,158 @@ fn fresh_db_v32_schema_matches_migrated_schema() {
         mem_count, 0,
         "删除会话后 session_branch_memory 必须级联清空"
     );
+}
+
+/// v33：全新空库初始化（不跑任何迁移，只走建表 DDL）就必须建出 `session_todo_groups`。
+///
+/// 钉死四件事：
+/// 1. 表与四个列存在（新库与升级库不同构时这里立刻炸）；
+/// 2. 主键 (session_id, group_id) 生效——同组重复写必须报冲突（上层靠 UPSERT 覆写）；
+/// 3. 外键级联——会话删除后待办自动清空；
+/// 4. 重复调用 `init_schema` 不报错（表不会堆出第二份）。
+#[test]
+fn v33_fresh_db_creates_session_todo_groups_table() {
+    let conn = Connection::open_in_memory().expect("open memory db");
+    // 外键约束默认关闭（SQLite 特性），级联删除断言必须先打开
+    conn.execute_batch("PRAGMA foreign_keys = ON;")
+        .expect("enable foreign keys");
+
+    init_schema(&conn).expect("fresh schema");
+
+    assert!(
+        table_exists(&conn, "session_todo_groups"),
+        "新库建表 DDL 必须建出 session_todo_groups"
+    );
+    for column in ["session_id", "group_id", "group_json", "updated_at"] {
+        assert!(
+            column_exists(&conn, "session_todo_groups", column),
+            "session_todo_groups 缺少列 {column}"
+        );
+        assert!(
+            !column_nullable(&conn, "session_todo_groups", column),
+            "{column} 必须 NOT NULL"
+        );
+    }
+
+    // 主键生效：同一会话的同一组只能有一行（上层用 UPSERT 覆写 group_json）
+    conn.execute_batch(
+        "INSERT INTO sessions(id, title, created_at, updated_at, message_count)
+             VALUES('s_todo', '待办会话', 100, 100, 0);
+         INSERT INTO session_todo_groups(session_id, group_id, group_json, updated_at)
+             VALUES('s_todo', 'g1', '{\"items\":[]}', 100);",
+    )
+    .expect("insert todo group");
+    assert!(
+        conn.execute(
+            "INSERT INTO session_todo_groups(session_id, group_id, group_json, updated_at)
+             VALUES('s_todo', 'g1', '{\"items\":[1]}', 200)",
+            [],
+        )
+        .is_err(),
+        "主键 (session_id, group_id) 必须拦截重复组"
+    );
+
+    // 会话删除 → 待办级联清空
+    conn.execute("DELETE FROM sessions WHERE id = 's_todo'", [])
+        .expect("delete session");
+    let remaining: i64 = conn
+        .query_row("SELECT count(*) FROM session_todo_groups", [], |r| {
+            r.get(0)
+        })
+        .expect("count todo groups");
+    assert_eq!(remaining, 0, "删除会话后 session_todo_groups 必须级联清空");
+
+    // 重复初始化幂等：不报错，表仍在
+    init_schema(&conn).expect("re-init idempotent");
+    assert!(table_exists(&conn, "session_todo_groups"));
+}
+
+/// v33：v32 老库升级必须补出 `session_todo_groups`，版本号推进到最新，且升级后能真正写入。
+///
+/// 同时直接连打三次迁移函数，验证 `CREATE TABLE IF NOT EXISTS` 的幂等性来自迁移本身
+/// （只测 `init_schema` 覆盖不到这条路径：版本号一旦推进，第二次根本不进迁移分支）。
+#[test]
+fn v33_migration_adds_session_todo_groups_on_v32_db() {
+    let conn = Connection::open_in_memory().expect("open memory db");
+    // v32 形态的最小库：app_state + sessions（列清单按真实 v32 形态给全，
+    // 否则 init_schema 末尾建索引时会报 no such column）
+    conn.execute_batch(
+        "CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         INSERT INTO app_state(key, value) VALUES('schema_version', '32');
+         CREATE TABLE sessions (
+             id TEXT PRIMARY KEY,
+             title TEXT NOT NULL,
+             created_at INTEGER NOT NULL,
+             updated_at INTEGER NOT NULL,
+             message_count INTEGER NOT NULL,
+             is_smart_named INTEGER NOT NULL DEFAULT 0,
+             profile_id TEXT,
+             total_input_tokens INTEGER NOT NULL DEFAULT 0,
+             total_output_tokens INTEGER NOT NULL DEFAULT 0,
+             total_cache_hit_tokens INTEGER NOT NULL DEFAULT 0,
+             total_cache_miss_tokens INTEGER NOT NULL DEFAULT 0,
+             title_source TEXT NOT NULL DEFAULT 'default',
+             project_id TEXT,
+             deleted_at INTEGER,
+             thinking_mode INTEGER NOT NULL DEFAULT 0,
+             work_mode TEXT,
+             approval_mode TEXT,
+             agent_audience TEXT,
+             max_context_tokens_override INTEGER,
+             thinking_effort_override TEXT,
+             current_branch TEXT NOT NULL DEFAULT 'main'
+         );
+         INSERT INTO sessions(id, title, created_at, updated_at, message_count)
+             VALUES('s_legacy', '老会话', 1, 1, 0);",
+    )
+    .expect("create v32 legacy schema");
+
+    assert!(
+        !table_exists(&conn, "session_todo_groups"),
+        "前提：v32 库不应有 session_todo_groups"
+    );
+
+    init_schema(&conn).expect("upgrade v32 -> v33");
+
+    assert!(
+        table_exists(&conn, "session_todo_groups"),
+        "v33 迁移必须补出 session_todo_groups 表"
+    );
+
+    let version: i64 = conn
+        .query_row(
+            "SELECT CAST(value AS INTEGER) FROM app_state WHERE key = 'schema_version'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("read version");
+    assert_eq!(version, SCHEMA_VERSION);
+    assert_eq!(version, 33);
+
+    // 升级后可用：写入一组，再 UPSERT 覆写（与上层写入口径一致）
+    conn.execute(
+        "INSERT INTO session_todo_groups(session_id, group_id, group_json, updated_at)
+         VALUES('s_legacy', 'g1', '{\"items\":[{\"status\":\"pending\"}]}', 1700000000000)
+         ON CONFLICT(session_id, group_id)
+         DO UPDATE SET group_json = excluded.group_json, updated_at = excluded.updated_at",
+        [],
+    )
+    .expect("升级后必须能写入待办组");
+
+    // 迁移函数自身幂等：连打三次不报错，也不会堆出第二份
+    migrate_v33_session_todo_groups(&conn).expect("首次重复迁移");
+    migrate_v33_session_todo_groups(&conn).expect("重复迁移不得报错");
+    migrate_v33_session_todo_groups(&conn).expect("重复迁移仍然幂等");
+    assert_eq!(
+        column_occurrences(&conn, "session_todo_groups", "group_json"),
+        1,
+        "重复迁移不得堆出第二个 group_json 列"
+    );
+
+    // 重复初始化：表与数据都不得被动过
+    init_schema(&conn).expect("re-init idempotent");
+    let count: i64 = conn
+        .query_row("SELECT count(*) FROM session_todo_groups", [], |r| r.get(0))
+        .expect("count rows");
+    assert_eq!(count, 1, "重复初始化不得动待办数据");
 }

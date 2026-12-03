@@ -524,6 +524,7 @@ pub async fn dispatch_core_tool(
 
         // 任务工具
         "UpdateTodos" => task_tools::todo_write(app, input, session_id).await,
+        "GetTodos" => task_tools::todo_read(app, input, session_id).await,
         "CreateTask" => task_tools::task_create(app, input, session_id).await,
         "UpdateTask" => task_tools::task_update(app, input, session_id).await,
         "DeleteTask" => task_tools::task_delete(app, input, session_id).await,

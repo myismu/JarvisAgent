@@ -673,3 +673,99 @@ mod interrupted_turn_store_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod todo_recovery_notice_tests {
+    //! 「待办清单恢复通知」的口径防护。
+    //!
+    //! 这条通知是模型唯一能知道"清单是从本地存储恢复出来的"的途径：
+    //! 少说一句，模型就会把恢复出来的 in_progress 当成自己刚做完的进度接着跑；
+    //! 多说一组（把已完成的也列出来），模型又会去重复劳动。
+    use super::setup::build_todo_recovery_notice;
+    use crate::infra::types::models::{TodoGroup, TodoItem, TodoStatus};
+
+    fn item(id: &str, status: TodoStatus) -> TodoItem {
+        TodoItem {
+            id: id.to_string(),
+            content: format!("条目 {}", id),
+            active_form: format!("正在做 {}", id),
+            status,
+            progress: None,
+        }
+    }
+
+    fn group(id: &str, items: Vec<TodoItem>) -> TodoGroup {
+        TodoGroup {
+            id: id.to_string(),
+            items,
+        }
+    }
+
+    /// 正文必须说清四件事：从本地存储恢复、in_progress 可能已中断、
+    /// 用 UpdateTodos 沿用既有 id、可用 GetTodos 复查。
+    #[test]
+    fn notice_states_all_four_requirements() {
+        let groups = vec![group(
+            "g1",
+            vec![
+                item("a", TodoStatus::InProgress),
+                item("b", TodoStatus::Pending),
+            ],
+        )];
+
+        let notice = build_todo_recovery_notice(&groups).expect("存在未完成条目时必须出通知");
+
+        assert!(notice.contains("已从本地存储恢复"), "{notice}");
+        assert!(notice.contains("in_progress"), "{notice}");
+        assert!(notice.contains("可能已在上一轮被中断"), "{notice}");
+        assert!(notice.contains("UpdateTodos"), "{notice}");
+        assert!(notice.contains("沿用清单里已有的条目 id"), "{notice}");
+        assert!(notice.contains("GetTodos"), "{notice}");
+        // 组序号 + 组 id + 条目状态，模型据此才能对上既有条目
+        assert!(notice.contains("第 1 组"), "{notice}");
+        assert!(notice.contains("组 id: g1"), "{notice}");
+        assert!(notice.contains("[pending]"), "{notice}");
+    }
+
+    /// 已完成条目不得进通知：它们不需要模型再处理，列出来只会诱发重复劳动。
+    #[test]
+    fn completed_items_are_omitted() {
+        let groups = vec![group(
+            "g1",
+            vec![
+                item("done", TodoStatus::Completed),
+                item("open", TodoStatus::Pending),
+            ],
+        )];
+
+        let notice = build_todo_recovery_notice(&groups).expect("还有未完成条目");
+        assert!(!notice.contains("done"), "已完成条目不得出现：{notice}");
+        assert!(notice.contains("条目 open"));
+        assert!(notice.contains("其中还有 1 个条目未完成"), "{notice}");
+    }
+
+    /// 组序号按"有未完成条目的组"重新编号：全完成的组既不占编号也不出现。
+    #[test]
+    fn group_numbering_skips_fully_completed_groups() {
+        let groups = vec![
+            group("g_done", vec![item("x", TodoStatus::Completed)]),
+            group("g_live", vec![item("y", TodoStatus::Pending)]),
+        ];
+
+        let notice = build_todo_recovery_notice(&groups).expect("还有未完成条目");
+        assert!(notice.contains("第 1 组（组 id: g_live）"), "{notice}");
+        assert!(!notice.contains("g_done"), "{notice}");
+        assert!(!notice.contains("第 2 组"), "{notice}");
+    }
+
+    /// 没有未完成条目（或清单为空）→ 不注入，避免每轮都播报一份已完成清单。
+    #[test]
+    fn no_notice_when_nothing_is_unfinished() {
+        assert!(build_todo_recovery_notice(&[]).is_none());
+        assert!(build_todo_recovery_notice(&[group(
+            "g1",
+            vec![item("a", TodoStatus::Completed)]
+        )])
+        .is_none());
+    }
+}

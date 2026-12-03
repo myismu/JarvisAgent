@@ -608,7 +608,10 @@ pub fn sync_plan_tasks(session_id: &str, plan: &PlanDocument) -> Option<Vec<Task
 }
 
 /// 任务来自哪个方案（无方案来源的任务返回 None）。
-fn plan_id_of(task: &Task) -> Option<&str> {
+///
+/// `pub(crate)`：恢复期重投影（`orchestration::todo_sync::restore_plan_groups`）同样按
+/// `planId` 分组，两处必须用**同一套识别口径**，否则「建图时认得出、恢复时认不出」。
+pub(crate) fn plan_id_of(task: &Task) -> Option<&str> {
     task.metadata.as_ref()?.get("planId")?.as_str()
 }
 

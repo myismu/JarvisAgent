@@ -559,6 +559,30 @@ impl PipelineState {
         // 步骤 3：恢复 + 注入 —— 处理崩溃残留并把本次用户消息写入历史
         // 注意：active_run_id 在拿 memory 锁**之前**读取（统一锁顺序，避免交叉持有）
         let active_run_id_before_recovery = self.ctx.active_run_id.lock().await.clone();
+
+        // 3a-0. 待办清单恢复通知的素材：先读标记、再取清单快照。
+        //
+        // 放在拿 memory 锁**之前**是刻意的：`todos` 是另一把异步锁，握着 memory 锁
+        // 再去 await 它，等于把"memory → todos"的取锁顺序固化进代码，将来任何反向
+        // 取锁的路径都会变成死锁。这里只做一次快照克隆，成本可以忽略。
+        //
+        // 标记读到就**立刻消费**（置回 false），而不是等注入完成再清：它是"冷加载
+        // 恢复过一次"的一次性信号，留着只会在后续每一轮里重复播报同一份清单。
+        let todo_recovery_notice = {
+            let flagged = self
+                .ctx
+                .todo_recovery_notice
+                .lock()
+                .map(|mut flag| std::mem::replace(&mut *flag, false))
+                .unwrap_or(false);
+            if flagged {
+                let groups = self.ctx.todos.lock().await.clone();
+                build_todo_recovery_notice(&groups)
+            } else {
+                None
+            }
+        };
+
         let memory_after_user_message = {
             let mut session = self.ctx.memory.lock().await;
             // 3a. 崩溃恢复：上次 run 异常中断时，把残留消息恢复进内存。
@@ -622,6 +646,30 @@ impl PipelineState {
 
                 let _ = self.app.emit("session-updated", ());
             }
+
+            // 3a-2. 待办清单恢复通知（紧接上面的「系统恢复通知」之后、用户消息之前）。
+            //
+            // 冷加载会把历史未完成的清单灌回 `ctx.todos`，但那份清单**只有界面看得见**。
+            // 不告诉模型，它要么凭印象重开一份（同一批任务出现两套条目），要么把恢复
+            // 出来的 `in_progress` 当成自己刚走到这儿直接往下做——而那条进度很可能
+            // 是上一轮被中断时留下的，对应文件/命令根本没落地。
+            //
+            // 来源必须是 `Inject`：正文是"请按以下步骤处理"这类**写给模型看的动作要求**，
+            // 只有 `Inject` 同时满足"进模型上下文"与"界面不显示"（`Placeholder` /
+            // `Internal` 不在模型白名单里，注了等于没注）。
+            // role 必须是 `User` 而**不是** `Assistant`：这是系统下的指令，留在 Assistant
+            // 会被模型读成自己先前的表态，当成已经做出的承诺（与上面那条恢复通知同一口径）。
+            if let Some(notice) = todo_recovery_notice {
+                append_message(
+                    &mut session,
+                    Message::User {
+                        content: Content::Single(notice),
+                    },
+                    MessageSource::Inject,
+                );
+                println!("[JARVIS] 待办清单已从本地存储恢复，已把未完成清单注入模型上下文");
+            }
+
             // 3b. 把用户消息（含图片）注入历史，记录起始位置 initial_msg_index
             let mut active_sid = Some(self.sid.clone());
             let (initial_msg_index, user_message_id) = inject_user_message(
@@ -692,4 +740,82 @@ impl PipelineState {
         // 只会在恢复时重建出空内容（→ NeedsClosure 收口），没有信息增量。
         *self.ctx.active_run_id.lock().await = Some(self.run_id.clone());
     }
+}
+
+/// 把「从本地存储恢复的待办清单」拼成一条写给模型看的系统通知。
+///
+/// 返回 `None` 的条件：清单为空，或所有条目都已完成。这两种情况下模型都没有需要
+/// 继续处理的东西，注入只会诱发重复劳动。
+///
+/// 文案里每句话都对应一种真实误判：
+/// - 必须说明「已从本地存储恢复」：否则模型会以为这份清单是它自己刚建的；
+/// - 必须点明 `in_progress` 可能已在上一轮被中断：恢复出来的进行中条目对应的工作
+///   很可能根本没落地，模型若直接接着做，会把半截成果当成已完成；
+/// - 必须要求「沿用清单里已有的条目 id」：按内容重新建组会让同一批任务出现两套条目；
+/// - 必须提示可用 `GetTodos` 复查：本通知只在恢复后出现一次，后续轮次靠工具读回来。
+///
+/// 已完成条目**不列正文**（它们不需要模型再处理，列出来只会诱发重复劳动），
+/// 只在组行尾注出这组还剩多少条没做完，让模型知道进度不是从零开始。
+pub(super) fn build_todo_recovery_notice(
+    groups: &[crate::infra::types::models::TodoGroup],
+) -> Option<String> {
+    use crate::infra::types::models::TodoStatus;
+
+    // 只保留「还有未完成条目」的组：全完成的组既不占编号也不出现（与入库口径一致）
+    let live_groups: Vec<_> = groups
+        .iter()
+        .filter(|group| {
+            group
+                .items
+                .iter()
+                .any(|item| item.status != TodoStatus::Completed)
+        })
+        .collect();
+    if live_groups.is_empty() {
+        return None;
+    }
+
+    let mut body = String::new();
+    for (index, group) in live_groups.iter().enumerate() {
+        let open_items: Vec<_> = group
+            .items
+            .iter()
+            .filter(|item| item.status != TodoStatus::Completed)
+            .collect();
+        let hidden_done = group.items.len() - open_items.len();
+        if hidden_done > 0 {
+            // 省略了已完成条目时补一句剩余工作量；没省略时不补，
+            // 保证「第 N 组（组 id: xxx）」始终是连续子串
+            body.push_str(&format!(
+                "第 {} 组（组 id: {}，其中还有 {} 个条目未完成）：\n",
+                index + 1,
+                group.id,
+                open_items.len()
+            ));
+        } else {
+            body.push_str(&format!("第 {} 组（组 id: {}）：\n", index + 1, group.id));
+        }
+        for item in open_items {
+            let status = match item.status {
+                TodoStatus::InProgress => "in_progress",
+                TodoStatus::Pending => "pending",
+                // 上面的 filter 已排除 completed，这里只是让 match 穷尽
+                TodoStatus::Completed => continue,
+            };
+            body.push_str(&format!("  - [{}] {}\n", status, item.content));
+        }
+    }
+
+    Some(format!(
+        "【系统恢复通知·待办清单】\n\
+         程序上次结束前还有未完成的待办清单，已从本地存储恢复：\n\
+         {}\n\
+         请按以下要求处理：\n\
+         1. 恢复出来的 in_progress 条目可能已在上一轮被中断（对应的文件或命令未必真正执行完），\
+         先核对工作区实际状态再判断进度；\n\
+         2. 已确认完成的条目用 UpdateTodos 标记为 completed，更新时沿用清单里已有的条目 id，\
+         不要按内容重新建组；\n\
+         3. 决定下一步动作之前，可以调用 GetTodos 复查当前清单。",
+        body
+    ))
 }

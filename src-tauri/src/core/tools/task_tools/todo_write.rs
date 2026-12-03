@@ -128,6 +128,43 @@ fn apply_todo_update(groups: &mut Vec<TodoGroup>, todos: Vec<TodoItem>) -> Optio
     }
 }
 
+/// 方案任务图投影出来的 TODO 组 id 前缀。
+///
+/// 事实来源是 `core::orchestration::todo_sync::plan_group_id`（形如 `plan:<plan_id>`）。
+/// 本工具只需要知道「哪些组不该落库」，所以只做前缀判断，不反向依赖编排层的拼接函数。
+const PLAN_GROUP_ID_PREFIX: &str = "plan:";
+
+/// 从会话全部清单里挑出**需要写穿落库**的组。
+///
+/// 两条口径：
+/// - `plan:` 组不落库：方案组的唯一事实是 `session_tasks` 里的任务图，会话恢复时由
+///   `todo_sync` 按 planId 重新投影；这里若再存一份，重启后就会出现两份同 id 的组互相打架。
+/// - 其余组整组交出：一个组里只要有未完成条目，仓储层就整组（含已完成条目）写入，
+///   保证恢复后 done/total 进度不失真；整组完成则由仓储层自动跳过（等于从库里消失）。
+fn persistable_groups(groups: &[TodoGroup]) -> Vec<TodoGroup> {
+    groups
+        .iter()
+        .filter(|group| !group.id.starts_with(PLAN_GROUP_ID_PREFIX))
+        .cloned()
+        .collect()
+}
+
+/// 把当前清单写穿到持久层（`session_todo_groups`，schema v33）。
+///
+/// 落库失败只打印告警、不改变工具返回值：清单是进度展示用的辅助信息，
+/// 存储层故障不应该让本轮的待办更新整体失败（内存态已经更新、事件已经广播）。
+fn persist_todo_groups(session_id: &str, groups: &[TodoGroup]) {
+    let persistable = persistable_groups(groups);
+    if let Err(err) =
+        crate::core::session::resource_repository::save_todo_groups(session_id, &persistable)
+    {
+        eprintln!(
+            "[TODO] 会话 {} 的待办清单落库失败（不影响本轮结果）: {}",
+            session_id, err
+        );
+    }
+}
+
 fn parse_todos(input: &serde_json::Value) -> Result<Vec<TodoItem>, String> {
     let todos = input["todos"]
         .as_array()
@@ -221,9 +258,15 @@ pub async fn todo_write(
 
     if let Some(manager) = app.try_state::<crate::core::runtime::SessionManager>() {
         let ctx = manager.get_or_create(session_id).await;
-        let mut groups = ctx.todos.lock().await;
-        replaced_group = apply_todo_update(&mut groups, todos);
-        groups_snapshot = groups.clone();
+        {
+            let mut groups = ctx.todos.lock().await;
+            replaced_group = apply_todo_update(&mut groups, todos);
+            groups_snapshot = groups.clone();
+        }
+        // 写穿落库（内存清单更新之后、emit 之前）
+        // 注意放在锁外：落库是同步 SQLite 事务，握着 todos 锁做 IO 会卡住调度器
+        // （todo_sync 的进度同步）对同一份内存清单的读写。
+        persist_todo_groups(session_id, &groups_snapshot);
     }
 
     // 不再“全完成即清空”：已完成的组也要推给前端，否则前端无从折叠展示
@@ -341,6 +384,20 @@ mod tests {
         assert!(groups
             .iter()
             .all(|g| g.items.iter().all(|i| i.status == TodoStatus::Completed)));
+    }
+
+    /// 方案组不能落库，否则重启后与任务图重投影出来的组重复。
+    #[test]
+    fn plan_groups_are_not_persisted() {
+        let groups = vec![
+            group("plan:plan_1", vec![item("task:1", TodoStatus::Pending)]),
+            group("g1", vec![item("a", TodoStatus::Pending)]),
+        ];
+
+        let persistable = persistable_groups(&groups);
+
+        assert_eq!(persistable.len(), 1, "只应留下模型生成的普通组");
+        assert_eq!(persistable[0].id, "g1");
     }
 
     #[test]

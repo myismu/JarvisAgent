@@ -27,7 +27,7 @@ use tokio::sync::{watch, Mutex, RwLock};
 
 use crate::core::rollback::session_manager::SnapshotManagerRegistry;
 use crate::core::tools::framework::policy::ApprovalMode;
-use crate::infra::types::models::SessionMemory;
+use crate::infra::types::models::{SessionMemory, Task, TodoGroup, TodoStatus};
 
 pub struct WorkspaceState(pub Mutex<Option<std::path::PathBuf>>);
 
@@ -159,10 +159,23 @@ pub struct SessionContext {
     pub active_run_id: Mutex<Option<String>>,
     /// 会话的待办清单**分组**。
     ///
-    /// 一个会话可以有多个组（长任务里多轮规划），全内存态、不落库，关闭应用即清空。
+    /// 一个会话可以有多个组（长任务里多轮规划），按来源分两类：
+    /// - `todowrite` 产生的组：组内仍有未完成条目时整组落 `session_todo_groups`（v33），
+    ///   冷加载时由 `load_session_bootstrap` 回填到本字段；
+    /// - `plan:` 前缀的组：**不落库**，真值是 `session_tasks` 的任务图，冷加载时由
+    ///   `todo_sync::restore_plan_groups` 重投影（双写会造出两份真值）。
+    ///
     /// 为什么不存 `Vec<TodoItem>`：单层列表只能表达“当前那一份”，要么整体替换（历史丢失），
     /// 要么纯追加（状态更新变成重复条目），两种都不对。
     pub todos: Mutex<Vec<crate::infra::types::models::TodoGroup>>,
+    /// 冷加载恢复后是否需要提示用户“待办清单是从历史恢复的”标记（纯内存态）。
+    ///
+    /// 与 `read_file_fingerprints` 同风格：只在 `SessionManager::get_or_create` 装配冷会话时
+    /// 写入（且仅当恢复出来的清单里**还有未完成条目**时置 `true`），由前端消费后自行清空。
+    ///
+    /// 为什么需要这个标记：恢复出来的清单与“本会话刚生成的清单”在界面上长得一模一样，
+    /// 用户看到一堆没印象的条目会怀疑是脏数据。
+    pub todo_recovery_notice: StdMutex<bool>,
     pub workspace: Mutex<Option<std::path::PathBuf>>,
     /// 待用户决策的权限请求。
     /// 发送端传的是结构化的 `PermissionDecision`，不是字符串——
@@ -282,6 +295,7 @@ impl SessionContext {
             execution_gate: Mutex::new(()),
             active_run_id: Mutex::new(None),
             todos: Mutex::new(Vec::new()),
+            todo_recovery_notice: StdMutex::new(false),
             workspace: Mutex::new(None),
             pending_permissions: Mutex::new(HashMap::new()),
             pending_questions: Mutex::new(HashMap::new()),
@@ -615,6 +629,10 @@ struct SessionBootstrapData {
     thinking_mode: bool,
     max_context_tokens_override: Option<u32>,
     thinking_effort_override: Option<String>,
+    /// 持久化的待办组（`session_todo_groups`）。不含 plan 组：plan 组由任务图重投影。
+    todo_groups: Vec<TodoGroup>,
+    /// 本会话的任务图（`session_tasks`）。恢复期用它把 plan 组重投影回内存。
+    plan_tasks: Vec<Task>,
 }
 
 /// 在阻塞线程池内同步读取配置、历史消息与会话元数据。
@@ -688,6 +706,24 @@ fn load_session_bootstrap(session_id: &str) -> SessionBootstrapData {
         (None, false)
     };
 
+    // 4. 会话待办清单：非 plan 组从 `session_todo_groups` 回填；plan 组不在库里，
+    //    由任务图（`session_tasks`）在装配时重投影（见 `todo_sync::restore_plan_groups`）。
+    //    恢复失败一律降级为空集合：待办面板少显示几个待办，不该让它连带拖死会话加载。
+    let todo_groups = match crate::core::session::resource_repository::load_todo_groups(session_id) {
+        Ok(groups) => groups,
+        Err(err) => {
+            eprintln!(
+                "[SessionManager] 会话 {} 待办组恢复失败，降级为空清单：{}",
+                session_id, err
+            );
+            Vec::new()
+        }
+    };
+    // 任务图读取失败时 `TaskManager` 内部已降级为空列表（`unwrap_or_default`），
+    // 结果是“恢复不出 plan 组”，与库里本来就没方案任务等价，不会错误地多出条目。
+    let plan_tasks = crate::core::orchestration::tasks::TaskManager::for_session(session_id)
+        .get_all_tasks();
+
     SessionBootstrapData {
         memory,
         work_mode,
@@ -697,6 +733,8 @@ fn load_session_bootstrap(session_id: &str) -> SessionBootstrapData {
         thinking_mode,
         max_context_tokens_override,
         thinking_effort_override,
+        todo_groups,
+        plan_tasks,
     }
 }
 
@@ -1031,6 +1069,8 @@ impl SessionManager {
                             thinking_mode: false,
                             max_context_tokens_override: None,
                             thinking_effort_override: None,
+                            todo_groups: Vec::new(),
+                            plan_tasks: Vec::new(),
                         }
                     });
 
@@ -1045,6 +1085,32 @@ impl SessionManager {
             *ctx.thinking_mode.lock().await = bootstrap.thinking_mode;
             ctx.set_context_window_override(bootstrap.max_context_tokens_override);
             ctx.set_thinking_effort_override(bootstrap.thinking_effort_override);
+
+            // 冷加载恢复待办清单：
+            // 1) 先装入持久化的非 plan 组（`todowrite` 产出的清单）；
+            // 2) 再用任务图重投影 plan 组（`plan:` 前缀）——plan 组不落库，任务图是唯一真值；
+            // 3) 若最终仍有未完成条目，置“从历史恢复”标记，供前端提示用户。
+            //
+            // 三步在同一把锁内完成：任何外部读取都不可能看到“只装了一半”的清单。
+            {
+                let mut groups = ctx.todos.lock().await;
+                groups.extend(bootstrap.todo_groups);
+                crate::core::orchestration::todo_sync::restore_plan_groups(
+                    &mut groups,
+                    &bootstrap.plan_tasks,
+                );
+                let has_open_item = groups.iter().any(|group| {
+                    group
+                        .items
+                        .iter()
+                        .any(|item| item.status != TodoStatus::Completed)
+                });
+                if has_open_item {
+                    if let Ok(mut notice) = ctx.todo_recovery_notice.lock() {
+                        *notice = true;
+                    }
+                }
+            }
 
             // 挂载项目后把该项目的授权账本注入内存（用户此前点过的「本项目允许」自动生效）
             if let Some(root) = bootstrap.workspace {

@@ -26,6 +26,7 @@ use migrations_v16_v29::{
     migrate_v27_project_archive, migrate_v28_request_usage,
     migrate_v29_checkpoint_links_message_id, migrate_v30_add_session_context_window,
     migrate_v31_add_session_thinking_effort, migrate_v32_multi_branch_conversation,
+    migrate_v33_session_todo_groups,
 };
 use migrations_v1_v15::{
     migrate_v10_add_projects, migrate_v11_add_session_thinking_mode,
@@ -40,7 +41,7 @@ use migrations_v1_v15::{
 /// 3. 把新结构同步进 `init_schema` 末尾的建表 DDL（新库不跑迁移，DDL 就是它的全部结构）。
 ///
 /// 三者缺一，新库与升级库的结构就会分叉。
-pub const SCHEMA_VERSION: i64 = 32;
+pub const SCHEMA_VERSION: i64 = 33;
 
 pub fn init_schema(conn: &Connection) -> Result<(), String> {
     // 获取当前 schema 版本。
@@ -200,6 +201,9 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
         if current_version < 32 {
             migrate_v32_multi_branch_conversation(conn)
                 .map_err(|e| format!("v32 迁移失败: {}", e))?;
+        }
+        if current_version < 33 {
+            migrate_v33_session_todo_groups(conn).map_err(|e| format!("v33 迁移失败: {}", e))?;
         }
     }
 
@@ -418,6 +422,19 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
             task_json TEXT NOT NULL,
             updated_at INTEGER NOT NULL,
             PRIMARY KEY(session_id, task_id),
+            FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
+        );
+
+        -- v33：按「组」持久化的会话待办清单（todowrite 产生的 todo 组）。
+        -- 写入口径：组内仍有未完成条目时整组入库（含已完成条目，保住进度）；
+        -- 整组完成即不在写入集合里 → 自动消失。`plan` 组不落此表，
+        -- 由 `session_tasks` 按 `planId` 在会话恢复时重投影，避免双份真值。
+        CREATE TABLE IF NOT EXISTS session_todo_groups (
+            session_id TEXT NOT NULL,
+            group_id TEXT NOT NULL,
+            group_json TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY(session_id, group_id),
             FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
         );
 

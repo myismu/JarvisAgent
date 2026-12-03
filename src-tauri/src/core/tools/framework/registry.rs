@@ -344,6 +344,9 @@ impl ToolRegistry {
                         // 会话管理
                         | "SwitchWorkMode"
                         | "UpdateTodos"
+                        // 待办清单读取：与 UpdateTodos 同属主 Agent 会话级进度，
+                        // 子代理没有可恢复的主 Agent 清单，读到的只会是别人的进度
+                        | "GetTodos"
                         | "CompactConversation"
                         | "ConsolidateMemory"
                         // 后台任务检查（启动入口已并入 RunCommand；子代理的后台禁令
