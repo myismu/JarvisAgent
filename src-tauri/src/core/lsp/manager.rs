@@ -44,6 +44,16 @@ pub struct ActiveLspInstanceView {
     pub started_at: u64,
 }
 
+/// 活跃 LSP 进程种子信息（供内存监控模块将子进程树精确归类至语言服务类别）
+#[derive(Debug, Clone)]
+pub struct LspProcessSeed {
+    pub language: String,
+    pub server_name: String,
+    pub workspace_root: String,
+    pub pid: Option<u32>,
+    pub indexing: bool,
+}
+
 /// 挂入 Tauri 全局状态的 LSP 管理器句柄
 pub struct LspManagerState(pub Arc<LspManager>);
 
@@ -422,6 +432,50 @@ impl LspManager {
                 started_at: entry.started_at,
             })
             .collect()
+    }
+
+    /// 导出当前全部活跃 LSP 实例的进程种子（PID 与索引状态），用于系统内存归因。
+    pub async fn list_active_process_seeds(&self) -> Vec<LspProcessSeed> {
+        let guard = self.pool.lock().await;
+        guard
+            .values()
+            .filter(|entry| entry.client.is_alive())
+            .map(|entry| LspProcessSeed {
+                language: entry.client.language.id().to_string(),
+                server_name: entry.client.server_name.clone(),
+                workspace_root: entry.client.workspace_root.to_string_lossy().into_owned(),
+                pid: entry.client.pid(),
+                indexing: entry.client.is_indexing(),
+            })
+            .collect()
+    }
+
+    /// 立即停止所有当前处于空闲态（未在后台索引）的 LSP 实例，返回释放的实例数量。
+    ///
+    /// 与定时巡检 `evict_idle()` 不同：本方法面向用户手动触发“释放内存”，
+    /// 无需等待 `idle_timeout_secs` 到期，但会跳过仍在索引中的实例以免打断冷启动分析；
+    /// 被停掉的语言服务在下次语义工具调用时会按需自动懒启动。
+    pub async fn shutdown_idle_now(&self) -> usize {
+        let to_close = {
+            let mut guard = self.pool.lock().await;
+            let keys: Vec<PoolKey> = guard
+                .iter()
+                .filter(|(_, entry)| !entry.client.is_alive() || !entry.client.is_indexing())
+                .map(|(k, _)| k.clone())
+                .collect();
+            let mut clients = Vec::new();
+            for key in keys {
+                if let Some(entry) = guard.remove(&key) {
+                    clients.push(entry.client);
+                }
+            }
+            clients
+        };
+        let count = to_close.len();
+        for client in to_close {
+            client.shutdown().await;
+        }
+        count
     }
 }
 

@@ -14,9 +14,11 @@
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useSessionSidebar } from '../../composables/sidebar/useSessionSidebar';
+import { usePreferences } from '../../composables/usePreferences';
 import type { ProjectMeta, SessionMeta } from '../../types';
 import ConfirmModal from '../common/ConfirmModal.vue';
 import GitHubCloneModal from '../git/GitHubCloneModal.vue';
+import SidebarMemoryMenu from './SidebarMemoryMenu.vue';
 
 const props = defineProps<{
   collapsed: boolean;
@@ -27,6 +29,7 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const prefs = usePreferences();
 const showCloneModal = ref(false);
 
 const {
@@ -499,6 +502,10 @@ defineExpose({
           </svg>
           <span>{{ t('sidebar.settings') }}</span>
         </button>
+        <SidebarMemoryMenu
+          v-if="prefs.showMemoryIndicator"
+          :sidebar-collapsed="props.collapsed"
+        />
       </div>
     </div>
 

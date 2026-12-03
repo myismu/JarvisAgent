@@ -238,16 +238,10 @@ impl LspClient {
                 });
             }
         } else if language == LspLanguage::Rust {
-            // Tauri 等混合项目的 Cargo.toml 位于子目录 src-tauri/Cargo.toml：
-            // 若根目录无 Cargo.toml 但子目录存在，显式声明 linkedProjects 让 rust-analyzer 正常建索引
-            if !workspace_root.join("Cargo.toml").is_file() {
-                let tauri_manifest = workspace_root.join("src-tauri").join("Cargo.toml");
-                if tauri_manifest.is_file() {
-                    init_params["initializationOptions"] = json!({
-                        "linkedProjects": [tauri_manifest.to_string_lossy()]
-                    });
-                }
-            }
+            // 为所有 Rust 工程统一注入面向 AI 编程助手的轻量初始化参数，压低冷启动内存尖峰与空闲常驻内存，
+            // 并隔离 cargo.targetDir 避免与并发测试/开发构建争抢 target 文件锁（Tauri 混合布局自动附带 linkedProjects）
+            init_params["initializationOptions"] =
+                build_rust_analyzer_init_options(&workspace_root);
         }
 
         let init_timeout = if language == LspLanguage::Java {
@@ -280,6 +274,11 @@ impl LspClient {
 
     pub fn is_alive(&self) -> bool {
         self.transport.is_alive()
+    }
+
+    /// 返回底层语言服务器子进程 PID（用于系统内存归因统计）
+    pub fn pid(&self) -> Option<u32> {
+        self.transport.pid()
     }
 
     pub fn is_indexing(&self) -> bool {
@@ -605,6 +604,70 @@ impl LspClient {
         }
         self.transport.close().await;
     }
+}
+
+/// 构造面向 AI 编程助手的 `rust-analyzer` 轻量 `initializationOptions`。
+///
+/// 设计取舍（与 `rust-analyzer --print-config-schema` 对齐）：
+/// - 完整保留 Agent 所需的语义能力：定义跳转、引用查找、符号搜索、悬停、调用链与写盘实时编译诊断（`checkOnSave`）；
+/// - 关闭冷启动全工作区暴力预热（`cachePriming.enable = false`）并收紧语法树缓存（`lru.capacity = 32`），显著降低空闲常驻内存；
+/// - 限制主引擎工作线程（`numThreads = 2`）与后台 `cargo check` 并行编译数（`--jobs 2`），削平冷启动内存尖峰；
+/// - 隔离检查产物目录（`cargo.targetDir = true`，落在 `target/rust-analyzer/`），避免与终端或多 Agent 的 `cargo test` / `tauri dev` 互相抢锁、冲刷增量缓存；
+/// - 排除前端依赖、构建产物与运行期数据目录（`files.exclude`），关闭纯人工 IDE 交互项（自动导入补全、CodeLens）。
+fn build_rust_analyzer_init_options(workspace_root: &Path) -> Value {
+    let mut opts = json!({
+        "cachePriming": {
+            "enable": false
+        },
+        "lru": {
+            "capacity": 32
+        },
+        "numThreads": 2,
+        "cargo": {
+            "targetDir": true,
+            "buildScripts": {
+                "rebuildOnSave": false
+            }
+        },
+        "check": {
+            "extraArgs": ["--jobs", "2"]
+        },
+        "files": {
+            "exclude": [
+                "node_modules",
+                "dist",
+                "data",
+                ".git",
+                ".screenshots",
+                "target",
+                "src-tauri/target"
+            ]
+        },
+        "completion": {
+            "autoimport": {
+                "enable": false
+            }
+        },
+        "lens": {
+            "enable": false
+        }
+    });
+
+    // Tauri 等混合项目的 Cargo.toml 位于子目录 src-tauri/Cargo.toml：
+    // 若根目录无 Cargo.toml 但子目录存在，显式声明 linkedProjects 让 rust-analyzer 正常建索引
+    if !workspace_root.join("Cargo.toml").is_file() {
+        let tauri_manifest = workspace_root.join("src-tauri").join("Cargo.toml");
+        if tauri_manifest.is_file() {
+            if let Some(map) = opts.as_object_mut() {
+                map.insert(
+                    "linkedProjects".to_string(),
+                    json!([tauri_manifest.to_string_lossy()]),
+                );
+            }
+        }
+    }
+
+    opts
 }
 
 fn resolve_tsserver_path(workspace_root: &Path) -> Option<PathBuf> {
@@ -1118,5 +1181,48 @@ mod tests {
         assert!(client.incoming_calls(&file, 0, 0).await.unwrap().is_none());
         client.shutdown().await;
         server_task.abort();
+    }
+
+    #[test]
+    fn rust_analyzer_init_options_applies_memory_tuning_for_standard_crate() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::fs::write(tmp.path().join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
+
+        let opts = build_rust_analyzer_init_options(tmp.path());
+        assert_eq!(opts["cachePriming"]["enable"], json!(false));
+        assert_eq!(opts["lru"]["capacity"], json!(32));
+        assert_eq!(opts["numThreads"], json!(2));
+        assert_eq!(opts["cargo"]["targetDir"], json!(true));
+        assert_eq!(opts["cargo"]["buildScripts"]["rebuildOnSave"], json!(false));
+        assert_eq!(opts["check"]["extraArgs"], json!(["--jobs", "2"]));
+        assert_eq!(opts["completion"]["autoimport"]["enable"], json!(false));
+        assert_eq!(opts["lens"]["enable"], json!(false));
+        assert!(opts["files"]["exclude"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "node_modules"));
+        assert!(
+            opts.get("linkedProjects").is_none(),
+            "标准根目录 Cargo.toml 项目不应额外注入 linkedProjects"
+        );
+    }
+
+    #[test]
+    fn rust_analyzer_init_options_adds_linked_projects_for_tauri_layout() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let tauri_dir = tmp.path().join("src-tauri");
+        std::fs::create_dir_all(&tauri_dir).unwrap();
+        let manifest = tauri_dir.join("Cargo.toml");
+        std::fs::write(&manifest, "[package]\nname = \"app\"\n").unwrap();
+
+        let opts = build_rust_analyzer_init_options(tmp.path());
+        assert_eq!(opts["cachePriming"]["enable"], json!(false));
+        assert_eq!(opts["cargo"]["targetDir"], json!(true));
+        let linked = opts["linkedProjects"]
+            .as_array()
+            .expect("Tauri 混合布局应自动附加 linkedProjects");
+        assert_eq!(linked.len(), 1);
+        assert_eq!(linked[0], json!(manifest.to_string_lossy()));
     }
 }

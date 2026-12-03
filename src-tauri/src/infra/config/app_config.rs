@@ -239,6 +239,12 @@ pub struct UiPreferences {
     /// 离开软件界面收到任务完成/等待介入提醒时，是否同步触发任务栏图标闪烁
     #[serde(default = "default_true")]
     pub notification_taskbar_flash: bool,
+    /// 侧边栏底部是否显示应用内存占用微标（默认开启）
+    #[serde(default = "default_true")]
+    pub show_memory_indicator: bool,
+    /// 内存微标显示单位："mb"（默认，如 418 MB）/ "percent"（占宿主机总物理内存百分比，如 2.6%）
+    #[serde(default = "default_memory_indicator_unit")]
+    pub memory_indicator_unit: String,
 }
 
 fn default_font_size() -> i32 {
@@ -338,6 +344,9 @@ fn default_notification_sound_preset() -> String {
 fn default_notification_sound_volume() -> u8 {
     60
 }
+fn default_memory_indicator_unit() -> String {
+    "mb".to_string()
+}
 
 impl Default for UiPreferences {
     fn default() -> Self {
@@ -381,6 +390,8 @@ impl Default for UiPreferences {
             notification_sound_preset: default_notification_sound_preset(),
             notification_sound_volume: default_notification_sound_volume(),
             notification_taskbar_flash: true,
+            show_memory_indicator: true,
+            memory_indicator_unit: default_memory_indicator_unit(),
         }
     }
 }
@@ -498,6 +509,13 @@ impl UiPreferences {
             self.notification_sound_preset = default_notification_sound_preset();
         }
         self.notification_sound_volume = self.notification_sound_volume.min(100);
+    }
+
+    /// 归一化内存微标显示单位，仅允许 `"mb"` 或 `"percent"`，其余异常值回落默认 `"mb"`
+    pub fn normalize_memory_indicator_prefs(&mut self) {
+        if !matches!(self.memory_indicator_unit.as_str(), "mb" | "percent") {
+            self.memory_indicator_unit = default_memory_indicator_unit();
+        }
     }
 }
 
@@ -890,6 +908,7 @@ pub fn get_ui_preferences() -> UiPreferences {
     prefs.normalize_image_tier();
     prefs.normalize_git_limits();
     prefs.normalize_notification_prefs();
+    prefs.normalize_memory_indicator_prefs();
     prefs
 }
 
@@ -900,6 +919,7 @@ pub fn save_ui_preferences(mut incoming: UiPreferences) -> Result<(), String> {
     incoming.normalize_image_tier();
     incoming.normalize_git_limits();
     incoming.normalize_notification_prefs();
+    incoming.normalize_memory_indicator_prefs();
     update_file(|file| {
         file.ui_preferences = incoming;
     })

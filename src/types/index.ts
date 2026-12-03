@@ -236,6 +236,11 @@ import type {
   GitHubClonePhase,
   GitHubCloneTask,
   GitHubAuthChangedEvent,
+  MemoryCategoryKind,
+  MemoryCategoryBreakdown,
+  AppMemorySnapshot,
+  MemoryReclaimTarget,
+  MemoryReclaimResult,
 } from "./generated/contracts";
 
 export type UsageSourceBreakdown = UsageSourceView;
@@ -440,6 +445,11 @@ export type {
   GitHubClonePhase,
   GitHubCloneTask,
   GitHubAuthChangedEvent,
+  MemoryCategoryKind,
+  MemoryCategoryBreakdown,
+  AppMemorySnapshot,
+  MemoryReclaimTarget,
+  MemoryReclaimResult,
 };
 
 /**

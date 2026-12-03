@@ -430,7 +430,15 @@ notificationSoundVolume: number,
 /**
  * 离开软件界面收到任务完成/等待介入提醒时，是否同步触发任务栏图标闪烁
  */
-notificationTaskbarFlash: boolean, };
+notificationTaskbarFlash: boolean,
+/**
+ * 侧边栏底部是否显示应用内存占用微标（默认开启）
+ */
+showMemoryIndicator: boolean,
+/**
+ * 内存微标显示单位："mb"（默认，如 418 MB）/ "percent"（占宿主机总物理内存百分比，如 2.6%）
+ */
+memoryIndicatorUnit: string, };
 
 export type PromptMeta = { path: string, displayName: string, description: string,
 /**
@@ -2249,6 +2257,88 @@ message?: string | null,
 state: GitHubAuthState, };
 
 export type ResolveUserQuestionResult = { resolved: boolean, status: string, };
+
+export type MemoryCategoryKind = "rust_main" | "webview" | "lsp" | "mcp" | "background";
+
+export type MemoryCategoryBreakdown = { kind: MemoryCategoryKind,
+/**
+ * 该分类汇总的物理内存（字节）
+ */
+bytes: number,
+/**
+ * 占应用总内存的百分比（0.0 ~ 100.0）
+ */
+shareOfApp: number,
+/**
+ * 归入该分类的去重进程数
+ */
+processCount: number,
+/**
+ * 可选详情标签（如活跃 LSP 服务名 `jdtls`、运行中 MCP 服务名等，供浮层副标题展示）
+ */
+detailTags: Array<string>, };
+
+export type AppMemorySnapshot = {
+/**
+ * 应用及其全部托管子进程内存总和（字节）
+ */
+appBytes: number,
+/**
+ * 宿主机总物理内存（字节）
+ */
+hostTotalBytes: number,
+/**
+ * 宿主机当前已用物理内存（字节）
+ */
+hostUsedBytes: number,
+/**
+ * 应用占宿主机总物理内存的百分比（0.0 ~ 100.0，保留计算精度）
+ */
+appPercent: number,
+/**
+ * 宿主机整体内存使用率百分比（0.0 ~ 100.0）
+ */
+hostPercent: number,
+/**
+ * 纳入统计的去重进程总数
+ */
+processCount: number,
+/**
+ * 底层采样口径标识：`"private_working_set"` | `"pss"` | `"rss"`
+ */
+metricKind: string,
+/**
+ * 5 个固定维度的分类明细
+ */
+categories: Array<MemoryCategoryBreakdown>,
+/**
+ * 当前可立即释放的空闲 LSP 实例数（未在后台索引）
+ */
+idleLspCount: number,
+/**
+ * 当前运行中的全部 LSP 实例数
+ */
+activeLspCount: number,
+/**
+ * 当前可立即释放的空闲 MCP 服务数（无在途调用）
+ */
+idleMcpCount: number,
+/**
+ * 当前运行中的全部 MCP 服务数
+ */
+activeMcpCount: number,
+/**
+ * 当前可立即释放的冷会话与闲置快照缓存总数
+ */
+evictableCacheCount: number,
+/**
+ * 采样时间戳（Unix 毫秒）
+ */
+sampledAtMs: number, };
+
+export type MemoryReclaimTarget = "lsp" | "mcp" | "cache" | "all";
+
+export type MemoryReclaimResult = { stoppedLspCount: number, stoppedMcpCount: number, evictedSessionCount: number, evictedSnapshotCount: number, };
 
 export type ErrorCode = "INVALID_INPUT" | "NOT_FOUND" | "CONFLICT" | "PERMISSION_DENIED" | "CONFIG_ERROR" | "DATABASE_ERROR" | "NETWORK_ERROR" | "RATE_LIMITED" | "CANCELLED" | "INTERNAL_ERROR";
 

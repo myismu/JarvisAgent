@@ -25,6 +25,7 @@ import type {
   AgentSandbox,
   AiPrReviewResult,
   AppConfig,
+  AppMemorySnapshot,
   BackgroundTask,
   BatchOpResult,
   Branch,
@@ -81,6 +82,8 @@ import type {
   McpServerSummary,
   McpTestConfigResult,
   McpToolView,
+  MemoryReclaimResult,
+  MemoryReclaimTarget,
   MergeResult,
   ModelCapabilities,
   ModelRegistryEntry,
@@ -805,6 +808,12 @@ export interface CommandMap {
       prerelease: boolean;
     };
     result: GitHubReleaseResult;
+  };
+  // === 应用内存占用监控与空闲资源释放 ===
+  get_app_memory_metrics: { args: undefined; result: AppMemorySnapshot };
+  reclaim_idle_memory: {
+    args: { target: MemoryReclaimTarget };
+    result: MemoryReclaimResult;
   };
 }
 

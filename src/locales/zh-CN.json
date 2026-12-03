@@ -731,7 +731,13 @@
       "previewLink": "强调色链接",
       "previewSampleLead": "先生，当前排版示例包含中英混排、",
       "previewSampleStrong": "半粗体重点强调",
-      "previewSampleEnd": "与行内代码"
+      "previewSampleEnd": "与行内代码",
+      "sectionStatus": "状态指示",
+      "showMemoryIndicator": "侧边栏显示内存占用",
+      "showMemoryIndicatorDesc": "在左侧边栏底部显示应用及托管子进程的实时内存占用微标，点击可查看分类明细并一键释放空闲服务。",
+      "memoryIndicatorUnit": "微标显示单位",
+      "memoryUnitMb": "内存大小 (MB)",
+      "memoryUnitPercent": "总内存占比 (%)"
     },
     "tools": {
       "intro": "关掉一个工具 = 模型完全看不到它：不进工具列表、按需工具目录里也搜不到。改完只对新会话生效 —— 核心工具的 schema 必须整个会话保持不变，否则每轮请求的缓存前缀都会失效。（技能开关是立即生效的，因为它不改 schema。）",
@@ -1699,5 +1705,39 @@
     "prev": "上一张 (←)",
     "next": "下一张 (→)",
     "loadFailed": "图片加载失败，文件可能已移动或链接已失效"
+  },
+  "memory": {
+    "title": "内存占用明细",
+    "loading": "采样中",
+    "refresh": "立即刷新",
+    "hostSummary": "宿主机 {used} / {total}",
+    "appShare": "占总内存 {percent}%",
+    "processCount": "{count} 个进程",
+    "metricPrivateWorkingSet": "口径：专用工作集（与任务管理器一致）",
+    "metricPss": "口径：按比例常驻内存 (PSS)",
+    "metricRss": "口径：常驻内存集 (RSS)",
+    "pillTooltip": "应用占用 {app} / 宿主机 {total} ({percent}%)，点击查看明细",
+    "levelNormal": "运行轻盈",
+    "levelWarn": "占用偏高",
+    "levelHigh": "占用较高",
+    "categories": {
+      "webview": "界面引擎 (WebView2)",
+      "lsp": "语言服务 (LSP)",
+      "mcp": "MCP 扩展服务",
+      "rust_main": "主进程 (Rust 后端)",
+      "background": "后台任务与其他"
+    },
+    "notRunning": "未运行",
+    "reclaimLsp": "停空闲 LSP",
+    "reclaimLspCount": "停空闲 LSP ({count})",
+    "reclaimMcp": "停空闲 MCP",
+    "reclaimMcpCount": "停空闲 MCP ({count})",
+    "reclaimCache": "清缓存",
+    "reclaimCacheCount": "清缓存 ({count})",
+    "reclaimLspDone": "已停止 {count} 个空闲语言服务，下次使用时自动恢复",
+    "reclaimMcpDone": "已停止 {count} 个空闲 MCP 服务，下次调用时自动恢复",
+    "reclaimCacheDone": "已回收 {sessions} 个冷会话与 {snapshots} 个闲置快照缓存",
+    "reclaimNothing": "当前没有可立即释放的空闲项",
+    "reclaimFailed": "释放空闲资源失败：{error}"
   }
 }

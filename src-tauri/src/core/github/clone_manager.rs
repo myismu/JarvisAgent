@@ -88,6 +88,22 @@ impl CloneTaskManager {
         Arc::new(Self::new())
     }
 
+    /// 导出当前所有活跃 Git 克隆任务的去重子进程 PID（用于系统内存归因统计）
+    pub fn list_active_pids(&self) -> Vec<u32> {
+        let guard = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pids = Vec::new();
+        for entry in guard.values() {
+            if is_active_status(entry.snapshot.status) {
+                if let Some(pid) = entry.pid {
+                    if pid > 0 && !pids.contains(&pid) {
+                        pids.push(pid);
+                    }
+                }
+            }
+        }
+        pids
+    }
+
     /// 启动后台克隆任务：先同步校验参数与目录冲突，通过后立即入队派发并返回初始任务快照
     pub async fn start_clone(
         self: &Arc<Self>,

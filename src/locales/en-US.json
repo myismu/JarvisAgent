@@ -731,7 +731,13 @@
       "previewLink": "Accent Link",
       "previewSampleLead": "Preview with mixed text,",
       "previewSampleStrong": "semibold emphasis",
-      "previewSampleEnd": "and inline code"
+      "previewSampleEnd": "and inline code",
+      "sectionStatus": "Status Indicator",
+      "showMemoryIndicator": "Show Memory Usage in Sidebar",
+      "showMemoryIndicatorDesc": "Display real-time memory usage of the app and managed child processes at the bottom of the sidebar, with breakdown and idle reclaim controls.",
+      "memoryIndicatorUnit": "Indicator Unit",
+      "memoryUnitMb": "Memory Size (MB)",
+      "memoryUnitPercent": "Host Memory (%)"
     },
     "tools": {
       "intro": "Turning a tool off means the model cannot see it at all — it leaves the tool list and disappears from the on-demand catalog. Changes apply to new sessions only: core tool schemas must stay constant for the whole session, otherwise every request loses its cache prefix. (Skill toggles apply immediately — they don't touch the schema.)",
@@ -1699,5 +1705,39 @@
     "prev": "Previous (←)",
     "next": "Next (→)",
     "loadFailed": "Failed to load image. The file may have been moved or the link expired."
+  },
+  "memory": {
+    "title": "Memory Usage",
+    "loading": "Sampling",
+    "refresh": "Refresh",
+    "hostSummary": "Host {used} / {total}",
+    "appShare": "{percent}% of host",
+    "processCount": "{count} processes",
+    "metricPrivateWorkingSet": "Metric: Private Working Set",
+    "metricPss": "Metric: Proportional Set Size (PSS)",
+    "metricRss": "Metric: Resident Set Size (RSS)",
+    "pillTooltip": "App {app} / Host {total} ({percent}%), click for breakdown",
+    "levelNormal": "Healthy",
+    "levelWarn": "Elevated",
+    "levelHigh": "High",
+    "categories": {
+      "webview": "UI Engine (WebView2)",
+      "lsp": "Language Servers (LSP)",
+      "mcp": "MCP Servers",
+      "rust_main": "Main Process (Rust)",
+      "background": "Background & Others"
+    },
+    "notRunning": "Idle",
+    "reclaimLsp": "Stop Idle LSP",
+    "reclaimLspCount": "Stop Idle LSP ({count})",
+    "reclaimMcp": "Stop Idle MCP",
+    "reclaimMcpCount": "Stop Idle MCP ({count})",
+    "reclaimCache": "Clear Cache",
+    "reclaimCacheCount": "Clear Cache ({count})",
+    "reclaimLspDone": "Stopped {count} idle LSP instance(s); will restart on demand",
+    "reclaimMcpDone": "Stopped {count} idle MCP server(s); will reconnect on demand",
+    "reclaimCacheDone": "Reclaimed {sessions} idle session(s) and {snapshots} snapshot cache(s)",
+    "reclaimNothing": "Nothing idle to reclaim right now",
+    "reclaimFailed": "Failed to reclaim idle resources: {error}"
   }
 }

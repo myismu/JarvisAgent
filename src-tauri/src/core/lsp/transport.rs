@@ -56,6 +56,8 @@ pub struct LspTransport {
     pending: PendingRequests,
     alive: Arc<AtomicBool>,
     stderr_lines: Arc<StdMutex<VecDeque<String>>>,
+    /// 外部子进程 PID（仅真实子进程模式存在，进程内 Mock 测试为 None）
+    pid: Option<u32>,
     child: Mutex<Option<Child>>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -206,12 +208,14 @@ impl LspTransport {
             }
         });
 
+        let pid = child.as_ref().and_then(|c| c.id());
         let transport = Self {
             next_id: AtomicU64::new(1),
             outbound_tx,
             pending,
             alive,
             stderr_lines: Arc::new(StdMutex::new(VecDeque::with_capacity(MAX_STDERR_LINES))),
+            pid,
             child: Mutex::new(child),
             tasks: Mutex::new(vec![write_task, read_task]),
         };
@@ -221,6 +225,11 @@ impl LspTransport {
 
     pub fn is_alive(&self) -> bool {
         self.alive.load(Ordering::SeqCst)
+    }
+
+    /// 返回底层 LSP 子进程 PID（仅外部进程传输有效，进程内 Mock 返回 None）
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
     }
 
     /// 发送 JSON-RPC Request 并带超时等待 Response。

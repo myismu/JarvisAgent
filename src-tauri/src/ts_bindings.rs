@@ -78,6 +78,10 @@ use crate::core::session::{
     BatchOpFailure, BatchOpResult, ProjectMeta, SessionMeta, SessionUsageBreakdownView,
     SessionUsageView, UsageBreakdown, UsageSource, UsageSourceBreakdown, UsageSourceView,
 };
+use crate::core::system_metrics::{
+    AppMemorySnapshot, MemoryCategoryBreakdown, MemoryCategoryKind, MemoryReclaimResult,
+    MemoryReclaimTarget,
+};
 use crate::infra::background::{BackgroundTask, Notification as BackgroundTaskNotification};
 use crate::infra::config::app_config::{
     CustomWindowState, LspLanguageOverride, LspSettings, ThemeColorConfig, UiPreferences,
@@ -321,6 +325,12 @@ fn render_contracts_ts() -> String {
         GitHubCloneTask::decl(),
         GitHubAuthChangedEvent::decl(),
         ResolveUserQuestionResult::decl(),
+        // 应用内存占用监控与空闲释放契约（core/system_metrics.rs）
+        MemoryCategoryKind::decl(),
+        MemoryCategoryBreakdown::decl(),
+        AppMemorySnapshot::decl(),
+        MemoryReclaimTarget::decl(),
+        MemoryReclaimResult::decl(),
         // 统一跨端命令错误契约（infra/types/error.rs）
         ErrorCode::decl(),
         CommandError::decl(),

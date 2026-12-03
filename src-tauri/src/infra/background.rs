@@ -218,6 +218,22 @@ impl BackgroundManager {
         }
     }
 
+    /// 导出当前全部运行中后台任务的去重种子 PID 列表（仅读内存状态，用于系统内存归因）。
+    pub fn list_running_pids(&self) -> Vec<u32> {
+        let mut pids = Vec::new();
+        for task in self.tasks.values() {
+            if task.status != "running" {
+                continue;
+            }
+            for pid in extract_task_seed_pids(task) {
+                if !pids.contains(&pid) {
+                    pids.push(pid);
+                }
+            }
+        }
+        pids
+    }
+
     /// 摘取全部运行中任务的终止目标并标记为 `killed`（仅修改内存态，绝不在锁内做同步进程查杀）。
     fn detach_all_running_for_kill(&mut self) -> (usize, Vec<u32>, Vec<ChildProcessHandle>) {
         let mut count = 0usize;

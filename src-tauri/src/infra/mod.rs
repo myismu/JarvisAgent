@@ -25,6 +25,7 @@ pub mod log_maintenance;
 pub mod shell_command;
 pub mod shell_dialect;
 pub mod shell_env;
+pub mod system_metrics;
 
 // 重导出常用基础类型
 pub use config::data_paths;

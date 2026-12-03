@@ -26,7 +26,7 @@ pub use config::{
     McpServersFile, McpToolHints, McpTransportKind,
 };
 pub use manager::{
-    McpManager, McpManagerState, McpPromptMessageView, McpPromptRenderResult,
+    McpManager, McpManagerState, McpProcessSeed, McpPromptMessageView, McpPromptRenderResult,
     McpResourceReadResult, McpServerStatus, McpServerSummary, McpTestConfigResult, McpToolView,
 };
 pub use naming::{is_mcp_tool_name, McpToolNameMap, McpToolTarget, MCP_TOOL_PREFIX};

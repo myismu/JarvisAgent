@@ -17,6 +17,7 @@ pub use client::{
 pub use installer::{install_language, uninstall_language, LspInstallProgressEvent};
 pub use manager::{
     format_inline_error_diagnostics, ActiveLspInstanceView, LspManager, LspManagerState,
+    LspProcessSeed,
 };
 pub use registry::{
     probe_language, resolve_server, validate_lsp_path, LanguageProbe, LspLanguage,

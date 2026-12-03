@@ -1352,6 +1352,29 @@ impl SnapshotManagerRegistry {
             .await
     }
 
+    /// 统计当前无外部引用且非受保护会话的可释放快照管理器缓存数。
+    pub async fn count_evictable(&self, protect_session_id: Option<&str>) -> usize {
+        let managers = self.managers.read().await;
+        managers
+            .iter()
+            .filter(|(sid, entry)| {
+                protect_session_id != Some(sid.as_str()) && Arc::strong_count(&entry.manager) == 1
+            })
+            .count()
+    }
+
+    /// 立即回收所有无外部引用且非受保护会话的快照管理器缓存，返回释放条目数。
+    pub async fn evict_idle_now(&self, protect_session_id: Option<&str>) -> usize {
+        let mut managers = self.managers.write().await;
+        Self::evict_locked(
+            &mut managers,
+            now_epoch_ms(),
+            0,
+            usize::MAX,
+            protect_session_id,
+        )
+    }
+
     /// 移除指定会话缓存；若该会话正好处于并发冷初始化中，先等待其结束再删除，防止幽灵条目回写。
     pub async fn remove(&self, session_id: &str) {
         let maybe_lock = {

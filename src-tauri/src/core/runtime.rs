@@ -939,6 +939,29 @@ impl SessionManager {
             .await
     }
 
+    /// 统计当前可立即安全释放的空闲会话缓存数量（跳过 `protect_session_id` 及运行中/被引用会话）。
+    pub async fn count_evictable_sessions(&self, protect_session_id: Option<&str>) -> usize {
+        let sessions = self.sessions.read().await;
+        sessions
+            .iter()
+            .filter(|(sid, entry)| {
+                protect_session_id != Some(sid.as_str()) && Self::is_evictable(&entry.ctx)
+            })
+            .count()
+    }
+
+    /// 立即回收所有非活跃且可安全驱逐的冷会话缓存（保留 `protect_session_id` 与运行中会话）。
+    pub async fn evict_idle_sessions_now(&self, protect_session_id: Option<&str>) -> usize {
+        let mut sessions = self.sessions.write().await;
+        Self::evict_locked(
+            &mut sessions,
+            now_epoch_ms(),
+            0,
+            usize::MAX,
+            protect_session_id,
+        )
+    }
+
     /// 获取指定会话的专属初始化异步锁（不存在则创建）。
     fn acquire_init_lock(&self, session_id: &str) -> Arc<Mutex<()>> {
         let mut locks = self

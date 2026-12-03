@@ -587,6 +587,8 @@ pub struct RenderedPromptMessage {
 pub struct McpClientSession {
     service: RunningService<RoleClient, McpClientHandler>,
     logs: McpLogRing,
+    /// stdio 模式下外部 MCP 子进程 PID（HTTP 传输或进程内 Mock 测试为 None）
+    child_pid: Option<u32>,
 }
 
 impl McpClientSession {
@@ -674,6 +676,7 @@ impl McpClientSession {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| McpClientError::SpawnFailed(format!("{}: {}", raw_cmd, e)))?;
+        let child_pid = transport.id();
 
         // 后台异步读取子进程 stderr，写入环形缓冲和日志文件
         if let Some(stderr) = stderr_opt {
@@ -687,7 +690,7 @@ impl McpClientSession {
         }
 
         let handler = McpClientHandler::new(server_name, logs.clone(), notify_tx);
-        Self::serve_with_timeout(handler, transport, logs, timeout_secs).await
+        Self::serve_with_timeout_inner(handler, transport, logs, timeout_secs, child_pid).await
     }
 
     /// 远程 Streamable HTTP 连接（透传自定义请求头、显式 User-Agent 与动态桥接的 Bearer 认证）
@@ -783,6 +786,20 @@ impl McpClientSession {
         T: rmcp::transport::IntoTransport<RoleClient, E, A>,
         E: std::error::Error + Send + Sync + 'static,
     {
+        Self::serve_with_timeout_inner(handler, transport, logs, timeout_secs, None).await
+    }
+
+    async fn serve_with_timeout_inner<T, E, A>(
+        handler: McpClientHandler,
+        transport: T,
+        logs: McpLogRing,
+        timeout_secs: u64,
+        child_pid: Option<u32>,
+    ) -> Result<Self, McpClientError>
+    where
+        T: rmcp::transport::IntoTransport<RoleClient, E, A>,
+        E: std::error::Error + Send + Sync + 'static,
+    {
         let service =
             tokio::time::timeout(Duration::from_secs(timeout_secs), handler.serve(transport))
                 .await
@@ -790,7 +807,16 @@ impl McpClientSession {
                 .map_err(|e| McpClientError::ConnectFailed(e.to_string()))?;
 
         logs.push("[client] MCP 握手成功");
-        Ok(Self { service, logs })
+        Ok(Self {
+            service,
+            logs,
+            child_pid,
+        })
+    }
+
+    /// 返回 stdio 子进程 PID（HTTP 传输或 Mock 连接返回 None）
+    pub fn child_pid(&self) -> Option<u32> {
+        self.child_pid
     }
 
     /// 检查底层连接任务是否已结束（用于探测进程意外退出）

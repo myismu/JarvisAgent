@@ -20,6 +20,7 @@ pub mod orchestration;
 pub mod rollback;
 pub mod runtime;
 pub mod session;
+pub mod system_metrics;
 pub mod tools;
 
 #[macro_export]

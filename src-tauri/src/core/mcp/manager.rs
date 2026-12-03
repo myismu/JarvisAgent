@@ -131,6 +131,16 @@ pub struct McpPromptRenderResult {
     pub combined_text: String,
 }
 
+/// 单个运行中 MCP 实例的进程种子信息（供内存监控模块做进程树归类与空闲计数）
+#[derive(Debug, Clone)]
+pub struct McpProcessSeed {
+    pub server_name: String,
+    /// 仅本地 stdio 子进程有 PID；远程 Streamable HTTP 服务为 None
+    pub pid: Option<u32>,
+    /// 此刻是否处于空闲态（无在途工具/资源/Prompt 调用）
+    pub idle: bool,
+}
+
 /// 单个运行中服务实例句柄
 struct RunningInstance {
     session: McpClientSession,
@@ -300,6 +310,60 @@ impl McpManager {
                     .await;
             }
         }
+    }
+
+    /// 导出当前所有运行中 MCP 实例的进程种子与空闲状态（供系统内存监控归因）。
+    pub async fn list_running_process_seeds(&self) -> Vec<McpProcessSeed> {
+        let entries: Vec<(InstanceKey, Arc<RunningInstance>)> = self
+            .instances
+            .read()
+            .await
+            .iter()
+            .map(|(k, v)| (k.clone(), Arc::clone(v)))
+            .collect();
+
+        entries
+            .into_iter()
+            .filter(|(_, inst)| !inst.session.is_closed())
+            .map(|(key, inst)| {
+                let idle = inst.call_lock.try_lock().is_ok();
+                McpProcessSeed {
+                    server_name: key.server_name,
+                    pid: inst.session.child_pid(),
+                    idle,
+                }
+            })
+            .collect()
+    }
+
+    /// 立即停止所有当前处于空闲态（无在途调用）的 MCP 服务实例，返回释放的服务数。
+    ///
+    /// 与后台定时休眠 `reap_idle_instances()` 不同：本方法面向用户手动触发“释放内存”，
+    /// 无需等待 `idle_timeout_min` 到期，但仍严格检查 `call_lock.try_lock()` 绝不打断正在执行中的调用；
+    /// 停止后状态置为 `McpServerStatus::Idle` 并推送事件，下次调用工具时自动懒启动。
+    pub async fn stop_idle_now(&self) -> usize {
+        let entries: Vec<(InstanceKey, Arc<RunningInstance>)> = self
+            .instances
+            .read()
+            .await
+            .iter()
+            .map(|(k, v)| (k.clone(), Arc::clone(v)))
+            .collect();
+
+        let mut stopped = 0usize;
+        for (key, inst) in entries {
+            let Ok(busy_guard) = inst.call_lock.try_lock() else {
+                continue;
+            };
+            drop(busy_guard);
+            if let Some(rt) = self.runtimes.read().await.get(&key.server_name) {
+                rt.logs.push("[idle] 用户手动触发释放空闲 MCP 进程");
+            }
+            self.stop_server(&key.server_name, McpServerStatus::Idle)
+                .await;
+            stopped += 1;
+        }
+        stopped
     }
 
     /// 应用启动时调用：加载磁盘配置与能力缓存，仅后台预热 `enabled && auto_start` 的服务

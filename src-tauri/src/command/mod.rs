@@ -39,4 +39,5 @@ pub mod session;
 pub mod shell;
 pub mod skill;
 pub mod snapshot;
+pub mod system;
 pub mod tool;

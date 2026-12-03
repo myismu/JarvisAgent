@@ -347,6 +347,56 @@
         </div>
       </div>
     </div>
+
+    <!-- 四、状态指示（侧边栏底部内存微标） -->
+    <div class="setting-card">
+      <div class="card-header">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="4" y="4" width="16" height="16" rx="2" />
+          <rect x="9" y="9" width="6" height="6" />
+          <line x1="9" y1="1" x2="9" y2="4" />
+          <line x1="15" y1="1" x2="15" y2="4" />
+          <line x1="9" y1="20" x2="9" y2="23" />
+          <line x1="15" y1="20" x2="15" y2="23" />
+          <line x1="20" y1="9" x2="23" y2="9" />
+          <line x1="20" y1="14" x2="23" y2="14" />
+          <line x1="1" y1="9" x2="4" y2="9" />
+          <line x1="1" y1="14" x2="4" y2="14" />
+        </svg>
+        <h4>{{ t('settings.appearance.sectionStatus') }}</h4>
+      </div>
+
+      <div class="setting-item">
+        <label>{{ t('settings.appearance.showMemoryIndicator') }}</label>
+        <label class="toggle-switch">
+          <input
+            type="checkbox"
+            :checked="showMemoryIndicator"
+            @change="setShowMemoryIndicator(($event.target as HTMLInputElement).checked)"
+          />
+          <span class="toggle-slider"></span>
+        </label>
+        <div class="setting-desc">{{ t('settings.appearance.showMemoryIndicatorDesc') }}</div>
+      </div>
+
+      <div v-if="showMemoryIndicator" class="setting-item">
+        <label>{{ t('settings.appearance.memoryIndicatorUnit') }}</label>
+        <div class="segmented-control">
+          <button
+            type="button"
+            class="seg-btn"
+            :class="{ active: memoryIndicatorUnit === 'mb' }"
+            @click="setMemoryIndicatorUnit('mb')"
+          >{{ t('settings.appearance.memoryUnitMb') }}</button>
+          <button
+            type="button"
+            class="seg-btn"
+            :class="{ active: memoryIndicatorUnit === 'percent' }"
+            @click="setMemoryIndicatorUnit('percent')"
+          >{{ t('settings.appearance.memoryUnitPercent') }}</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -354,7 +404,11 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useTheme } from "../../composables/useTheme";
-import { FONT_SIZE_PRESETS, usePreferences } from "../../composables/usePreferences";
+import {
+  FONT_SIZE_PRESETS,
+  usePreferences,
+  type MemoryIndicatorUnit,
+} from "../../composables/usePreferences";
 import {
   CODE_THEME_PRESETS,
   DARK_THEME_PRESETS,
@@ -389,6 +443,11 @@ const agentMessageOpacity = computed(() => uiPrefs.agentMessageOpacity);
 const setAgentMessageOpacity = (val: number) => uiPrefs.setAgentMessageOpacity(val);
 const userMessageOpacity = computed(() => uiPrefs.userMessageOpacity);
 const setUserMessageOpacity = (val: number) => uiPrefs.setUserMessageOpacity(val);
+
+const showMemoryIndicator = computed(() => uiPrefs.showMemoryIndicator);
+const setShowMemoryIndicator = (val: boolean) => uiPrefs.setShowMemoryIndicator(val);
+const memoryIndicatorUnit = computed(() => uiPrefs.memoryIndicatorUnit);
+const setMemoryIndicatorUnit = (val: MemoryIndicatorUnit) => uiPrefs.setMemoryIndicatorUnit(val);
 
 const fontMenuOpen = ref(false);
 const fontSizeMenuOpen = ref(false);
@@ -599,6 +658,55 @@ onUnmounted(() => document.removeEventListener("click", handleOutsideClick));
   font-size: 0.8667rem;
   font-weight: 500;
   color: var(--text-main);
+}
+
+.setting-item > .toggle-switch {
+  flex: 0 0 auto;
+  position: relative;
+  display: inline-block;
+  width: 44px;
+  height: 24px;
+  cursor: pointer;
+}
+
+.toggle-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.toggle-slider {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: var(--glass-bg-light);
+  border: 1px solid var(--glass-border);
+  border-radius: 12px;
+  transition: all 0.2s;
+}
+
+.toggle-slider::before {
+  content: "";
+  position: absolute;
+  height: 18px;
+  width: 18px;
+  left: 2px;
+  bottom: 2px;
+  background: var(--text-muted);
+  border-radius: 50%;
+  transition: all 0.2s;
+}
+
+.toggle-switch input:checked + .toggle-slider {
+  background: var(--accent-blue);
+  border-color: var(--accent-blue);
+}
+
+.toggle-switch input:checked + .toggle-slider::before {
+  transform: translateX(20px);
+  background: #ffffff;
 }
 
 .setting-desc {

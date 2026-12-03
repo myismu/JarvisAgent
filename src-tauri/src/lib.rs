@@ -401,6 +401,8 @@ pub fn run() {
             command::app_config::save_ui_preferences,
             command::app_config::get_skill_activations,
             command::app_config::set_skill_active,
+            command::system::get_app_memory_metrics,
+            command::system::reclaim_idle_memory,
             command::sandbox::sandbox_create,
             command::sandbox::sandbox_get,
             command::sandbox::sandbox_list,

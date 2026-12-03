@@ -34,6 +34,8 @@ export type AgentPanelPosition = "left" | "right";
 export type NotificationSoundMode = "when_unfocused" | "always" | "off";
 /** 提示音音色预设：清脆风铃（默认）/ 温润木琴 / 极简水滴 */
 export type NotificationSoundPreset = "chime" | "marimba" | "drop";
+/** 侧边栏内存微标显示单位：内存大小（默认）/ 宿主机总内存占比 */
+export type MemoryIndicatorUnit = "mb" | "percent";
 
 /**
  * 上传图片的压缩档位（三档）。
@@ -177,6 +179,10 @@ interface UiPreferences {
   notificationSoundVolume: number;
   /** 离开软件界面收到提醒时是否同步闪烁 Windows 任务栏图标 */
   notificationTaskbarFlash: boolean;
+  /** 侧边栏底部是否显示应用内存占用微标（默认开启） */
+  showMemoryIndicator: boolean;
+  /** 内存微标显示单位：MB（默认）或百分比 */
+  memoryIndicatorUnit: MemoryIndicatorUnit;
 }
 
 /**
@@ -246,6 +252,8 @@ const defaults: UiPreferences = {
   notificationSoundPreset: "chime",
   notificationSoundVolume: 60,
   notificationTaskbarFlash: true,
+  showMemoryIndicator: true,
+  memoryIndicatorUnit: "mb",
 };
 
 /**
@@ -338,6 +346,12 @@ function normalizePrefs(value: RawUiPreferencesInput): UiPreferences {
     typeof result.notificationTaskbarFlash === "boolean"
       ? result.notificationTaskbarFlash
       : defaults.notificationTaskbarFlash;
+  result.showMemoryIndicator =
+    typeof result.showMemoryIndicator === "boolean"
+      ? result.showMemoryIndicator
+      : defaults.showMemoryIndicator;
+  result.memoryIndicatorUnit =
+    result.memoryIndicatorUnit === "percent" ? "percent" : "mb";
   return result;
 }
 
@@ -613,6 +627,8 @@ function startWatchers() {
   watch(() => prefs.value.notificationSoundPreset, () => scheduleSave());
   watch(() => prefs.value.notificationSoundVolume, () => scheduleSave());
   watch(() => prefs.value.notificationTaskbarFlash, () => scheduleSave());
+  watch(() => prefs.value.showMemoryIndicator, () => scheduleSave());
+  watch(() => prefs.value.memoryIndicatorUnit, () => scheduleSave());
   // 图片压缩档位是唯一"档位→数值"的写入点：改档位必须同时把三组数值写进去，
   // 否则后端拿到的是旧数值、界面显示的是新档位。
   // 档位与数值是两个独立字段，两者都会随 prefs 整体落库。
@@ -847,6 +863,14 @@ export function usePreferences() {
     get notificationTaskbarFlash() { return prefs.value.notificationTaskbarFlash; },
     setNotificationTaskbarFlash: (val: boolean) => {
       prefs.value.notificationTaskbarFlash = val;
+    },
+    get showMemoryIndicator() { return prefs.value.showMemoryIndicator; },
+    setShowMemoryIndicator: (val: boolean) => {
+      prefs.value.showMemoryIndicator = val;
+    },
+    get memoryIndicatorUnit() { return prefs.value.memoryIndicatorUnit; },
+    setMemoryIndicatorUnit: (val: MemoryIndicatorUnit) => {
+      prefs.value.memoryIndicatorUnit = val === "percent" ? "percent" : "mb";
     },
   };
 }
