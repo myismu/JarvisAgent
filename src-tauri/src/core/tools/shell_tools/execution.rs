@@ -22,13 +22,23 @@ use super::readonly::is_readonly_command;
 use super::security::*;
 use super::utils::{is_exit_code_error, *};
 use crate::core::tools::file_tools::workspace::resolve_exec_path;
+use crate::infra::background::{
+    append_bounded_output, now_unix_millis, tail_utf8_chars, BackgroundManager,
+    RunningProcessHandover,
+};
 use crate::infra::shell_command::NoWindow;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::sync::Mutex;
 
 const MAX_SHELL_OUTPUT_LEN: usize = 50000;
-const DEFAULT_TIMEOUT_SECS: u64 = 120;
+/// 主 Agent 前台默认等待时长（秒）：超过后自动无损转入后台托管，不杀进程
+const DEFAULT_WAIT_BEFORE_BG_SECS: u64 = 60;
+/// 子代理（禁止转后台）默认最大超时（秒）：超时仍严格终止整棵进程树
+const DEFAULT_SUBAGENT_TIMEOUT_SECS: u64 = 120;
 
 /// 判断命令里是否存在**真正落盘**的输出重定向。
 ///
@@ -329,20 +339,61 @@ fn kill_process_tree(pid: u32) {
 #[cfg(not(windows))]
 fn kill_process_tree(_pid: u32) {}
 
-/// 异步执行 shell 命令（按平台选择 PowerShell 或 bash），返回 (stdout, stderr, exit_code)
-async fn run_shell_async(cmd: &str, exec_dir: &std::path::Path) -> (String, String, i32) {
-    run_shell_async_with(&crate::infra::shell_dialect::current(), cmd, exec_dir).await
+/// 前台渐进式执行结果：窗口内完成、超过等待窗口需无损移交后台、或启动失败
+enum ProgressiveRunOutcome {
+    Finished {
+        stdout: String,
+        stderr: String,
+        exit_code: i32,
+    },
+    /// 等待窗口已到但进程仍在健康运行：打包进程与实时输出缓冲，准备移交 BackgroundManager
+    HandoverReady {
+        handover: Box<RunningProcessHandover>,
+        /// 移交成功后才由调用方解除（`pid = None`），移交前若被取消仍会自动清理进程树
+        tree_guard: ChildTreeGuard,
+    },
+    /// 不允许转后台且已超时：进程树已由 `ChildTreeGuard` 清理，同时保留已捕获的实时尾部日志供排障
+    TimedOutKilled {
+        partial_output: String,
+    },
+    SpawnFailed(String),
 }
 
-/// 按显式方言执行命令。
-///
-/// 拆出显式参数是为了让测试能固定方言，不依赖进程级 `OnceLock`：
-/// 测试进程里第一次 `current()` 会兜底成 PowerShell，无法验证 bash 链路。
+/// 按显式方言执行命令（仅用于单测直接验证同步方言链路）
+#[cfg(all(test, windows))]
 async fn run_shell_async_with(
     dialect: &crate::infra::shell_dialect::ShellDialect,
     cmd: &str,
     exec_dir: &std::path::Path,
 ) -> (String, String, i32) {
+    match run_shell_progressive_with(dialect, cmd, exec_dir, None, Duration::from_secs(60), false)
+        .await
+    {
+        ProgressiveRunOutcome::Finished {
+            stdout,
+            stderr,
+            exit_code,
+        } => (stdout, stderr, exit_code),
+        ProgressiveRunOutcome::TimedOutKilled { partial_output } => {
+            (partial_output, "执行超时".to_string(), -1)
+        }
+        ProgressiveRunOutcome::SpawnFailed(e) => (String::new(), format!("执行失败: {}", e), -1),
+        ProgressiveRunOutcome::HandoverReady { .. } => {
+            unreachable!("allow_handover=false 不应返回 HandoverReady")
+        }
+    }
+}
+
+/// 按显式方言启动子进程并在 `wait_duration` 内等待结束；
+/// 若超时且 `allow_handover == true`，不杀进程，将运行中的 `Child` 与实时输出缓冲打包移交后台管理器。
+async fn run_shell_progressive_with(
+    dialect: &crate::infra::shell_dialect::ShellDialect,
+    cmd: &str,
+    exec_dir: &std::path::Path,
+    session_id: Option<&str>,
+    wait_duration: Duration,
+    allow_handover: bool,
+) -> ProgressiveRunOutcome {
     // - PowerShell：`-Command` 走公共层（PS 5.1 不支持 `&&`，由公共层展开）；
     // - Bash（Windows 上是 Git Bash，Unix 上是系统 bash）：`-c` 原样传入，
     //   `&&`/`||`/管道都是原生语义，不需要任何包装。
@@ -372,79 +423,154 @@ async fn run_shell_async_with(
         .args(&args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        // 本轮 future 被丢弃（用户停止 / 超时）时结束直接子进程；
-        // 孙进程由下面的 ChildTreeGuard 负责
+        // 若未被移交（用户停止 / 子代理超时）而 drop，自动兜底结束直接子进程；
+        // 若已移交后台，Child 存活在 BackgroundManager 中不会被 drop
         .kill_on_drop(true);
     // 统一注入刷新后的最新 PATH（含 Windows 注册表最新用户/系统 Path），避免找不到本机工具链
     crate::infra::shell_env::apply_subprocess_env(&mut command);
 
+    let started_at_ms = now_unix_millis();
     match command.spawn() {
         Ok(mut child) => {
-            // 守卫先接管 PID：后续任何 await 点被 abort，Drop 都会清理整棵进程树
-            let mut tree_guard = ChildTreeGuard { pid: child.id() };
+            let child_pid = child.id();
+            // 守卫先接管 PID：等待窗口内任何 await 点被 abort，Drop 都会清理整棵进程树
+            let mut tree_guard = ChildTreeGuard { pid: child_pid };
             let stdout = child.stdout.take();
             let stderr = child.stderr.take();
 
-            let stdout_handle = tokio::spawn(async move {
-                if let Some(stdout) = stdout {
-                    let reader = BufReader::new(stdout);
-                    let mut lines = reader.lines();
-                    let mut output = String::new();
-                    while let Ok(Some(line)) = lines.next_line().await {
-                        output.push_str(&line);
-                        output.push('\n');
+            // 共享混合实时日志缓冲（供转后台后立即可见最新尾部输出）+ 前台分离输出缓冲
+            let max_bg_output = crate::infra::types::constants::MAX_BACKGROUND_OUTPUT_LEN;
+            let combined_buf = Arc::new(Mutex::new(String::new()));
+            let stdout_buf = Arc::new(Mutex::new(String::new()));
+            let stderr_buf = Arc::new(Mutex::new(String::new()));
+            let handed_over = Arc::new(AtomicBool::new(false));
+
+            let stdout_handle = {
+                let combined = combined_buf.clone();
+                let fg_out = stdout_buf.clone();
+                let flag = handed_over.clone();
+                tokio::spawn(async move {
+                    if let Some(stdout) = stdout {
+                        let reader = BufReader::new(stdout);
+                        let mut lines = reader.lines();
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            {
+                                let mut c = combined.lock().await;
+                                append_bounded_output(&mut c, &line, max_bg_output);
+                            }
+                            if !flag.load(Ordering::Relaxed) {
+                                let mut o = fg_out.lock().await;
+                                o.push_str(&line);
+                                o.push('\n');
+                            }
+                        }
                     }
-                    output
-                } else {
-                    String::new()
-                }
-            });
+                })
+            };
 
-            let stderr_handle = tokio::spawn(async move {
-                if let Some(stderr) = stderr {
-                    let reader = BufReader::new(stderr);
-                    let mut lines = reader.lines();
-                    let mut output = String::new();
-                    while let Ok(Some(line)) = lines.next_line().await {
-                        output.push_str(&line);
-                        output.push('\n');
+            let stderr_handle = {
+                let combined = combined_buf.clone();
+                let fg_err = stderr_buf.clone();
+                let flag = handed_over.clone();
+                tokio::spawn(async move {
+                    if let Some(stderr) = stderr {
+                        let reader = BufReader::new(stderr);
+                        let mut lines = reader.lines();
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            {
+                                let mut c = combined.lock().await;
+                                append_bounded_output(&mut c, &line, max_bg_output);
+                            }
+                            if !flag.load(Ordering::Relaxed) {
+                                let mut e = fg_err.lock().await;
+                                e.push_str(&line);
+                                e.push('\n');
+                            }
+                        }
                     }
-                    output
-                } else {
-                    String::new()
+                })
+            };
+
+            match tokio::time::timeout(wait_duration, child.wait()).await {
+                Ok(wait_res) => {
+                    // 进程已在等待窗口内自然退出：先清掉 PID，避免 Drop 时误杀（PID 可能已被复用）
+                    tree_guard.pid = None;
+                    let _ = stdout_handle.await;
+                    let _ = stderr_handle.await;
+                    let exit_code = wait_res.map(|s| s.code().unwrap_or(-1)).unwrap_or(-1);
+                    let stdout_out = std::mem::take(&mut *stdout_buf.lock().await);
+                    let stderr_out = std::mem::take(&mut *stderr_buf.lock().await);
+                    ProgressiveRunOutcome::Finished {
+                        stdout: stdout_out,
+                        stderr: stderr_out,
+                        exit_code,
+                    }
                 }
-            });
-
-            let stdout_out = stdout_handle.await.unwrap_or_default();
-            let stderr_out = stderr_handle.await.unwrap_or_default();
-
-            let exit_code = child
-                .wait()
-                .await
-                .map(|s| s.code().unwrap_or(-1))
-                .unwrap_or(-1);
-            // 进程已正常退出：清掉 PID，避免 Drop 时误杀（PID 可能已被系统复用）
-            tree_guard.pid = None;
-
-            (stdout_out, stderr_out, exit_code)
+                Err(_) => {
+                    if allow_handover {
+                        // 超时转后台：停止写入前台分离缓冲并释放其内存，读取协程继续向 combined_buf 写入
+                        handed_over.store(true, Ordering::Relaxed);
+                        stdout_buf.lock().await.clear();
+                        stderr_buf.lock().await.clear();
+                        let handover = RunningProcessHandover {
+                            command: cmd.to_string(),
+                            dir: Some(exec_dir.to_string_lossy().into_owned()),
+                            session_id: session_id.map(|s| s.to_string()),
+                            child,
+                            child_pid,
+                            output_buffer: combined_buf,
+                            started_at_ms,
+                        };
+                        ProgressiveRunOutcome::HandoverReady {
+                            handover: Box::new(handover),
+                            tree_guard,
+                        }
+                    } else {
+                        // 不允许转后台（子代理 / 跨目录外部只读）：按逆序 drop tree_guard 与 child 强杀进程树
+                        drop(tree_guard);
+                        drop(child);
+                        // 稍候管道读取协程收尾，再带回已产生的实时输出，避免超时后丢掉排查线索
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        let partial_output = {
+                            let buf = combined_buf.lock().await;
+                            if buf.trim().is_empty() {
+                                String::new()
+                            } else {
+                                tail_utf8_chars(buf.trim_end(), 4000)
+                            }
+                        };
+                        ProgressiveRunOutcome::TimedOutKilled { partial_output }
+                    }
+                }
+            }
         }
-        Err(e) => (String::new(), format!("执行失败: {}", e), -1),
+        Err(e) => ProgressiveRunOutcome::SpawnFailed(e.to_string()),
     }
 }
 
-/// 执行 shell 命令（统一入口，支持同步/后台模式，按平台自动选择 PowerShell 或 bash）
+/// 执行 shell 命令（统一入口：支持常驻后台与渐进式自动转后台，按平台自动选择 PowerShell 或 bash）
 pub async fn run_shell(
     app: &tauri::AppHandle,
     input: &serde_json::Value,
     session_id: &str,
     outer_approved: bool,
+    allow_auto_background: bool,
 ) -> framework::ToolCallResult {
     let cmd = input["command"].as_str().unwrap_or("");
     let description = input["description"].as_str().unwrap_or("");
-    let timeout_secs = input["timeout"]
-        .as_u64()
-        .unwrap_or(DEFAULT_TIMEOUT_SECS)
-        .clamp(5, 600);
+    let timeout_secs = if allow_auto_background {
+        // 主 Agent：默认 60 秒后自动无损转后台，允许通过 timeout 调整为 5~300 秒
+        input["timeout"]
+            .as_u64()
+            .unwrap_or(DEFAULT_WAIT_BEFORE_BG_SECS)
+            .clamp(5, 300)
+    } else {
+        // 子代理（禁止后台托管）：沿用默认 120 秒、上限 600 秒硬超时
+        input["timeout"]
+            .as_u64()
+            .unwrap_or(DEFAULT_SUBAGENT_TIMEOUT_SECS)
+            .clamp(5, 600)
+    };
     let run_in_bg = input["run_in_background"].as_bool().unwrap_or(false);
 
     // --- 1. 方言预检 ---
@@ -525,6 +651,7 @@ pub async fn run_shell(
     // - 只读前台命令：允许 dir 指向项目外绝对路径（仍拦截 `..` 路径遍历），方便直接查阅外部目录；
     // - 非只读命令 / 后台模式：dir 必须落在项目工作区内，防止相对路径写入逃逸到项目外。
     // 相对路径统一按工作区目录解析（复用 resolve_exec_path）。
+    let mut dir_outside_workspace = false;
     let exec_dir = match input["dir"]
         .as_str()
         .map(str::trim)
@@ -539,6 +666,7 @@ pub async fn run_shell(
                             dir
                         ));
                     }
+                    dir_outside_workspace = !is_within_workspace(dir, Some(workspace));
                 } else if !is_within_workspace(dir, Some(workspace)) {
                     return framework::ToolCallResult::blocked(format!(
                         "沙箱写边界：非只读命令指定的 dir '{}' 不在项目目录内。",
@@ -681,16 +809,27 @@ pub async fn run_shell(
         return framework::ToolCallResult::ok(output);
     }
 
-    // --- 6. 同步模式 → tokio::process::Command + timeout ---
+    // --- 6. 渐进式执行：先等待 timeout_secs，窗口内完成直接返回；超时按边界无损转入后台 ---
+    // 只有主 Agent 且工作目录位于工作区内（未跨出沙箱）才允许自动转后台；
+    // 子代理或跨目录外部只读命令守住既有边界，超时直接终止进程树。
+    let can_auto_bg = allow_auto_background && !dir_outside_workspace;
+    let dialect = crate::infra::shell_dialect::current();
 
-    let result = tokio::time::timeout(
+    match run_shell_progressive_with(
+        &dialect,
+        cmd,
+        &exec_dir,
+        Some(session_id),
         Duration::from_secs(timeout_secs),
-        run_shell_async(cmd, &exec_dir),
+        can_auto_bg,
     )
-    .await;
-
-    match result {
-        Ok((stdout, stderr, exit_code)) => {
+    .await
+    {
+        ProgressiveRunOutcome::Finished {
+            stdout,
+            stderr,
+            exit_code,
+        } => {
             let mut output =
                 format_shell_output(cmd, &stdout, &stderr, exit_code, MAX_SHELL_OUTPUT_LEN);
             if !warnings.is_empty() {
@@ -702,10 +841,52 @@ pub async fn run_shell(
                 framework::ToolCallResult::ok(output)
             }
         }
-        Err(_) => framework::ToolCallResult::error(format!(
-            "[exit code: -1]\n命令执行超时（{}秒）。如果是长周期任务，请使用 `run_in_background: true`。",
-            timeout_secs
-        )),
+        ProgressiveRunOutcome::HandoverReady {
+            handover,
+            mut tree_guard,
+        } => match BackgroundManager::adopt_running_process(app.clone(), *handover).await {
+            Ok((task_id, live_tail)) => {
+                // 所有权已正式移交 BackgroundManager，解除前台本地 Drop 杀树守卫
+                tree_guard.pid = None;
+                let mut msg = format!(
+                    "命令已运行超过 {} 秒，已自动无损转入后台继续执行（task_id: {}，未中断进程）。",
+                    timeout_secs, task_id
+                );
+                if !live_tail.is_empty() {
+                    msg.push_str(&format!("\n\n--- 实时输出（最新尾部）---\n{}", live_tail));
+                } else {
+                    msg.push_str("\n\n(尚无输出)");
+                }
+                msg.push_str(&format!(
+                    "\n\n后续操作：\n- 可先处理其他不依赖此结果的工作，或调用 CheckBackgroundCommand(task_id=\"{}\", wait_seconds=60) 等待完成/查看最新实时日志；\n- 若从实时日志判断进程已卡死（如交互等待/端口冲突），可调用 StopBackgroundCommand(task_id=\"{}\") 终止。",
+                    task_id, task_id
+                ));
+                if !warnings.is_empty() {
+                    msg.push_str(&format!("\n\n[警告]\n{}", warnings.join("\n")));
+                }
+                framework::ToolCallResult::ok(msg)
+            }
+            Err(e) => {
+                // 移交失败（如无全局状态）：保留 tree_guard 正常析构清理进程树，防止孤儿进程泄漏
+                framework::ToolCallResult::error(format!(
+                    "[exit code: -1]\n命令运行超过 {} 秒且转入后台失败（{}），已终止进程。",
+                    timeout_secs, e
+                ))
+            }
+        },
+        ProgressiveRunOutcome::TimedOutKilled { partial_output } => {
+            let mut msg = format!(
+                "[exit code: -1]\n命令执行超时（{}秒），进程已终止。",
+                timeout_secs
+            );
+            if !partial_output.is_empty() {
+                msg.push_str(&format!("\n\n--- 超时前已捕获输出 ---\n{}", partial_output));
+            }
+            framework::ToolCallResult::error(msg)
+        }
+        ProgressiveRunOutcome::SpawnFailed(e) => {
+            framework::ToolCallResult::error(format!("[exit code: -1]\n执行失败: {}", e))
+        }
     }
 }
 
@@ -957,5 +1138,90 @@ mod dialect_execution_tests {
 
         let (_, _, code) = run_shell_async_with(&dialect, "exit 3", &dir).await;
         assert_eq!(code, 3, "退出码必须原样透传");
+    }
+
+    #[tokio::test]
+    async fn progressive_run_finishes_fast_command_inline() {
+        let dir = std::env::temp_dir();
+        let outcome = super::run_shell_progressive_with(
+            &ShellDialect::PowerShell,
+            "Write-Output 'fast-ok'",
+            &dir,
+            Some("s1"),
+            std::time::Duration::from_secs(10),
+            true,
+        )
+        .await;
+        match outcome {
+            super::ProgressiveRunOutcome::Finished {
+                stdout, exit_code, ..
+            } => {
+                assert_eq!(exit_code, 0);
+                assert!(stdout.contains("fast-ok"));
+            }
+            _ => panic!("短命令应在等待窗口内直接完成"),
+        }
+    }
+
+    #[tokio::test]
+    async fn progressive_run_hands_over_long_command_with_live_output() {
+        let dir = std::env::temp_dir();
+        // 先打印一行进度再睡 8 秒；1 秒等待窗口到期后应无损移交，且已捕获到实时日志
+        let outcome = super::run_shell_progressive_with(
+            &ShellDialect::PowerShell,
+            "Write-Output 'compiling-step-1'; Start-Sleep -Seconds 8",
+            &dir,
+            Some("s1"),
+            std::time::Duration::from_millis(1200),
+            true,
+        )
+        .await;
+        match outcome {
+            super::ProgressiveRunOutcome::HandoverReady {
+                mut handover,
+                tree_guard,
+            } => {
+                // 确认进程仍然活着（没有被误杀）
+                assert!(
+                    handover.child.try_wait().unwrap().is_none(),
+                    "转后台时子进程必须继续运行，不能被强杀"
+                );
+                let live = handover.output_buffer.lock().await.clone();
+                assert!(
+                    live.contains("compiling-step-1"),
+                    "转后台瞬间应已捕获实时输出，实际为: {:?}",
+                    live
+                );
+                // 测试结束后通过 drop tree_guard + child 干净收尾
+                drop(tree_guard);
+                drop(handover);
+            }
+            _ => panic!("超时且允许转后台时应返回 HandoverReady"),
+        }
+    }
+
+    #[tokio::test]
+    async fn progressive_run_kills_on_timeout_when_handover_disallowed() {
+        let dir = std::env::temp_dir();
+        // 子代理或跨目录只读场景 allow_handover = false：超时必须严格终止进程，但要保留已捕获的输出供排障
+        let outcome = super::run_shell_progressive_with(
+            &ShellDialect::PowerShell,
+            "Write-Output 'step-before-timeout'; Start-Sleep -Seconds 8",
+            &dir,
+            Some("s1"),
+            std::time::Duration::from_millis(1200),
+            false,
+        )
+        .await;
+        match outcome {
+            super::ProgressiveRunOutcome::TimedOutKilled { partial_output } => {
+                assert!(
+                    partial_output.contains("step-before-timeout"),
+                    "超时终止应保留已捕获的 stdout 供排障，实际为: {:?}",
+                    partial_output
+                );
+            }
+            _ => panic!("禁止转后台时超时必须返回 TimedOutKilled"),
+        }
     }
 }

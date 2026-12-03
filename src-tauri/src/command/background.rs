@@ -26,17 +26,7 @@ pub async fn get_background_tasks(
     session_id: Option<String>,
     bg_state: tauri::State<'_, BackgroundState>,
 ) -> Result<Vec<BackgroundTask>, CommandError> {
-    let bg = bg_state.0.lock().await;
-    let tasks: Vec<_> = if let Some(sid) = session_id {
-        bg.tasks
-            .values()
-            .filter(|t| t.session_id.as_deref() == Some(&sid))
-            .cloned()
-            .collect()
-    } else {
-        bg.tasks.values().cloned().collect()
-    };
-    Ok(tasks)
+    Ok(BackgroundManager::list_tasks_with_live_preview(&bg_state.0, session_id.as_deref()).await)
 }
 
 #[tauri::command]

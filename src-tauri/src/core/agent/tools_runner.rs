@@ -71,6 +71,7 @@ fn is_abortable_on_cancel(name: &str) -> bool {
     matches!(
         name,
         "RunCommand"
+            | "CheckBackgroundCommand"
             | "SymbolSearch"
             | "SearchRepo"
             | "FindFiles"

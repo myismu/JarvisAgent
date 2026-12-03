@@ -946,7 +946,15 @@ export type SubAgentTraceEvent = { eventId: string, runId: string, sessionId: st
 
 export type SubAgentTraceRunSummary = { runId: string, sessionId: string, parentRunId?: string | null, label: string, startedAt: number, loopCount: number, };
 
-export type BackgroundTask = { id: string, session_id?: string | null, command: string, status: string, result?: string | null, port?: number | null, task_type?: string | null, pid?: number | null, pids: Array<number>, };
+export type BackgroundTask = { id: string, session_id?: string | null, command: string, status: string, result?: string | null, port?: number | null, task_type?: string | null, pid?: number | null, pids: Array<number>,
+/**
+ * 任务启动的 Unix 毫秒时间戳（自动转后台时沿用前台启动时刻，准确计量总耗时）
+ */
+started_at_ms?: number | null,
+/**
+ * 任务结束的 Unix 毫秒时间戳（运行中为 None）
+ */
+finished_at_ms?: number | null, };
 
 export type Notification = { task_id: string, session_id?: string | null, status: string, command: string, result: string, port?: number | null, task_type?: string | null, };
 

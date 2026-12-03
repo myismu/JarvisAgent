@@ -913,6 +913,7 @@ mod tests {
         // StartBackgroundCommand 已于 2026-11-20 并入 RunCommand（run_in_background=true），不再单独注册
         assert!(!names.contains(&"StartBackgroundCommand"));
         assert!(names.contains(&"CheckBackgroundCommand"));
+        assert!(names.contains(&"StopBackgroundCommand"));
         assert!(!names.contains(&"RunGitCommand"));
     }
 

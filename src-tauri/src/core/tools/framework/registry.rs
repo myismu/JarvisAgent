@@ -352,9 +352,10 @@ impl ToolRegistry {
                         // 项目级规范与专属技能写入（仅主 Agent 可维护，子代理只读继承）
                         | "SaveProjectGuide"
                         | "SaveProjectSkill"
-                        // 后台任务检查（启动入口已并入 RunCommand；子代理的后台禁令
+                        // 后台任务检查与终止（启动入口已并入 RunCommand；子代理的后台禁令
                         // 由 tools::subagent_background_block_message 在分发层按入参拦截）
                         | "CheckBackgroundCommand"
+                        | "StopBackgroundCommand"
                         // MCP 资源与连接工具：第一期子代理一律禁用 MCP 能力
                         | "ConnectMcpServer"
                         | "ListMcpResources"
@@ -377,6 +378,7 @@ impl ToolRegistry {
         "RenameFile",
         "ApplyPatch",
         "RunCommand",
+        "StopBackgroundCommand",
         "EditNotebook",
     ];
 

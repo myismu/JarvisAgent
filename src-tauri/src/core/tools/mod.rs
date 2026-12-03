@@ -468,10 +468,17 @@ pub fn subagent_background_block_message(
     input: &serde_json::Value,
     intent: &str,
 ) -> Option<String> {
-    if intent == "SUBAGENT"
-        && name == "RunCommand"
-        && input["run_in_background"].as_bool().unwrap_or(false)
-    {
+    if intent != "SUBAGENT" {
+        return None;
+    }
+    if name == "StopBackgroundCommand" {
+        return Some(
+            "子代理不能终止后台服务（StopBackgroundCommand 仅主 Agent 可用）：\
+             后台服务由主 Agent 统一管理。"
+                .to_string(),
+        );
+    }
+    if name == "RunCommand" && input["run_in_background"].as_bool().unwrap_or(false) {
         Some(
             "子代理不能启动后台服务（RunCommand + run_in_background=true 被拒绝）：\
              后台服务由主 Agent 统一管理。请把需要后台运行的命令与目录返回给主 Agent。"
@@ -536,9 +543,13 @@ pub async fn dispatch_core_tool(
 
         // Shell 工具
         // RunCommand：外层人审在上方 enforce 已完成（弹卡或会话允许放行），
-        // 传 true = 跳过二道门重复弹卡（防同一次执行连弹两张卡）；直调路径才传 false 兜底
-        "RunCommand" => shell_tools::run_shell(app, input, session_id, true).await,
+        // 传 true = 跳过二道门重复弹卡（防同一次执行连弹两张卡）；
+        // allow_auto_background 仅对主 Agent 开放（子代理禁止后台托管，守住统一管理边界）
+        "RunCommand" => {
+            shell_tools::run_shell(app, input, session_id, true, intent != "SUBAGENT").await
+        }
         "CheckBackgroundCommand" => shell_tools::check_background(app, input, session_id).await,
+        "StopBackgroundCommand" => shell_tools::stop_background(app, input, session_id).await,
 
         // 任务工具
         "UpdateTodos" => task_tools::todo_write(app, input, session_id).await,

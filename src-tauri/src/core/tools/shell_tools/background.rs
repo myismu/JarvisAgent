@@ -35,13 +35,38 @@ pub async fn background_run_internal(
     .await
 }
 
-/// 检查后台任务状态
+/// 检查后台任务状态（支持传入 `wait_seconds` 阻塞等待指定任务完成，完成瞬间立即返回）
 pub async fn check_background(
     app: &tauri::AppHandle,
     input: &serde_json::Value,
     _session_id: &str,
 ) -> framework::ToolCallResult {
     let task_id = input["task_id"].as_str().map(|s| s.to_string());
-    let output = crate::infra::background::BackgroundManager::check(app, task_id).await;
+    let wait_seconds = input["wait_seconds"].as_u64();
+    let output =
+        crate::infra::background::BackgroundManager::check_with_wait(app, task_id, wait_seconds)
+            .await;
     framework::ToolCallResult::ok(output)
+}
+
+/// 终止当前会话中仍在运行的指定后台任务及其子进程树（仅主 Agent 可用，禁止跨会话终止）
+pub async fn stop_background(
+    app: &tauri::AppHandle,
+    input: &serde_json::Value,
+    session_id: &str,
+) -> framework::ToolCallResult {
+    let Some(task_id) = input["task_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return framework::ToolCallResult::error("缺少必填参数 task_id".to_string());
+    };
+
+    match crate::infra::background::BackgroundManager::kill_session_task(app, task_id, session_id)
+        .await
+    {
+        Ok(msg) => framework::ToolCallResult::ok(msg),
+        Err(err) => framework::ToolCallResult::error(err),
+    }
 }

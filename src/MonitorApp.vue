@@ -44,13 +44,18 @@ let unwatchWindowState: (() => void) | null = null;
 let unlistenFocus: (() => void) | null = null;
 // 卸载竞态标记：组件可能在异步注册完成前已卸载，await 返回后需立即释放刚拿到的监听句柄
 let isUnmounted = false;
+// 水合版本号：防止快速切会话或窗口聚焦触发并发 hydrate 时旧请求反写覆盖最新会话
+let hydrateVersion = 0;
 
 const hydrateMonitorState = async (targetSessionId?: string | null) => {
+  const version = ++hydrateVersion;
   const activeSessionId = targetSessionId === undefined
     ? await getActiveSessionId()
     : targetSessionId;
-  if (isUnmounted) return;
-  session.activeSessionId = activeSessionId;
+  if (isUnmounted || version !== hydrateVersion) return;
+  if (session.activeSessionId !== activeSessionId) {
+    session.activeSessionId = activeSessionId;
+  }
 
   if (!activeSessionId) {
     session.workingDirectory = null;
@@ -59,7 +64,7 @@ const hydrateMonitorState = async (targetSessionId?: string | null) => {
   }
 
   const meta = await getSessionMeta(activeSessionId);
-  if (isUnmounted) return;
+  if (isUnmounted || version !== hydrateVersion) return;
   session.workingDirectory = meta.workingDirectory || null;
   session.setSessionUsageTotals(activeSessionId, {
     input: meta.totalInputTokens || 0,

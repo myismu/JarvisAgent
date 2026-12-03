@@ -216,6 +216,13 @@ pub async fn switch_session(
 
     let _ = session_manager.get_or_create(&id).await;
     let meta = session::get_session_meta(&id)?;
+    // 切换会话时必须同步刷新数据库中的 last_active_session_id：
+    // 1) 独立监控窗口获得焦点（tauri://focus）会调用 get_active_session_id 对齐会话，
+    //    此前未写入会导致切回旧会话后点击监控窗口时被旧指针/null 覆盖，后台任务瞬间消失；
+    // 2) 确保重启软件时能准确恢复到最后切换的会话。
+    if let Err(e) = session::repository::set_last_active_session_id(&id) {
+        eprintln!("[JARVIS] 切换会话写入活跃指针失败（会话 {}）：{}", id, e);
+    }
     println!(
         "[DEBUG] switch_session: id={}, working_directory={:?}",
         id, meta.working_directory

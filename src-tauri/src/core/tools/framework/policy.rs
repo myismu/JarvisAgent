@@ -465,6 +465,15 @@ pub const TOOL_POLICIES: &[(&str, ToolPolicy)] = &[
             patch_field: None,
         },
     ),
+    (
+        "StopBackgroundCommand",
+        ToolPolicy {
+            class: ToolClass::Background,
+            path_fields: &[],
+            command_field: None,
+            patch_field: None,
+        },
+    ),
     // ── 编排 / 会话 / 应用 ──
     (
         "CreateTask",

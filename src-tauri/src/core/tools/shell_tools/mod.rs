@@ -21,7 +21,7 @@ pub mod security;
 pub mod types;
 pub mod utils;
 
-pub use background::check_background;
+pub use background::{check_background, stop_background};
 pub use execution::run_shell;
 
 use crate::core::tools::framework::registry::ToolDef;
@@ -51,8 +51,8 @@ crate::define_tools! {
                         // 2026-11-20 起 StartBackgroundCommand 并入本工具：长周期服务统一用
                         // run_in_background=true + dir，不再有第二个后台入口。
                         "dir": {"type": "string", "description": dir_param_description()},
-                        "timeout": {"type": "integer", "description": "超时秒数，默认 120，范围 5-600"},
-                        "run_in_background": {"type": "boolean", "description": "是否后台执行。长周期任务（如开发服务器）必须设为 true。"}
+                        "timeout": {"type": "integer", "description": "前台等待秒数。主 Agent 默认 60（范围 5-300）：窗口内完成直接返回，超时不杀进程而是自动无损转入后台并返回 task_id 与实时日志尾部；子代理默认 120（范围 5-600），超时终止进程。"},
+                        "run_in_background": {"type": "boolean", "description": "是否立即后台执行。永不退出的常驻服务（如 dev server、watch 进程）必须设为 true；普通一次性编译/测试/安装直接走默认前台即可，超时会自动无损转后台。"}
                     },
                     "required": ["command", "description"]
                 }
@@ -64,24 +64,44 @@ crate::define_tools! {
         },
         ToolDef {
             name: "CheckBackgroundCommand",
-            description: "检查后台任务的执行状态和输出",
-            search_hint: "check background task status output",
+            description: "检查或等待后台任务的执行状态与实时输出",
+            search_hint: "check wait background task status output live log",
             category: "命令执行",
             schema: json!({
                 "name": "CheckBackgroundCommand",
-                // 两个使用时机是**完整清单**（2026-09-21 从提示词搬来）：原提示词写过
-                // "界面弹出失败提醒后用户让你检查时"，schema 只留了"用户主动询问"这一半。
-                "description": "检查后台任务的执行状态和输出。使用时机有二：用户主动询问后台任务状态时；界面弹出任务失败提醒、用户让你排查时。完整输出也可在监控面板查看。严禁在自己的思考循环中连续轮询此工具！",
+                "description": "检查后台任务的执行状态和输出（运行中可查看最新尾部实时日志），并支持事件驱动阻塞等待。使用时机：1) 需要等待后台或自动转后台的长任务完成时，传入 task_id 与 wait_seconds（如 60~120），任务完成瞬间即返回，超时返回当前实时日志快照；2) 用户主动询问后台任务状态或排查失败提醒时。若从实时日志判断任务已卡死，可调用 StopBackgroundCommand 终止。严禁不带 wait_seconds 高频轮询，也严禁用 shell sleep/Start-Sleep 盲等！",
                 "input_schema": {
                     "type": "object",
                     "properties": {
-                        "task_id": {"type": "string", "description": "后台任务 ID。如果留空则返回所有任务状态。"}
+                        "task_id": {"type": "string", "description": "后台任务 ID。如果留空则返回所有任务状态快照。"},
+                        "wait_seconds": {"type": "integer", "description": "可选：阻塞等待指定 task_id 完成的最多秒数（范围 0-120，默认 0 立即返回快照与实时日志）。传入正整数时，任务完成瞬间立即返回结果；超时则返回当前实时日志快照，不会杀进程。仅在提供 task_id 时生效。"}
                     }
                 }
             }),
             should_defer: false,
             is_read_only: true,
             is_concurrency_safe: true,
+            is_enabled: true,
+        },
+        ToolDef {
+            name: "StopBackgroundCommand",
+            description: "终止当前会话中仍在运行的后台任务及其子进程树",
+            search_hint: "stop kill terminate background task process",
+            category: "命令执行",
+            schema: json!({
+                "name": "StopBackgroundCommand",
+                "description": "终止当前会话中仍在运行的指定后台任务及其整棵子进程树（仅主 Agent 可用，禁止跨会话终止）。适用于：从 CheckBackgroundCommand 的实时日志判断任务已卡死（如等待交互输入、端口冲突）、用户要求停止某个开发服务，或需要释放端口重启服务。",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {
+                        "task_id": {"type": "string", "description": "要终止的后台任务 ID（必须属于当前会话）"}
+                    },
+                    "required": ["task_id"]
+                }
+            }),
+            should_defer: false,
+            is_read_only: false,
+            is_concurrency_safe: false,
             is_enabled: true,
         }
     }

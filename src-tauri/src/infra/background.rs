@@ -14,7 +14,104 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::{Emitter, Manager};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
+
+/// 后台查询单次阻塞等待上限（秒），避免单次工具调用无限占住对话回合
+pub const MAX_CHECK_WAIT_SECS: u64 = 120;
+
+/// 正常完成（completed）后台任务自动清理时长：5 分钟
+const COMPLETED_TASK_TTL_SECS: u64 = 5 * 60;
+
+/// 失败/异常（error / killed）后台任务自动清理时长：20 分钟，方便排查报错
+const ERROR_TASK_TTL_SECS: u64 = 20 * 60;
+
+/// 单会话最多保留的已结束后台任务条数，超出按完成时间淘汰最旧记录
+const MAX_FINISHED_TASKS_PER_SESSION: usize = 10;
+
+/// `CheckBackgroundCommand` 查询运行中任务时返回的实时尾部最大字符数
+const LIVE_OUTPUT_TAIL_CHARS: usize = 4000;
+
+/// 监控面板终端视图展示运行中任务时的实时尾部最大字符数
+const MONITOR_LIVE_TAIL_CHARS: usize = 4000;
+
+/// 获取当前 Unix 毫秒时间戳（供任务启动/结束耗时统计与稳定排序使用）
+pub fn now_unix_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// 将毫秒耗时格式化为人类可读短串（如 `12s`、`3m12s`）
+fn format_elapsed_ms(elapsed_ms: u64) -> String {
+    let total_secs = elapsed_ms / 1000;
+    if total_secs < 60 {
+        format!("{}s", total_secs)
+    } else {
+        let mins = total_secs / 60;
+        let secs = total_secs % 60;
+        format!("{}m{:02}s", mins, secs)
+    }
+}
+
+/// 按 UTF-8 字符数安全截断命令摘要，避免按字节切片切坏中文多字节字符触发 panic
+fn truncate_command_preview(cmd: &str, max_chars: usize) -> String {
+    let mut chars = cmd.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}...", prefix)
+    } else {
+        prefix
+    }
+}
+
+/// 按 UTF-8 字符数安全截取日志尾部，保证模型与监控面板始终看到最新进展与最新报错
+pub fn tail_utf8_chars(text: &str, max_chars: usize) -> String {
+    let total_chars = text.chars().count();
+    if total_chars <= max_chars {
+        return text.to_string();
+    }
+    let omitted = total_chars - max_chars;
+    let tail: String = text.chars().skip(omitted).collect();
+    format!("...(前略 {} 字符)\n{}", omitted, tail)
+}
+
+/// 向共享输出缓冲追加一行，超限时按 UTF-8 字符边界裁剪头部旧内容、保留最新尾部
+pub fn append_bounded_output(buf: &mut String, line: &str, max_bytes: usize) {
+    buf.push_str(line);
+    buf.push('\n');
+    if buf.len() <= max_bytes {
+        return;
+    }
+    // 从超出的字节偏移向后找到最近的合法 UTF-8 字符边界再裁剪头部，防止切坏多字节中文
+    let mut cut = buf.len().saturating_sub(max_bytes);
+    while cut < buf.len() && !buf.is_char_boundary(cut) {
+        cut += 1;
+    }
+    // 尽量对齐到下一行开头，避免首行残缺
+    if let Some(newline_rel) = buf[cut..].find('\n') {
+        let next_line = cut + newline_rel + 1;
+        if next_line < buf.len() {
+            cut = next_line;
+        }
+    }
+    buf.drain(..cut);
+}
+
+/// 前台转后台时移交的运行中进程包（供 `BackgroundManager::adopt_running_process` 接管）
+pub struct RunningProcessHandover {
+    pub command: String,
+    pub dir: Option<String>,
+    pub session_id: Option<String>,
+    pub child: tokio::process::Child,
+    pub child_pid: Option<u32>,
+    pub output_buffer: Arc<Mutex<String>>,
+    /// 进程在前台最初启动的 Unix 毫秒时间戳（确保转后台后总耗时包含前台等待阶段）
+    pub started_at_ms: u64,
+}
+
+/// 受异步锁保护的实时输出缓冲别名
+pub type LiveOutputBuffer = Arc<Mutex<String>>;
 
 fn kill_process_tree(pid: u32) {
     if pid == 0 {
@@ -174,6 +271,14 @@ pub struct BackgroundTask {
     pub pid: Option<u32>,
     #[serde(default)]
     pub pids: Vec<u32>,
+    /// 任务启动的 Unix 毫秒时间戳（自动转后台时沿用前台启动时刻，准确计量总耗时）
+    #[serde(default)]
+    #[ts(optional, type = "number | null")]
+    pub started_at_ms: Option<u64>,
+    /// 任务结束的 Unix 毫秒时间戳（运行中为 None）
+    #[serde(default)]
+    #[ts(optional, type = "number | null")]
+    pub finished_at_ms: Option<u64>,
 }
 
 /// 任务完成通知（Tauri 事件推送 + 轮询兼容）
@@ -202,6 +307,12 @@ type ChildProcessHandle = Arc<tokio::sync::Mutex<Option<tokio::process::Child>>>
 pub struct BackgroundManager {
     pub tasks: HashMap<String, BackgroundTask>,
     pub child_processes: HashMap<String, ChildProcessHandle>,
+    /// 运行中任务的实时输出缓冲（供 `CheckBackgroundCommand` 与监控面板读取最新日志，不序列化）
+    live_outputs: HashMap<String, LiveOutputBuffer>,
+    /// 每个运行中任务对应的完成信号通知器（供 `check_with_wait` 零竞态阻塞等待，不序列化）
+    completion_notifiers: HashMap<String, Arc<Notify>>,
+    /// 已结束任务的完成时刻（用于 `cleanup_expired` 按保留窗口释放旧记录，防止内存泄漏）
+    finished_at: HashMap<String, std::time::Instant>,
 }
 
 impl Default for BackgroundManager {
@@ -215,6 +326,24 @@ impl BackgroundManager {
         Self {
             tasks: HashMap::new(),
             child_processes: HashMap::new(),
+            live_outputs: HashMap::new(),
+            completion_notifiers: HashMap::new(),
+            finished_at: HashMap::new(),
+        }
+    }
+
+    /// 统一收尾辅助：释放子进程句柄与实时缓冲、记录完成时间戳并唤醒全部等待方
+    fn finish_task_and_notify(&mut self, task_id: &str) {
+        self.child_processes.remove(task_id);
+        self.live_outputs.remove(task_id);
+        let now_ms = now_unix_millis();
+        if let Some(task) = self.tasks.get_mut(task_id) {
+            task.finished_at_ms.get_or_insert(now_ms);
+        }
+        self.finished_at
+            .insert(task_id.to_string(), std::time::Instant::now());
+        if let Some(notify) = self.completion_notifiers.remove(task_id) {
+            notify.notify_waiters();
         }
     }
 
@@ -256,9 +385,16 @@ impl BackgroundManager {
                     }
                 }
                 task.status = "killed".to_string();
+                task.finished_at_ms.get_or_insert_with(now_unix_millis);
             }
             if let Some(child_arc) = self.child_processes.remove(&id) {
                 children.push(child_arc);
+            }
+            self.live_outputs.remove(&id);
+            self.finished_at
+                .insert(id.clone(), std::time::Instant::now());
+            if let Some(notify) = self.completion_notifiers.remove(&id) {
+                notify.notify_waiters();
             }
         }
 
@@ -362,11 +498,7 @@ impl BackgroundManager {
     ) -> String {
         let task_id = uuid::Uuid::new_v4().to_string()[..8].to_string();
 
-        let mut short_cmd = command.clone();
-        if short_cmd.len() > 80 {
-            short_cmd.truncate(80);
-            short_cmd.push_str("...");
-        }
+        let short_cmd = truncate_command_preview(&command, 80);
 
         let (detected_port, task_type) = Self::detect_port_and_type(&command, dir.as_deref());
 
@@ -395,8 +527,12 @@ impl BackgroundManager {
                     task_type: task_type.clone(),
                     pid: None,
                     pids: vec![],
+                    started_at_ms: Some(now_unix_millis()),
+                    finished_at_ms: None,
                 },
             );
+            bg.completion_notifiers
+                .insert(task_id.clone(), Arc::new(Notify::new()));
         }
 
         let app_handle = app.clone();
@@ -451,6 +587,7 @@ impl BackgroundManager {
                         task.status = "error".to_string();
                         task.result = Some(msg.clone());
                     }
+                    bg.finish_task_and_notify(&task_id_async);
                 }
                 return format!("Background task {} failed to start: {}", task_id, msg);
             }
@@ -506,6 +643,7 @@ impl BackgroundManager {
                     task.status = "error".to_string();
                     task.result = Some(err_text.clone());
                 }
+                bg.finish_task_and_notify(&task_id_async);
             }
             return format!(
                 "Background task {} failed immediately:\n{}",
@@ -513,26 +651,28 @@ impl BackgroundManager {
             );
         }
 
-        // —— 正常路径：句柄提取与注册（原闭包内逻辑挪出）——
+        // —— 正常路径：句柄提取、实时输出缓冲注册与后台生命周期托管 ——
         let child_pid = child.id();
         // 先提取 stdout/stderr pipe，避免延迟期间管道缓冲区满导致进程阻塞
         let child_stdout = child.stdout.take();
         let child_stderr = child.stderr.take();
         let child_arc = Arc::new(tokio::sync::Mutex::new(Some(child)));
+        let output_buffer = Arc::new(tokio::sync::Mutex::new(String::new()));
+        let max_output = crate::infra::types::constants::MAX_BACKGROUND_OUTPUT_LEN;
+
         {
             let mut bg = state_clone.lock().await;
             bg.child_processes
                 .insert(task_id.clone(), child_arc.clone());
+            bg.live_outputs
+                .insert(task_id.clone(), output_buffer.clone());
             if let (Some(pid), Some(task)) = (child_pid, bg.tasks.get_mut(&task_id)) {
-                // 先存 PowerShell PID 作为 root，稍后延迟捕获完整进程树
+                // 先存根 shell PID，稍后延迟捕获完整进程树
                 task.pid = Some(pid);
             }
         }
 
-        // 立即启动 stdout/stderr 读取，避免管道阻塞
-        let output_buffer = Arc::new(tokio::sync::Mutex::new(String::new()));
-        let max_output = crate::infra::types::constants::MAX_BACKGROUND_OUTPUT_LEN;
-
+        // 立即启动 stdout/stderr 读取，超限时滑动保留最新尾部，避免管道阻塞或丢失最新报错
         if let Some(stdout) = child_stdout {
             let reader = BufReader::new(stdout);
             let mut lines = reader.lines();
@@ -542,10 +682,7 @@ impl BackgroundManager {
                 while let Ok(Some(line)) = lines.next_line().await {
                     println!("[bg:{}] {}", task_id_for_stdout, line);
                     let mut b = buf.lock().await;
-                    if b.len() < max_output {
-                        b.push_str(&line);
-                        b.push('\n');
-                    }
+                    append_bounded_output(&mut b, &line, max_output);
                 }
             });
         }
@@ -559,18 +696,135 @@ impl BackgroundManager {
                 while let Ok(Some(line)) = lines.next_line().await {
                     println!("[bg:{} ERR] {}", task_id_for_stderr, line);
                     let mut b = buf.lock().await;
-                    if b.len() < max_output {
-                        b.push_str(&line);
-                        b.push('\n');
-                    }
+                    append_bounded_output(&mut b, &line, max_output);
                 }
             });
         }
 
+        Self::spawn_lifecycle_monitor(
+            app_handle,
+            state_clone,
+            task_id_async,
+            cmd_async,
+            session_id_clone,
+            port_async,
+            type_async,
+            child_pid,
+            child_arc,
+            output_buffer,
+            true,
+        );
+
+        let type_info = task_type
+            .as_ref()
+            .map(|t| format!(" [{}]", t))
+            .unwrap_or_default();
+        let port_info = detected_port
+            .map(|p| format!(" :{}", p))
+            .unwrap_or_default();
+        // P0-2：返回"已提交"而非"已启动"——spawn 成功不代表命令会跑成功。
+        // 秒挂的命令已在上面被快速失败探测拦截；此处能返回即表示进程仍在运行，
+        // 但执行结果（如 npm install 是否成功）尚未确认。失败时前端会以小字
+        // 提醒用户（background-failed 事件），由用户决定是否让 Agent 排查；
+        // 模型上下文里不再注入后台任务结果。
+        format!(
+            "Background task {} submitted{}{}: {} (已提交，尚未确认执行结果；可用 CheckBackgroundCommand 查看实时日志或等待完成，若任务失败界面会提醒用户)",
+            task_id, type_info, port_info, short_cmd
+        )
+    }
+
+    /// 接管一个已在前台运行中、超过等待窗口的进程，无损转入后台托管。
+    ///
+    /// 返回 `(task_id, 截至接管时刻的实时日志尾部)`；若全局 `BackgroundState` 不可用则返回 `Err`。
+    pub async fn adopt_running_process(
+        app: tauri::AppHandle,
+        handover: RunningProcessHandover,
+    ) -> Result<(String, String), String> {
+        let Some(state) = app.try_state::<BackgroundState>() else {
+            return Err("background state unavailable".to_string());
+        };
+        let state_clone = state.0.clone();
+        let task_id = uuid::Uuid::new_v4().to_string()[..8].to_string();
+        let (detected_port, task_type) =
+            Self::detect_port_and_type(&handover.command, handover.dir.as_deref());
+        let child_arc = Arc::new(tokio::sync::Mutex::new(Some(handover.child)));
+
+        // 在后台管理器注册任务、句柄、实时输出缓冲与完成通知器
+        {
+            let mut bg = state_clone.lock().await;
+            bg.tasks.insert(
+                task_id.clone(),
+                BackgroundTask {
+                    id: task_id.clone(),
+                    session_id: handover.session_id.clone(),
+                    command: handover.command.clone(),
+                    status: "running".to_string(),
+                    result: None,
+                    port: detected_port,
+                    task_type: task_type.clone(),
+                    pid: handover.child_pid,
+                    pids: handover.child_pid.into_iter().collect(),
+                    started_at_ms: Some(handover.started_at_ms),
+                    finished_at_ms: None,
+                },
+            );
+            bg.child_processes
+                .insert(task_id.clone(), child_arc.clone());
+            bg.live_outputs
+                .insert(task_id.clone(), handover.output_buffer.clone());
+            bg.completion_notifiers
+                .insert(task_id.clone(), Arc::new(Notify::new()));
+        }
+
+        // 抓取截至转后台瞬间的实时日志尾部（在锁外读取 output_buffer，零死锁风险）
+        let live_tail = {
+            let buf = handover.output_buffer.lock().await;
+            if buf.trim().is_empty() {
+                String::new()
+            } else {
+                tail_utf8_chars(buf.trim_end(), LIVE_OUTPUT_TAIL_CHARS)
+            }
+        };
+
+        // 复用统一后台生命周期监控协程（进程已运行了一段时间，立即采样进程树无需再等 1.5s）
+        Self::spawn_lifecycle_monitor(
+            app,
+            state_clone,
+            task_id.clone(),
+            handover.command,
+            handover.session_id,
+            detected_port,
+            task_type,
+            handover.child_pid,
+            child_arc,
+            handover.output_buffer,
+            false,
+        );
+
+        Ok((task_id, live_tail))
+    }
+
+    /// 统一后台进程生命周期协程（`run` 与 `adopt_running_process` 共用）：
+    /// 采样进程树 PID → 等待进程退出 → 汇总最终输出 → 推送前端事件 → 释放句柄并唤醒全部等待方。
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_lifecycle_monitor(
+        app_handle: tauri::AppHandle,
+        state_clone: Arc<Mutex<BackgroundManager>>,
+        task_id_async: String,
+        cmd_async: String,
+        session_id_clone: Option<String>,
+        port_async: Option<u16>,
+        type_async: Option<String>,
+        child_pid: Option<u32>,
+        child_arc: ChildProcessHandle,
+        output_buffer: LiveOutputBuffer,
+        delay_pid_capture: bool,
+    ) {
         tokio::spawn(async move {
-            // 延迟等待子进程树完全展开（npm/node 等需要时间启动），再递归捕获全部 PID
-            // 此时 stdout/stderr 已在后台读取，不会阻塞进程
-            tokio::time::sleep(Duration::from_millis(1500)).await;
+            // 新启动进程延迟 1.5s 等孙进程展开再采样进程树；接管的运行中进程已展开，立即采样即可
+            if delay_pid_capture {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+            }
             if let Some(root_pid) = child_pid {
                 let descendants =
                     tokio::task::spawn_blocking(move || find_descendant_pids(root_pid))
@@ -607,7 +861,7 @@ impl BackgroundManager {
                 Err(_) => "error",
             };
 
-            // 等待一小段时间让 stdout/stderr 任务完成写入
+            // 等待一小段时间让 stdout/stderr 读取协程排尽尾部输出
             tokio::time::sleep(Duration::from_millis(50)).await;
 
             let final_output = {
@@ -646,19 +900,18 @@ impl BackgroundManager {
                     // 记录已被 `kill_task` 移除也属于用户主动终止，不触发失败提醒
                     was_killed = true;
                 }
+                // 无论正常完成还是出错，都释放子进程句柄与实时缓冲、记录完成时间并唤醒全部等待方
+                bg.finish_task_and_notify(&task_id_async);
             }
 
             // 失败小字提醒：任务以 error 结束（且不是用户主动 kill）时，
             // 发结构化事件让前端在聊天流里显示 notice 小字。用户看到后
             // 自行决定是否让 Agent 排查。
-            // 秒挂场景不走这里：错误已经在启动时的 tool_result 里带回。
             if status == "error" && !was_killed {
-                // 错误详情接入提醒（截断到合理长度，完整输出仍在任务面板）
                 let mut summary = notif.result.trim().to_string();
                 if summary.chars().count() > 400 {
                     summary = summary.chars().take(400).collect::<String>() + "…";
                 }
-                // 字段全部从 notif 取：notif 构造时已 move 掉原变量，这里不能再借用
                 let _ = app_handle.emit(
                     "background-failed",
                     crate::infra::types::events::BackgroundFailedEvent {
@@ -672,29 +925,17 @@ impl BackgroundManager {
                 );
             }
         });
-
-        let type_info = task_type
-            .as_ref()
-            .map(|t| format!(" [{}]", t))
-            .unwrap_or_default();
-        let port_info = detected_port
-            .map(|p| format!(" :{}", p))
-            .unwrap_or_default();
-        // P0-2：返回"已提交"而非"已启动"——spawn 成功不代表命令会跑成功。
-        // 秒挂的命令已在上面被快速失败探测拦截；此处能返回即表示进程仍在运行，
-        // 但执行结果（如 npm install 是否成功）尚未确认。失败时前端会以小字
-        // 提醒用户（background-failed 事件），由用户决定是否让 Agent 排查；
-        // 模型上下文里不再注入后台任务结果。
-        format!(
-            "Background task {} submitted{}{}: {} (已提交，尚未确认执行结果；若任务失败，界面会提醒用户，可发消息让 Agent 排查)",
-            task_id, type_info, port_info, short_cmd
-        )
     }
 
     /// 移除单个后台任务（无论状态）
     fn remove_task(&mut self, task_id: &str) {
         self.tasks.remove(task_id);
         self.child_processes.remove(task_id);
+        self.live_outputs.remove(task_id);
+        self.finished_at.remove(task_id);
+        if let Some(notify) = self.completion_notifiers.remove(task_id) {
+            notify.notify_waiters();
+        }
         println!("[BACKGROUND] Dismissed task {}", task_id);
     }
 
@@ -709,6 +950,11 @@ impl BackgroundManager {
         for id in &ids {
             self.tasks.remove(id);
             self.child_processes.remove(id);
+            self.live_outputs.remove(id);
+            self.finished_at.remove(id);
+            if let Some(notify) = self.completion_notifiers.remove(id) {
+                notify.notify_waiters();
+            }
         }
         println!(
             "[BACKGROUND] Cleared {} tasks for session {}",
@@ -717,53 +963,327 @@ impl BackgroundManager {
         );
     }
 
-    /// 清理已完成且子进程句柄已释放的后台任务，防止内存无限增长
+    /// 按状态分级自动清理已结束的后台任务，并限制单会话已结束任务最多保留最近 10 条：
+    /// - `completed`（正常完成）：5 分钟后自动清理
+    /// - `error` / `killed`（异常结束）：20 分钟后自动清理，方便排查报错
+    /// - `running`（运行中）：永不自动清理
     fn cleanup_expired(&mut self) {
-        // 清理那些已经不在 child_processes 中的非 running 任务
-        // child_processes 在任务完成时会被移除 (task 完成逻辑中 child_processes.remove)
-        self.tasks
-            .retain(|id, task| task.status == "running" || self.child_processes.contains_key(id));
+        self.cleanup_expired_at(
+            std::time::Instant::now(),
+            Duration::from_secs(COMPLETED_TASK_TTL_SECS),
+            Duration::from_secs(ERROR_TASK_TTL_SECS),
+            MAX_FINISHED_TASKS_PER_SESSION,
+        );
     }
 
-    /// 查询任务状态
+    /// 可测试的时间与上限注入版分级清理：先按状态 TTL 清理，再按单会话上限淘汰最旧已结束任务
+    fn cleanup_expired_at(
+        &mut self,
+        now: std::time::Instant,
+        completed_ttl: Duration,
+        error_ttl: Duration,
+        max_finished_per_session: usize,
+    ) {
+        let mut expired_ids = Vec::new();
+        for (id, task) in &self.tasks {
+            if task.status == "running" {
+                continue;
+            }
+            let ttl = if task.status == "completed" {
+                completed_ttl
+            } else {
+                error_ttl
+            };
+            let expired = match self.finished_at.get(id) {
+                Some(&finished) => now.saturating_duration_since(finished) >= ttl,
+                // 若非 running 却没有完成时间戳且也没有子进程句柄，视为孤儿历史记录直接清理
+                None => !self.child_processes.contains_key(id),
+            };
+            if expired {
+                expired_ids.push(id.clone());
+            }
+        }
+        for id in expired_ids {
+            self.evict_task(&id);
+        }
+
+        // 第二阶段：按会话维度限制已结束任务数量，超出按完成时间淘汰最旧记录
+        if max_finished_per_session == 0 {
+            return;
+        }
+        let mut per_session: HashMap<Option<String>, Vec<(String, u64)>> = HashMap::new();
+        for (id, task) in &self.tasks {
+            if task.status == "running" {
+                continue;
+            }
+            let sort_ts = task.finished_at_ms.or(task.started_at_ms).unwrap_or(0);
+            per_session
+                .entry(task.session_id.clone())
+                .or_default()
+                .push((id.clone(), sort_ts));
+        }
+
+        let mut overflow_ids = Vec::new();
+        for (_, mut items) in per_session {
+            if items.len() <= max_finished_per_session {
+                continue;
+            }
+            items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+            for (id, _) in items.into_iter().skip(max_finished_per_session) {
+                overflow_ids.push(id);
+            }
+        }
+        for id in overflow_ids {
+            self.evict_task(&id);
+        }
+    }
+
+    /// 内部记录回收辅助（仅清理内存结构并唤醒可能的等待方）
+    fn evict_task(&mut self, id: &str) {
+        self.tasks.remove(id);
+        self.child_processes.remove(id);
+        self.live_outputs.remove(id);
+        self.finished_at.remove(id);
+        if let Some(notify) = self.completion_notifiers.remove(id) {
+            notify.notify_waiters();
+        }
+    }
+
+    /// 格式化单个任务的耗时后缀（例如 ` · 用时 12s` / ` · 已运行 1m05s`）
+    fn task_elapsed_label(task: &BackgroundTask) -> String {
+        let Some(started) = task.started_at_ms else {
+            return String::new();
+        };
+        let end = if task.status == "running" {
+            now_unix_millis()
+        } else {
+            task.finished_at_ms.unwrap_or_else(now_unix_millis)
+        };
+        let elapsed_ms = end.saturating_sub(started);
+        if task.status == "running" {
+            format!(" · 已运行 {}", format_elapsed_ms(elapsed_ms))
+        } else {
+            format!(" · 用时 {}", format_elapsed_ms(elapsed_ms))
+        }
+    }
+
+    /// 展示排序：运行中永远置顶（按启动时间倒序），已结束按最新完成时间倒序，避免刷新乱序跳动
+    fn cmp_tasks_for_display(a: &BackgroundTask, b: &BackgroundTask) -> std::cmp::Ordering {
+        let a_running = a.status == "running";
+        let b_running = b.status == "running";
+        b_running
+            .cmp(&a_running)
+            .then_with(|| {
+                let a_ts = if a_running {
+                    a.started_at_ms.unwrap_or(0)
+                } else {
+                    a.finished_at_ms.or(a.started_at_ms).unwrap_or(0)
+                };
+                let b_ts = if b_running {
+                    b.started_at_ms.unwrap_or(0)
+                } else {
+                    b.finished_at_ms.or(b.started_at_ms).unwrap_or(0)
+                };
+                b_ts.cmp(&a_ts)
+            })
+            .then_with(|| b.id.cmp(&a.id))
+    }
+
+    /// 格式化单个或全部任务的状态快照（`live_tail` 为在锁外安全读取的运行中实时尾部输出）
+    fn format_snapshot(
+        &self,
+        task_id: Option<&str>,
+        timed_out_wait_secs: Option<u64>,
+        live_tail: Option<&str>,
+    ) -> String {
+        if let Some(tid) = task_id {
+            if let Some(t) = self.tasks.get(tid) {
+                let short_cmd = truncate_command_preview(&t.command, 60);
+                let elapsed = Self::task_elapsed_label(t);
+                if t.status == "running" {
+                    let body = match live_tail.filter(|s| !s.trim().is_empty()) {
+                        Some(tail) => format!("--- 实时输出（最新尾部）---\n{}", tail),
+                        None => "(running, 尚无输出)".to_string(),
+                    };
+                    if let Some(waited) = timed_out_wait_secs {
+                        return format!(
+                            "[{}{}] {}\n{}\n\n(已等待 {} 秒，任务仍在后台运行；可继续调用 CheckBackgroundCommand 并传 wait_seconds 等待，或如确认卡死可调用 StopBackgroundCommand 终止)",
+                            t.status, elapsed, short_cmd, body, waited
+                        );
+                    }
+                    return format!("[{}{}] {}\n{}", t.status, elapsed, short_cmd, body);
+                }
+                let body = t.result.as_deref().unwrap_or("(process finished)");
+                format!("[{}{}] {}\n{}", t.status, elapsed, short_cmd, body)
+            } else {
+                format!("Error: Unknown task {}", tid)
+            }
+        } else {
+            let mut items: Vec<&BackgroundTask> = self.tasks.values().collect();
+            items.sort_by(|a, b| Self::cmp_tasks_for_display(a, b));
+            let lines: Vec<String> = items
+                .into_iter()
+                .map(|t| {
+                    let short_cmd = truncate_command_preview(&t.command, 60);
+                    let elapsed = Self::task_elapsed_label(t);
+                    format!("{}: [{}{}] {}", t.id, t.status, elapsed, short_cmd)
+                })
+                .collect();
+            if lines.is_empty() {
+                "No background tasks.".to_string()
+            } else {
+                lines.join("\n")
+            }
+        }
+    }
+
+    /// 安全读取单任务最新快照（若处于 running 状态，在锁外异步抓取实时尾部日志，避免锁嵌套死锁）
+    async fn snapshot_from_state(
+        state: &Arc<Mutex<BackgroundManager>>,
+        task_id: Option<&str>,
+        timed_out_wait_secs: Option<u64>,
+    ) -> String {
+        let live_buf = {
+            let mut bg = state.lock().await;
+            bg.cleanup_expired();
+            task_id.and_then(|tid| {
+                bg.tasks
+                    .get(tid)
+                    .filter(|t| t.status == "running")
+                    .and_then(|_| bg.live_outputs.get(tid).cloned())
+            })
+        };
+
+        let live_tail = if let Some(buf_arc) = live_buf {
+            let buf = buf_arc.lock().await;
+            if buf.trim().is_empty() {
+                None
+            } else {
+                Some(tail_utf8_chars(buf.trim_end(), LIVE_OUTPUT_TAIL_CHARS))
+            }
+        } else {
+            None
+        };
+
+        let bg = state.lock().await;
+        bg.format_snapshot(task_id, timed_out_wait_secs, live_tail.as_deref())
+    }
+
+    /// 基于共享状态句柄执行状态查询与可选阻塞等待（供 `check_with_wait` 与单元测试共用）。
+    ///
+    /// 并发防竞态要点：在持有 `Mutex` 锁期间注册 `Notify::notified()` 并调用 `enable()`，
+    /// 随后立即释放锁再 `await` 超时或唤醒，避免“检查完状态、解锁后、注册等待前”丢失完成信号。
+    async fn check_on_state(
+        state: &Arc<Mutex<BackgroundManager>>,
+        task_id: Option<String>,
+        wait_seconds: Option<u64>,
+    ) -> String {
+        let clamped_wait = wait_seconds
+            .filter(|&s| s > 0)
+            .map(|s| s.min(MAX_CHECK_WAIT_SECS));
+
+        // 仅当指定了具体 task_id 且 wait_seconds > 0 时才进入事件等待路径
+        if let (Some(tid), Some(wait_secs)) = (task_id.as_deref(), clamped_wait) {
+            let maybe_notify = {
+                let mut bg = state.lock().await;
+                bg.cleanup_expired();
+                match bg.tasks.get(tid) {
+                    Some(t) if t.status == "running" => bg.completion_notifiers.get(tid).cloned(),
+                    _ => return bg.format_snapshot(Some(tid), None, None),
+                }
+            };
+
+            if let Some(notify) = maybe_notify {
+                // 零竞态等待：先构造 notified 并 pin，在持有状态锁期间二次确认仍为 running 后
+                // 立刻调用 enable() 把当前协程挂进 Notify 队列，随后释放锁再 await，杜绝 missed wakeup
+                let timed_out = {
+                    let notified = notify.notified();
+                    tokio::pin!(notified);
+                    {
+                        let bg = state.lock().await;
+                        match bg.tasks.get(tid) {
+                            Some(t) if t.status == "running" => {
+                                notified.as_mut().enable();
+                            }
+                            _ => return bg.format_snapshot(Some(tid), None, None),
+                        }
+                    }
+                    tokio::time::timeout(Duration::from_secs(wait_secs), notified)
+                        .await
+                        .is_err()
+                };
+
+                return Self::snapshot_from_state(
+                    state,
+                    Some(tid),
+                    if timed_out { Some(wait_secs) } else { None },
+                )
+                .await;
+            }
+        }
+
+        Self::snapshot_from_state(state, task_id.as_deref(), None).await
+    }
+
+    /// 供监控面板列出后台任务，并为运行中任务补充最新实时尾部日志预览（不改变持久结构契约）
+    pub async fn list_tasks_with_live_preview(
+        state: &Arc<Mutex<BackgroundManager>>,
+        session_id: Option<&str>,
+    ) -> Vec<BackgroundTask> {
+        let (mut tasks, live_refs): (Vec<BackgroundTask>, Vec<(usize, LiveOutputBuffer)>) = {
+            let mut bg = state.lock().await;
+            bg.cleanup_expired();
+            let mut filtered: Vec<BackgroundTask> = if let Some(sid) = session_id {
+                bg.tasks
+                    .values()
+                    .filter(|t| t.session_id.as_deref() == Some(sid))
+                    .cloned()
+                    .collect()
+            } else {
+                bg.tasks.values().cloned().collect()
+            };
+            // 稳定排序：运行中置顶，已结束按最新完成时间倒序，避免前端轮询时卡片跳动
+            filtered.sort_by(Self::cmp_tasks_for_display);
+            let refs = filtered
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, t)| {
+                    if t.status == "running" && t.result.is_none() {
+                        bg.live_outputs.get(&t.id).cloned().map(|buf| (idx, buf))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            (filtered, refs)
+        };
+
+        for (idx, buf_arc) in live_refs {
+            let buf = buf_arc.lock().await;
+            let trimmed = buf.trim();
+            if !trimmed.is_empty() {
+                tasks[idx].result = Some(tail_utf8_chars(trimmed, MONITOR_LIVE_TAIL_CHARS));
+            }
+        }
+
+        tasks
+    }
+
+    /// 查询任务状态（立即返回当前快照）
     ///
     /// 提供 task_id 时返回单个任务详情，否则返回所有任务摘要
     pub async fn check(app: &tauri::AppHandle, task_id: Option<String>) -> String {
+        Self::check_with_wait(app, task_id, None).await
+    }
+
+    /// 查询任务状态，并支持按 `wait_seconds` 阻塞等待指定任务完成（完成瞬间立即返回，超时返回当前快照）
+    pub async fn check_with_wait(
+        app: &tauri::AppHandle,
+        task_id: Option<String>,
+        wait_seconds: Option<u64>,
+    ) -> String {
         if let Some(state) = app.try_state::<BackgroundState>() {
-            let mut bg = state.0.lock().await;
-            bg.cleanup_expired();
-            if let Some(tid) = task_id {
-                if let Some(t) = bg.tasks.get(&tid) {
-                    let mut short_cmd = t.command.clone();
-                    if short_cmd.len() > 60 {
-                        short_cmd.truncate(60);
-                        short_cmd.push_str("...");
-                    }
-                    format!(
-                        "[{}] {}\n{}",
-                        t.status,
-                        short_cmd,
-                        t.result.as_deref().unwrap_or("(running)")
-                    )
-                } else {
-                    format!("Error: Unknown task {}", tid)
-                }
-            } else {
-                let mut lines = Vec::new();
-                for (tid, t) in &bg.tasks {
-                    let mut short_cmd = t.command.clone();
-                    if short_cmd.len() > 60 {
-                        short_cmd.truncate(60);
-                        short_cmd.push_str("...");
-                    }
-                    lines.push(format!("{}: [{}] {}", tid, t.status, short_cmd));
-                }
-                if lines.is_empty() {
-                    "No background tasks.".to_string()
-                } else {
-                    lines.join("\n")
-                }
-            }
+            Self::check_on_state(&state.0, task_id, wait_seconds).await
         } else {
             "Error: Background state not initialized.".to_string()
         }
@@ -839,6 +1359,11 @@ impl BackgroundManager {
         }
         self.tasks.clear();
         self.child_processes.clear();
+        self.live_outputs.clear();
+        self.finished_at.clear();
+        for (_, notify) in self.completion_notifiers.drain() {
+            notify.notify_waiters();
+        }
     }
 
     /// 终止并移除单个后台任务（短锁摘取目标 + 锁外 `spawn_blocking` 终止整棵进程树）
@@ -881,6 +1406,56 @@ impl BackgroundManager {
             task_id, all_targets, killed
         );
         killed
+    }
+
+    /// 供主 Agent 的 `StopBackgroundCommand` 工具调用：按会话归属校验后终止指定后台任务。
+    ///
+    /// 安全硬边界：只允许终止属于当前 `session_id` 的任务，防止模型传错 ID 误杀其他会话的服务。
+    pub async fn kill_session_task(
+        app: &tauri::AppHandle,
+        task_id: &str,
+        session_id: &str,
+    ) -> Result<String, String> {
+        let Some(state) = app.try_state::<BackgroundState>() else {
+            return Err("后台任务管理器尚未初始化".to_string());
+        };
+
+        let (short_cmd, is_running) = {
+            let bg = state.0.lock().await;
+            let Some(task) = bg.tasks.get(task_id) else {
+                return Err(format!("未找到后台任务 {}", task_id));
+            };
+            if task.session_id.as_deref() != Some(session_id) {
+                return Err(format!(
+                    "拒绝终止：后台任务 {} 不属于当前会话，无权跨会话终止",
+                    task_id
+                ));
+            }
+            (
+                truncate_command_preview(&task.command, 60),
+                task.status == "running",
+            )
+        };
+
+        if !is_running {
+            return Ok(format!(
+                "后台任务 {}（{}）已处于结束状态，无需终止。",
+                task_id, short_cmd
+            ));
+        }
+
+        let killed = Self::kill_task(app, task_id).await;
+        if killed {
+            Ok(format!(
+                "已终止后台任务 {}（{}）及其子进程树。",
+                task_id, short_cmd
+            ))
+        } else {
+            Ok(format!(
+                "已清理后台任务 {}（{}）（目标进程可能已自行退出）。",
+                task_id, short_cmd
+            ))
+        }
     }
 
     /// 清理指定会话的非运行中任务
@@ -961,5 +1536,289 @@ mod process_tree_tests {
         let mut descendants = collect_descendants_from_edges(&[100], &edges);
         descendants.sort_unstable();
         assert_eq!(descendants, vec![200, 201, 300]);
+    }
+
+    #[test]
+    fn truncates_multibyte_utf8_commands_without_panicking() {
+        // 构造含中文的长命令：第 60 / 80 字节若按字节切会落在汉字中间触发 panic
+        let cmd = format!("cargo test -- {}", "中文路径参数测试".repeat(12));
+        let preview_60 = truncate_command_preview(&cmd, 60);
+        let preview_80 = truncate_command_preview(&cmd, 80);
+        assert!(preview_60.ends_with("..."));
+        assert!(preview_80.ends_with("..."));
+        assert_eq!(preview_60.chars().count(), 63);
+        assert_eq!(preview_80.chars().count(), 83);
+        assert_eq!(truncate_command_preview("短命令", 60), "短命令");
+    }
+
+    #[test]
+    fn cleanup_expired_keeps_recent_finished_tasks_and_evicts_old_ones() {
+        let mut mgr = BackgroundManager::new();
+        // 使用正向时间加法构造基线，避免 Windows 刚开机时 `Instant::now() - 3600s` 下溢 panic
+        let base = std::time::Instant::now();
+        let check_now = base + Duration::from_secs(3600);
+
+        mgr.tasks.insert(
+            "running_1".to_string(),
+            BackgroundTask {
+                id: "running_1".to_string(),
+                session_id: Some("s1".to_string()),
+                command: "npm run dev".to_string(),
+                status: "running".to_string(),
+                result: None,
+                port: None,
+                task_type: None,
+                pid: None,
+                pids: vec![],
+                started_at_ms: Some(1000),
+                finished_at_ms: None,
+            },
+        );
+        mgr.tasks.insert(
+            "done_recent".to_string(),
+            BackgroundTask {
+                id: "done_recent".to_string(),
+                session_id: Some("s1".to_string()),
+                command: "cargo test".to_string(),
+                status: "completed".to_string(),
+                result: Some("ok".to_string()),
+                port: None,
+                task_type: None,
+                pid: None,
+                pids: vec![],
+                started_at_ms: Some(2000),
+                finished_at_ms: Some(3000),
+            },
+        );
+        // 刚完成 60 秒（未满 5 分钟），应保留
+        mgr.finished_at
+            .insert("done_recent".to_string(), base + Duration::from_secs(3540));
+
+        mgr.tasks.insert(
+            "done_old".to_string(),
+            BackgroundTask {
+                id: "done_old".to_string(),
+                session_id: Some("s1".to_string()),
+                command: "old build".to_string(),
+                status: "completed".to_string(),
+                result: Some("old".to_string()),
+                port: None,
+                task_type: None,
+                pid: None,
+                pids: vec![],
+                started_at_ms: Some(100),
+                finished_at_ms: Some(200),
+            },
+        );
+        // 已完成 600 秒（超过 5 分钟 TTL），应清理
+        mgr.finished_at
+            .insert("done_old".to_string(), base + Duration::from_secs(3000));
+
+        mgr.tasks.insert(
+            "err_kept".to_string(),
+            BackgroundTask {
+                id: "err_kept".to_string(),
+                session_id: Some("s1".to_string()),
+                command: "failed test".to_string(),
+                status: "error".to_string(),
+                result: Some("err".to_string()),
+                port: None,
+                task_type: None,
+                pid: None,
+                pids: vec![],
+                started_at_ms: Some(500),
+                finished_at_ms: Some(600),
+            },
+        );
+        // 失败已过 600 秒（超过 5 分钟但未满 20 分钟 error TTL），应保留方便排查
+        mgr.finished_at
+            .insert("err_kept".to_string(), base + Duration::from_secs(3000));
+
+        mgr.cleanup_expired_at(
+            check_now,
+            Duration::from_secs(COMPLETED_TASK_TTL_SECS),
+            Duration::from_secs(ERROR_TASK_TTL_SECS),
+            MAX_FINISHED_TASKS_PER_SESSION,
+        );
+
+        assert!(mgr.tasks.contains_key("running_1"));
+        assert!(mgr.tasks.contains_key("done_recent"));
+        assert!(mgr.tasks.contains_key("err_kept"));
+        assert!(!mgr.tasks.contains_key("done_old"));
+        assert!(!mgr.finished_at.contains_key("done_old"));
+    }
+
+    #[test]
+    fn cleanup_expired_enforces_per_session_finished_cap() {
+        let mut mgr = BackgroundManager::new();
+        let now = std::time::Instant::now();
+        for i in 1..=12u64 {
+            let id = format!("t_{:02}", i);
+            mgr.tasks.insert(
+                id.clone(),
+                BackgroundTask {
+                    id: id.clone(),
+                    session_id: Some("s1".to_string()),
+                    command: format!("cmd {}", i),
+                    status: "completed".to_string(),
+                    result: Some("ok".to_string()),
+                    port: None,
+                    task_type: None,
+                    pid: None,
+                    pids: vec![],
+                    started_at_ms: Some(i * 1000),
+                    finished_at_ms: Some(i * 1000 + 500),
+                },
+            );
+            mgr.finished_at.insert(id, now);
+        }
+
+        mgr.cleanup_expired_at(
+            now,
+            Duration::from_secs(COMPLETED_TASK_TTL_SECS),
+            Duration::from_secs(ERROR_TASK_TTL_SECS),
+            10,
+        );
+        assert_eq!(mgr.tasks.len(), 10);
+        // 最旧的 t_01 / t_02 被淘汰，最新的 t_12 保留
+        assert!(!mgr.tasks.contains_key("t_01"));
+        assert!(!mgr.tasks.contains_key("t_02"));
+        assert!(mgr.tasks.contains_key("t_12"));
+    }
+
+    #[tokio::test]
+    async fn check_on_state_wakes_immediately_on_completion() {
+        let state = Arc::new(Mutex::new(BackgroundManager::new()));
+        {
+            let mut bg = state.lock().await;
+            bg.tasks.insert(
+                "t1".to_string(),
+                BackgroundTask {
+                    id: "t1".to_string(),
+                    session_id: Some("s1".to_string()),
+                    command: "cargo test".to_string(),
+                    status: "running".to_string(),
+                    result: None,
+                    port: None,
+                    task_type: None,
+                    pid: None,
+                    pids: vec![],
+                    started_at_ms: Some(now_unix_millis()),
+                    finished_at_ms: None,
+                },
+            );
+            bg.completion_notifiers
+                .insert("t1".to_string(), Arc::new(Notify::new()));
+        }
+
+        let state_bg = state.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            let mut bg = state_bg.lock().await;
+            if let Some(task) = bg.tasks.get_mut("t1") {
+                task.status = "completed".to_string();
+                task.result = Some("all passed".to_string());
+            }
+            bg.finish_task_and_notify("t1");
+        });
+
+        let started = std::time::Instant::now();
+        let output =
+            BackgroundManager::check_on_state(&state, Some("t1".to_string()), Some(10)).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "任务完成后应立即唤醒返回，而不是等到超时"
+        );
+        assert!(output.contains("[completed"));
+        assert!(output.contains("all passed"));
+    }
+
+    #[tokio::test]
+    async fn check_on_state_returns_snapshot_on_timeout() {
+        let state = Arc::new(Mutex::new(BackgroundManager::new()));
+        {
+            let mut bg = state.lock().await;
+            bg.tasks.insert(
+                "t2".to_string(),
+                BackgroundTask {
+                    id: "t2".to_string(),
+                    session_id: Some("s1".to_string()),
+                    command: "long job".to_string(),
+                    status: "running".to_string(),
+                    result: None,
+                    port: None,
+                    task_type: None,
+                    pid: None,
+                    pids: vec![],
+                    started_at_ms: Some(now_unix_millis()),
+                    finished_at_ms: None,
+                },
+            );
+            bg.completion_notifiers
+                .insert("t2".to_string(), Arc::new(Notify::new()));
+        }
+
+        let output =
+            BackgroundManager::check_on_state(&state, Some("t2".to_string()), Some(1)).await;
+        assert!(output.contains("[running"));
+        assert!(output.contains("已等待 1 秒"));
+    }
+
+    #[test]
+    fn append_bounded_output_keeps_latest_tail_with_utf8_safety() {
+        let mut buf = String::new();
+        for i in 1..=20 {
+            append_bounded_output(&mut buf, &format!("第{:02}行：正在编译模块", i), 120);
+        }
+        assert!(buf.len() <= 120);
+        assert!(buf.contains("第20行：正在编译模块"));
+        assert!(!buf.contains("第01行：正在编译模块"));
+
+        let tail = tail_utf8_chars("一二三四五六七八九十", 4);
+        assert!(tail.contains("前略 6 字符"));
+        assert!(tail.ends_with("七八九十"));
+    }
+
+    #[tokio::test]
+    async fn running_task_exposes_live_output_to_check_and_monitor() {
+        let state = Arc::new(Mutex::new(BackgroundManager::new()));
+        let live_buf = Arc::new(Mutex::new(
+            "Compiling crate A\nCompiling crate B\n".to_string(),
+        ));
+        {
+            let mut bg = state.lock().await;
+            bg.tasks.insert(
+                "live_1".to_string(),
+                BackgroundTask {
+                    id: "live_1".to_string(),
+                    session_id: Some("s1".to_string()),
+                    command: "cargo build".to_string(),
+                    status: "running".to_string(),
+                    result: None,
+                    port: None,
+                    task_type: None,
+                    pid: None,
+                    pids: vec![],
+                    started_at_ms: Some(now_unix_millis()),
+                    finished_at_ms: None,
+                },
+            );
+            bg.live_outputs
+                .insert("live_1".to_string(), live_buf.clone());
+        }
+
+        let check_out =
+            BackgroundManager::check_on_state(&state, Some("live_1".to_string()), None).await;
+        assert!(check_out.contains("实时输出"));
+        assert!(check_out.contains("Compiling crate B"));
+
+        let monitor_list =
+            BackgroundManager::list_tasks_with_live_preview(&state, Some("s1")).await;
+        assert_eq!(monitor_list.len(), 1);
+        assert!(monitor_list[0]
+            .result
+            .as_deref()
+            .unwrap_or("")
+            .contains("Compiling crate B"));
     }
 }

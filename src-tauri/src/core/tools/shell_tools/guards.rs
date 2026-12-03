@@ -165,7 +165,7 @@ pub fn check_long_running(cmd: &str) -> Option<SafetyResult> {
 pub fn check_sleep(cmd: &str) -> Option<SafetyResult> {
     if sleep_re().is_match(cmd) {
         Some(SafetyResult::Warn(
-            "检测到 sleep 命令。请确认是否必要——大多数场景应避免 sleep，改用事件驱动或轮询。"
+            "检测到 sleep 命令。禁止用 shell sleep 盲等后台任务——如需等待后台命令完成，请改用 CheckBackgroundCommand 并传入 wait_seconds 参数。"
                 .to_string(),
         ))
     } else {

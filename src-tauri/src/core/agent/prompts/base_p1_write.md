@@ -18,10 +18,11 @@
 
 【命令执行】
 
-1. RunCommand → 一次性短命令（编译、测试、npm install、git 读写）
-2. RunCommand（run_in_background: true）→ 长周期服务（dev server、watch 进程）
+1. RunCommand（默认前台）→ 所有一次性命令（编译、测试、依赖安装、git 读写）。默认等待 60 秒：窗口内完成直接返回结果；超时不会杀进程，会自动无损转入后台并返回 task_id 与实时日志尾部，无需事前猜耗时。
+2. RunCommand（run_in_background: true）→ 永不退出的常驻服务（dev server、watch 进程）。
+3. CheckBackgroundCommand(task_id, wait_seconds) → 查看后台任务实时日志或事件驱动等待完成（严禁用 shell sleep 盲等）。若从实时日志判断任务已卡死，调用 StopBackgroundCommand(task_id) 终止。
 
-千万不要：用 RunCommand 启动开发服务器（会阻塞卡死）
+千万不要：用默认前台模式启动永不退出的开发服务器（会空等 60 秒后才转后台）
 
 【任务编排】
 
