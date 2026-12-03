@@ -4,8 +4,11 @@
 //! 提示词按三级分层（P0 / P1 / P2），各模块贡献规则，组装函数按级别排序渲染为 markdown。
 //! 各规则内容存放在同级 `prompts/` 目录下的 .md 文件中，通过 `include_str!()` 编译期加载。
 
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::borrow::Cow;
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 // ── 提示词文件注册表（唯一事实源）──
 //
@@ -235,10 +238,6 @@ pub fn prompt_disk_dir() -> PathBuf {
     crate::infra::config::data_paths::data_root().join("prompts")
 }
 
-fn prompt_disk_path(path: &str) -> PathBuf {
-    prompt_disk_dir().join(path)
-}
-
 /// 解析提示词内容：**磁盘优先、内置兜底**。
 ///
 /// - `data/prompts/<path>` 存在且非空 → 用磁盘版（用户自定义）；
@@ -265,10 +264,208 @@ pub fn resolve_prompt_from(disk_dir: &std::path::Path, path: &'static str) -> Co
 
 /// 磁盘上是否存在该文件的用户自定义版。
 pub fn has_disk_override(path: &str) -> bool {
-    is_registered_prompt(path)
-        && std::fs::read_to_string(prompt_disk_path(path))
-            .map(|c| !c.trim().is_empty())
-            .unwrap_or(false)
+    is_registered_prompt(path) && is_disk_override_in(&prompt_disk_dir(), path)
+}
+
+/// 可注入目录的覆盖判定（生产走 `has_disk_override`，测试用临时目录）。
+///
+/// 空文件/纯空白不算覆盖：`resolve_prompt_from` 遇到空白内容也会回落内置，
+/// 两处口径必须一致，否则会出现「列表说已自定义、实际生效的是内置版」。
+fn is_disk_override_in(disk_dir: &Path, path: &str) -> bool {
+    std::fs::read_to_string(disk_dir.join(path))
+        .map(|c| !c.trim().is_empty())
+        .unwrap_or(false)
+}
+
+// ── 内置版基线指纹（判定用户自定义版是否落后于出厂默认）──
+//
+// 解决的问题：出厂 md 会随版本升级改内容，而用户在 data/prompts/<path> 留下的
+// 自定义版只是「某一次保存」的历史快照。升级后两者可能已经分叉：自定义版缺少新版
+// 修掉的问题，但 UI 上只显示「已自定义」，完全看不出「已落后」。
+//
+// 机制：用户点保存的那一刻，把**当时的内置版指纹**记进基线表
+// （data/prompts/.baseline.json）。之后每次判定只做一次比对：
+//
+//   基线里的内置指纹  vs  当前编译进 exe 的内置指纹
+//
+// - 相等 → 说明出厂内容自用户保存后没变过，自定义版仍与基准同步（UpToDate）；
+// - 不等 → 出厂内容在用户保存之后改过，自定义版基于旧基准（Outdated）；
+// - 没有基线项 → 无法判定（UnknownBase）：老版本保存的、或基线表丢了。
+//
+// 基线表放在覆盖层目录内（而不是 data/global/），因为它的生命周期与覆盖文件
+// 完全绑定：覆盖文件被删（恢复默认）时同步删掉基线项，不会留下指向不存在的
+// 自定义版的孤儿记录。
+//
+// 基线只是「提示」而非「事实」：读写失败一律降级，不让它影响保存与提示词注入。
+
+/// 基线表文件名（放在 data/prompts/ 内的隐藏文件）
+const BASELINE_FILE_NAME: &str = ".baseline.json";
+
+/// 对**内置出厂内容**取 SHA-256 指纹（hex 小写）。
+///
+/// 只对 `embedded_prompt` 返回的编译期文本取指纹，不读任何磁盘文件：
+/// 本函数回答的是「出厂默认变过没有」，与用户当前的自定义内容是两件事。
+pub fn builtin_fingerprint(path: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(embedded_prompt(path).as_bytes());
+    format!("{:x}", hasher.finalize())
+}
+
+/// 基线表文件路径：data/prompts/.baseline.json
+pub fn baseline_file() -> PathBuf {
+    prompt_disk_dir().join(BASELINE_FILE_NAME)
+}
+
+/// 基线项：某一次「保存自定义版」时记录下来的内置版指纹。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BaselineEntry {
+    /// 保存当时 `builtin_fingerprint(path)` 的值
+    pub builtin_hash: String,
+    /// 记录时间（RFC3339）；仅用于展示/排障，不参与状态判定
+    pub saved_at: String,
+}
+
+/// 读基线表（可注入文件路径；生产入口为 `baseline_entries`）。
+///
+/// 文件缺失、读失败、JSON 损坏一律回退**空表**：基线只承载「是否落后」的提示，
+/// 它坏掉最多让状态变成 UnknownBase，绝不能让设置页报错或影响提示词注入。
+fn load_baseline_from(file: &Path) -> BTreeMap<String, BaselineEntry> {
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return BTreeMap::new();
+    };
+    serde_json::from_str::<BTreeMap<String, BaselineEntry>>(&text).unwrap_or_default()
+}
+
+/// 生产口径读基线表：data/prompts/.baseline.json
+///
+/// 判定统一走 `builtin_prompt_state_from`；本函数供需要一次性读取整表的调用方
+/// （例如列表页批量判定）复用同一份读取口径，避免每个 path 各读一遍文件。
+pub fn baseline_entries() -> BTreeMap<String, BaselineEntry> {
+    load_baseline_from(&baseline_file())
+}
+
+/// 落盘基线表（序列化 + 写文件）；任何失败都只告警。
+///
+/// 为什么只告警：基线丢失的后果是状态退化成 UnknownBase（UI 显示「未知基准」），
+/// 用户仍然能正常保存/恢复提示词——为了一个辅助元数据去回滚用户的编辑是本末倒置。
+fn persist_baseline(file: &Path, entries: &BTreeMap<String, BaselineEntry>) {
+    if let Some(parent) = file.parent() {
+        if let Err(err) = std::fs::create_dir_all(parent) {
+            eprintln!("[PROMPT] 创建基线目录失败：{}（{}）", parent.display(), err);
+            return;
+        }
+    }
+    let text = match serde_json::to_string_pretty(entries) {
+        Ok(text) => text,
+        Err(err) => {
+            eprintln!("[PROMPT] 序列化提示词基线失败：{}", err);
+            return;
+        }
+    };
+    if let Err(err) = std::fs::write(file, text) {
+        eprintln!("[PROMPT] 写入提示词基线失败：{}（{}）", file.display(), err);
+    }
+}
+
+/// 记录/刷新某个 path 的基线项（用户保存自定义版时调用）。
+///
+/// 记录的是**当前内置版**的指纹，而不是磁盘内容：基线的语义是
+/// 「用户这份自定义版是照着哪一版内置内容改出来的」。
+pub fn write_baseline_entry(path: &str, builtin_hash: &str) {
+    write_baseline_entry_at(&baseline_file(), path, builtin_hash);
+}
+
+/// 可注入文件路径的版本（测试用）。
+fn write_baseline_entry_at(file: &Path, path: &str, builtin_hash: &str) {
+    let mut entries = load_baseline_from(file);
+    entries.insert(
+        path.to_string(),
+        BaselineEntry {
+            builtin_hash: builtin_hash.to_string(),
+            saved_at: chrono::Utc::now().to_rfc3339(),
+        },
+    );
+    persist_baseline(file, &entries);
+}
+
+/// 删除某个 path 的基线项（用户恢复出厂默认时调用）。
+pub fn remove_baseline_entry(path: &str) {
+    remove_baseline_entry_at(&baseline_file(), path);
+}
+
+/// 可注入文件路径的版本（测试用）。
+fn remove_baseline_entry_at(file: &Path, path: &str) {
+    let mut entries = load_baseline_from(file);
+    // 本来就没有该项：不写盘，避免「恢复默认」时凭空多出一个空基线文件
+    if entries.remove(path).is_none() {
+        return;
+    }
+    persist_baseline(file, &entries);
+}
+
+/// 用户自定义版相对内置出厂版的状态（设置页角标 / 提醒用）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuiltinPromptState {
+    /// 没有磁盘覆盖：跑的就是内置版，不存在「过期」的概念
+    NotCustomized,
+    /// 有自定义版，且基线指纹 == 当前内置指纹：基准没变过，自定义版仍同步
+    UpToDate,
+    /// 有自定义版，但基线指纹 != 当前内置指纹：出厂内容在用户保存后被改过
+    Outdated,
+    /// 有自定义版但没有基线记录（老版本保存的 / 基线表丢了）：无法判定
+    UnknownBase,
+    /// 可选文件（无出厂内容）或内置内容为空：没有可比的基准
+    NotApplicable,
+}
+
+impl BuiltinPromptState {
+    /// 跨端字符串口径（与前端 `builtinState` 字段取值一致）
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            BuiltinPromptState::NotCustomized => "notCustomized",
+            BuiltinPromptState::UpToDate => "upToDate",
+            BuiltinPromptState::Outdated => "outdated",
+            BuiltinPromptState::UnknownBase => "unknownBase",
+            BuiltinPromptState::NotApplicable => "notApplicable",
+        }
+    }
+}
+
+/// 判定某提示词的自定义版状态（生产口径：读 data/prompts/）。
+pub fn builtin_prompt_state(path: &str) -> BuiltinPromptState {
+    builtin_prompt_state_from(&prompt_disk_dir(), path)
+}
+
+/// 可注入目录的判定纯函数（生产走 `builtin_prompt_state`，测试用临时目录）。
+///
+/// 判定顺序（短路，越靠前越「不需要管」）：
+/// 1. 可选文件 / 内置内容为空 → NotApplicable（根本没有基准可比）；
+/// 2. 无磁盘覆盖 → NotCustomized（生效的就是内置版本身）；
+/// 3. 基线表里没有该项 → UnknownBase（机制上线前保存的老数据）；
+/// 4. 基线指纹 == 当前内置指纹 → UpToDate；
+/// 5. 其余 → Outdated（出厂内容变过，需要用户确认是否合并）。
+pub fn builtin_prompt_state_from(disk_dir: &Path, path: &str) -> BuiltinPromptState {
+    // 第 1 步：个人规则这类可选文件没有出厂内容，内置版为空 → 无所谓过期
+    let optional = PROMPT_FILES
+        .iter()
+        .any(|meta| meta.path == path && meta.optional);
+    if optional || embedded_prompt(path).trim().is_empty() {
+        return BuiltinPromptState::NotApplicable;
+    }
+    // 第 2 步：没写磁盘覆盖 = 用户没自定义，直接用内置版
+    if !is_disk_override_in(disk_dir, path) {
+        return BuiltinPromptState::NotCustomized;
+    }
+    // 第 3~5 步：有自定义版才需要比对基线
+    let entries = load_baseline_from(&disk_dir.join(BASELINE_FILE_NAME));
+    match entries.get(path) {
+        None => BuiltinPromptState::UnknownBase,
+        Some(entry) if entry.builtin_hash == builtin_fingerprint(path) => {
+            BuiltinPromptState::UpToDate
+        }
+        Some(_) => BuiltinPromptState::Outdated,
+    }
 }
 
 // ── 数据结构 ──
@@ -833,6 +1030,140 @@ mod tests {
         std::fs::write(dir.join("audience/developer.md"), "- 自定义开发者风格").expect("write");
         let resolved = resolve_prompt_from(&dir, "audience/developer.md");
         assert_eq!(&*resolved, "- 自定义开发者风格");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // ── 内置版基线指纹与状态判定 ──
+
+    #[test]
+    fn builtin_fingerprint_is_sha256_of_embedded() {
+        // 同一 path 稳定、不同 path 不同：指纹只取决于编译期内置内容
+        let a = builtin_fingerprint("base_p0.md");
+        assert_eq!(a, builtin_fingerprint("base_p0.md"));
+        assert_eq!(a.len(), 64, "SHA-256 hex 长度应为 64");
+        assert_ne!(a, builtin_fingerprint("base_p1.md"));
+    }
+
+    #[test]
+    fn state_not_applicable_for_optional_or_empty_builtin() {
+        // 可选文件：即使写了磁盘版也不存在「落后于出厂内容」的概念
+        let dir = tmp_dir("state_optional");
+        std::fs::write(dir.join("custom_rules.md"), "- 个人规则").expect("write");
+        assert_eq!(
+            builtin_prompt_state_from(&dir, "custom_rules.md"),
+            BuiltinPromptState::NotApplicable
+        );
+        // 未注册 path：embedded_prompt 返回空串，同样归入 NotApplicable
+        assert_eq!(
+            builtin_prompt_state_from(&dir, "not_registered.md"),
+            BuiltinPromptState::NotApplicable
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn state_not_customized_when_no_disk_override() {
+        let dir = tmp_dir("state_plain");
+        assert_eq!(
+            builtin_prompt_state_from(&dir, "base_p2.md"),
+            BuiltinPromptState::NotCustomized
+        );
+        // 空白覆盖文件视为未自定义（与 resolve_prompt_from 回落到内置同口径）
+        std::fs::write(dir.join("base_p2.md"), "  \n").expect("write blank");
+        assert_eq!(
+            builtin_prompt_state_from(&dir, "base_p2.md"),
+            BuiltinPromptState::NotCustomized
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn state_unknown_base_without_baseline_entry() {
+        // 有自定义版但基线表里没记录（机制上线前保存的老数据）
+        let dir = tmp_dir("state_unknown");
+        std::fs::write(dir.join("base_p2.md"), "用户改过的 P2").expect("write");
+        assert_eq!(
+            builtin_prompt_state_from(&dir, "base_p2.md"),
+            BuiltinPromptState::UnknownBase
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn state_up_to_date_and_outdated_by_fingerprint() {
+        let dir = tmp_dir("state_hash");
+        let target = dir.join("base_p2.md");
+        std::fs::write(&target, "用户改过的 P2").expect("write");
+        let baseline = dir.join(BASELINE_FILE_NAME);
+
+        // 基线 = 当前内置指纹 → 基准未变
+        write_baseline_entry_at(&baseline, "base_p2.md", &builtin_fingerprint("base_p2.md"));
+        assert_eq!(
+            builtin_prompt_state_from(&dir, "base_p2.md"),
+            BuiltinPromptState::UpToDate
+        );
+
+        // 基线 = 旧版内置指纹（模拟升级后内置内容变了）→ 过期
+        write_baseline_entry_at(&baseline, "base_p2.md", "0123456789abcdef");
+        assert_eq!(
+            builtin_prompt_state_from(&dir, "base_p2.md"),
+            BuiltinPromptState::Outdated
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn baseline_round_trip_and_removal() {
+        let dir = tmp_dir("baseline_roundtrip");
+        let baseline = dir.join(BASELINE_FILE_NAME);
+
+        write_baseline_entry_at(&baseline, "base_p2.md", "hash-a");
+        write_baseline_entry_at(&baseline, "base_p1.md", "hash-b");
+        let entries = load_baseline_from(&baseline);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries["base_p2.md"].builtin_hash, "hash-a");
+        assert!(!entries["base_p2.md"].saved_at.is_empty(), "savedAt 应被记录");
+
+        // 磁盘 JSON 字段名固定为 camelCase（跨版本读写契约）
+        let raw = std::fs::read_to_string(&baseline).expect("read baseline");
+        assert!(raw.contains("\"builtinHash\""), "基线字段名应为 camelCase");
+        assert!(raw.contains("\"savedAt\""), "基线字段名应为 camelCase");
+
+        // 删一项：只剩另一项；删不存在项的静默成功，不新建文件也不报错
+        remove_baseline_entry_at(&baseline, "base_p2.md");
+        let entries = load_baseline_from(&baseline);
+        assert_eq!(entries.len(), 1);
+        assert!(entries.contains_key("base_p1.md"));
+        remove_baseline_entry_at(&baseline, "os/linux.md");
+        assert_eq!(load_baseline_from(&baseline).len(), 1);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn corrupted_baseline_falls_back_to_empty_table() {
+        let dir = tmp_dir("baseline_broken");
+        let baseline = dir.join(BASELINE_FILE_NAME);
+        // 半截 JSON（进程被杀 / 手改坏了）：读不出来的基线表等同不存在
+        std::fs::write(&baseline, "{ \"base_p2.md\": { \"builtinHash\":").expect("write broken");
+        assert!(
+            load_baseline_from(&baseline).is_empty(),
+            "损坏的基线 JSON 应回退空表而不是 panic"
+        );
+
+        // 生产路径上的表现：有自定义版 + 基线坏了 → UnknownBase（降级而非报错）
+        std::fs::write(dir.join("base_p2.md"), "用户改过的 P2").expect("write override");
+        assert_eq!(
+            builtin_prompt_state_from(&dir, "base_p2.md"),
+            BuiltinPromptState::UnknownBase
+        );
+
+        // 损坏后再次写入能自愈：覆盖成合法 JSON 并保留新项
+        write_baseline_entry_at(&baseline, "base_p2.md", &builtin_fingerprint("base_p2.md"));
+        assert_eq!(
+            builtin_prompt_state_from(&dir, "base_p2.md"),
+            BuiltinPromptState::UpToDate
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -38,6 +38,8 @@ const detailLoading = ref(false);
 const editText = ref('');
 const dirty = ref(false);
 const saving = ref(false);
+// 「对照内置版」展开态：只在提示条出现时可展开（内置版落后 / 基线未知），切换提示词或状态回到正常时收起
+const showCompare = ref(false);
 
 // 预览弹层：target 决定看哪条拼装链路（主 Agent system / 子代理 system / 动态上下文），三份互相独立
 const showPreview = ref(false);
@@ -71,6 +73,17 @@ const grouped = computed(() => {
   }));
 });
 
+// 内置版变更提示条：状态取值来自后端（见 contracts.ts PromptDetail.builtinState）。
+// - outdated   自定义版落后于当前出厂默认（内置版被改过），可对照后决定是否恢复默认
+// - unknownBase 自定义版存在但基线指纹缺失/来源不明，无法判断是否落后，只能提示核对
+// 其余状态（notCustomized / upToDate / notApplicable）不提示，返回 null 让 v-if 收起整条。
+const builtinNoticeKey = computed(() => {
+  const state = detail.value?.builtinState;
+  if (state === 'outdated') return 'settings.prompts.builtinOutdatedHint';
+  if (state === 'unknownBase') return 'settings.prompts.builtinUnknownBaseHint';
+  return null;
+});
+
 onMounted(async () => {
   try {
     prompts.value = await listPrompts();
@@ -91,6 +104,8 @@ const selectPrompt = async (path: string) => {
   selectedPath.value = path;
   detailLoading.value = true;
   detail.value = null;
+  // 换文件先收起对照面板，避免把上一个提示词的内容留在展开区
+  showCompare.value = false;
   try {
     detail.value = await getPromptDetail(path);
     editText.value = detail.value.currentContent;
@@ -138,6 +153,8 @@ const reset = async () => {
     detail.value = await getPromptDetail(selectedPath.value);
     editText.value = detail.value.currentContent;
     dirty.value = false;
+    // 恢复默认后不再是自定义版，提示条与对照面板一起消失
+    showCompare.value = false;
   } catch (err) {
     console.error('Failed to reset prompt:', err);
     error.value = extractCommandErrorMessage(err);
@@ -193,6 +210,8 @@ const rePreview = async () => {
             <div class="prompt-item-main">
               <span class="prompt-name">{{ p.displayName }}</span>
               <span v-if="p.customized" class="badge customized">{{ t('settings.prompts.customized') }}</span>
+              <!-- 内置已更新：自定义版落后于当前出厂默认，橙色描边区别于「已自定义」（淡琥珀底色）与「本机」（蓝色） -->
+              <span v-if="p.builtinState === 'outdated'" class="badge builtin-outdated">{{ t('settings.prompts.builtinOutdated') }}</span>
               <span v-if="p.isPlatformActive" class="badge platform">{{ t('settings.prompts.thisMachine') }}</span>
             </div>
           </div>
@@ -223,6 +242,34 @@ const rePreview = async () => {
             <button class="btn primary" :disabled="!dirty || saving" @click="save">
               {{ saving ? t('settings.prompts.saving') : t('settings.prompts.save') }}
             </button>
+          </div>
+        </div>
+
+        <!-- 内置版变更提示条：outdated / unknownBase 才出现；按钮展开下方并排对照区 -->
+        <div
+          v-if="builtinNoticeKey"
+          class="builtin-notice"
+          :class="detail.builtinState === 'outdated' ? 'tone-outdated' : 'tone-unknown'"
+        >
+          <span class="notice-text">{{ t(builtinNoticeKey) }}</span>
+          <button
+            class="notice-toggle"
+            :class="{ active: showCompare }"
+            :aria-expanded="showCompare"
+            @click="showCompare = !showCompare"
+          >{{ t('settings.prompts.compareBuiltin') }}</button>
+        </div>
+
+        <!-- 并排对照：左 = 编辑器当前内容（自定义版，可能含未保存修改），右 = 内置出厂版原文。
+             刻意不引入 diff 库，纯文本两栏人眼比对即可。 -->
+        <div v-if="builtinNoticeKey && showCompare" class="compare-panel">
+          <div class="compare-col">
+            <div class="compare-col-title">{{ t('settings.prompts.customVersion') }}</div>
+            <pre class="compare-body">{{ editText }}</pre>
+          </div>
+          <div class="compare-col">
+            <div class="compare-col-title">{{ t('settings.prompts.embeddedVersion') }}</div>
+            <pre class="compare-body">{{ detail.embeddedContent }}</pre>
           </div>
         </div>
 
@@ -392,6 +439,105 @@ const rePreview = async () => {
 .badge.platform {
   background: rgba(59, 130, 246, 0.15);
   color: var(--accent-blue);
+}
+
+/* 内置已更新：橙色系描边徽标，与「已自定义」的琥珀实底、「本机」的蓝色填充区分开 */
+.badge.builtin-outdated {
+  background: color-mix(in srgb, var(--text-warning) 12%, transparent);
+  border: 1px solid var(--border-warning);
+  color: var(--text-warning);
+  font-weight: 500;
+}
+
+/* 内置版变更提示条：公共骨架，语义色由 tone-* 决定（outdated=橙，unknownBase=中性） */
+.builtin-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  border-radius: var(--radius-md);
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+
+/* 内置版在用户保存之后被改过：橙色警示，比 danger 低一档饱和度 */
+.builtin-notice.tone-outdated {
+  border: 1px solid var(--border-warning);
+  background: color-mix(in srgb, var(--text-warning) 9%, transparent);
+  color: var(--text-warning);
+}
+
+/* 基线来源未知：不是确定性问题，用中性色，避免与真正的「落后」混淆 */
+.builtin-notice.tone-unknown {
+  border: 1px solid var(--glass-border);
+  background: var(--glass-bg-light);
+  color: var(--text-muted);
+}
+
+.notice-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.notice-toggle {
+  flex-shrink: 0;
+  font-size: 0.8rem;
+  padding: 3px 10px;
+  border-radius: var(--radius-md);
+  /* 继承提示条语义色，橙/中性两套不用各写一份 */
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  transition: background var(--transition-fast);
+}
+
+.notice-toggle:hover,
+.notice-toggle.active {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+
+/* 并排对照区：两栏等宽，各自独立滚动，与编辑器分享剩余高度 */
+.compare-panel {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  flex: 1;
+  min-height: 0;
+}
+
+.compare-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-md);
+  background: var(--glass-bg-light);
+  overflow: hidden;
+}
+
+.compare-col-title {
+  padding: 6px 10px;
+  font-size: 0.7333rem;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--glass-border);
+  white-space: nowrap;
+}
+
+.compare-body {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: var(--code-font-size);
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-main);
 }
 
 .prompts-editor {

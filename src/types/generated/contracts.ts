@@ -434,6 +434,11 @@ optional: boolean,
  */
 customized: boolean,
 /**
+ * 自定义版相对内置出厂版的状态，取值与 `BuiltinPromptState::as_str` 一致：
+ * "notCustomized" / "upToDate" / "outdated" / "unknownBase" / "notApplicable"
+ */
+builtinState: string,
+/**
  * 当前生效版（磁盘版或内置版）的字符数
  */
 sizeChars: number,
@@ -454,7 +459,11 @@ currentContent: string,
 /**
  * 内置出厂版原文（"恢复默认"的预览参照）
  */
-embeddedContent: string, customized: boolean, };
+embeddedContent: string, customized: boolean,
+/**
+ * 自定义版相对内置出厂版的状态（取值口径同 `PromptMeta::builtin_state`）
+ */
+builtinState: string, };
 
 export type ToolMeta = { name: string,
 /**

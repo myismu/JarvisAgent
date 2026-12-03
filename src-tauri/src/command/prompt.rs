@@ -6,15 +6,19 @@
 //! ## 架构（见 doc/提示词磁盘化-可视化编辑方案.md）
 //! - 内置版：`include_str!` 编译期嵌进 exe（出厂默认，兜底）；
 //! - 用户版：`data/prompts/<path>` 磁盘覆盖层，**懒落盘**——只有点保存才写；
-//! - 恢复默认 = 删磁盘文件；列表以代码内 `PROMPT_FILES` 注册表为准，不扫描目录。
+//! - 恢复默认 = 删磁盘文件；列表以代码内 `PROMPT_FILES` 注册表为准，不扫描目录；
+//! - 基线：用户点保存时记下「当时的内置版指纹」（`data/prompts/.baseline.json`），
+//!   之后只比对一次`当前内置指纹 vs 基线指纹`即可判定自定义版是否落后于出厂默认，
+//!   结果由 DTO 的 `builtinState` 字段下发（取值见 `BuiltinPromptState::as_str`）。
 //!
 //! ## 依赖
 //! - Internal: `core::agent::prompts`（注册表 + resolve + 组装）
 //! - External: 无（直接 std::fs）
 
 use crate::core::agent::prompts::{
-    embedded_prompt, get_system_prompt, has_disk_override, is_registered_prompt, prompt_disk_dir,
-    resolve_prompt, PromptCategory, PromptFileMeta, PROMPT_FILES,
+    builtin_fingerprint, builtin_prompt_state, embedded_prompt, get_system_prompt,
+    has_disk_override, is_registered_prompt, prompt_disk_dir, remove_baseline_entry,
+    resolve_prompt, write_baseline_entry, PromptCategory, PromptFileMeta, PROMPT_FILES,
 };
 use crate::infra::types::error::CommandError;
 use serde::Serialize;
@@ -35,6 +39,9 @@ pub struct PromptMeta {
     pub optional: bool,
     /// 磁盘上是否有用户自定义版
     pub customized: bool,
+    /// 自定义版相对内置出厂版的状态，取值与 `BuiltinPromptState::as_str` 一致：
+    /// "notCustomized" / "upToDate" / "outdated" / "unknownBase" / "notApplicable"
+    pub builtin_state: String,
     /// 当前生效版（磁盘版或内置版）的字符数
     pub size_chars: usize,
     /// 仅 os 分类有意义：是否为当前编译平台（UI 标注"本机"）
@@ -57,6 +64,8 @@ pub struct PromptDetail {
     /// 内置出厂版原文（"恢复默认"的预览参照）
     pub embedded_content: String,
     pub customized: bool,
+    /// 自定义版相对内置出厂版的状态（取值口径同 `PromptMeta::builtin_state`）
+    pub builtin_state: String,
 }
 
 /// os 分类的"本机"标注：path 里的平台段与编译目标一致才算激活。
@@ -92,6 +101,7 @@ pub async fn list_prompts() -> Result<Vec<PromptMeta>, CommandError> {
                 goes_into_system: meta.goes_into_system,
                 optional: meta.optional,
                 customized: has_disk_override(meta.path),
+                builtin_state: builtin_prompt_state(meta.path).as_str().to_string(),
                 size_chars: char_len(&current),
                 is_platform_active: is_platform_active(meta),
             }
@@ -116,6 +126,7 @@ pub async fn get_prompt_detail(path: String) -> Result<PromptDetail, CommandErro
         current_content: resolve_prompt(meta.path).into_owned(),
         embedded_content: embedded_prompt(meta.path).to_string(),
         customized,
+        builtin_state: builtin_prompt_state(meta.path).as_str().to_string(),
     })
 }
 
@@ -141,6 +152,11 @@ pub async fn save_prompt(path: String, content: String) -> Result<(), CommandErr
     }
     std::fs::write(&target, content)
         .map_err(|e| CommandError::internal(format!("写入失败：{}", e)))?;
+    // 记基线：把「此刻的内置版指纹」写进基线表，之后才能判定这份自定义版
+    // 是否落后于出厂默认（保存时是照着这一版内置内容改的）。
+    // 注意基线属于辅助元数据，`write_baseline_entry` 内部已把全部失败降级为
+    // stderr 告警（不返回 Result），所以它绝不可能让已成功的保存变成失败。
+    write_baseline_entry(&path, &builtin_fingerprint(&path));
     println!("[PROMPT] 用户自定义提示词已保存：{}", path);
     Ok(())
 }
@@ -157,10 +173,18 @@ pub async fn reset_prompt(path: String) -> Result<(), CommandError> {
     let target = prompt_disk_dir().join(&path);
     match std::fs::remove_file(&target) {
         Ok(()) => {
+            // 覆盖文件已删 → 同步删掉基线项。基线的生命周期与覆盖文件完全绑定，
+            // 留着就是一条指向不存在自定义版的孤儿记录（下次保存会重新写入）。
+            remove_baseline_entry(&path);
             println!("[PROMPT] 提示词已恢复出厂默认：{}", path);
             Ok(())
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        // 本来就没有磁盘覆盖：仍然清一次基线项，兜住「历史残留 / 用户手工删了文件」
+        // 的情况，保持基线表里不留孤儿项；删除本身算成功（已是出厂默认）。
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            remove_baseline_entry(&path);
+            Ok(())
+        }
         Err(e) => Err(CommandError::internal(format!("删除失败：{}", e))),
     }
 }
