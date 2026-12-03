@@ -286,6 +286,7 @@ pub fn run() {
             command::background::list_subagent_trace_events,
             command::background::cancel_subagent_run,
             command::background::get_session_todos,
+            command::background::dismiss_todo_group,
             command::session::compact_conversation,
             command::session::is_session_compacting,
             command::session::get_session_thinking,

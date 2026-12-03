@@ -11,13 +11,20 @@
 -->
 <script setup lang="ts">
 import { computed, ref } from 'vue';
+import { dismissTodoGroup } from '../../api';
+import { showToast } from '../../composables/useToast';
 import { useAgentStore } from '../../stores/agent';
+import { useSessionStore } from '../../stores/session';
 import type { TodoGroup, TodoItem } from '../../types';
+import { extractCommandErrorMessage } from '../../utils/commandError';
 
 const agent = useAgentStore();
+const session = useSessionStore();
 const expanded = ref(false);
 // 已完成组默认折叠；单独记录展开状态，避免用户点开后又被收回去
 const expandedGroups = ref<Record<string, boolean>>({});
+// 记录正在关闭中的已完成分组 ID，防止用户连点触发重复 IPC 调用
+const dismissingGroupIds = ref<Set<string>>(new Set());
 
 const groups = computed(() => agent.currentTodoGroups);
 const todos = computed(() => agent.currentTodos);
@@ -59,6 +66,43 @@ const isGroupDone = (group: TodoGroup) =>
 
 const toggleGroup = (id: string) => {
   expandedGroups.value = { ...expandedGroups.value, [id]: !expandedGroups.value[id] };
+};
+
+/**
+ * 关闭已完成的内存态清单组（后端同步从 SessionContext.todos 移除，不触碰数据库）。
+ *
+ * 只有整组全部完成的清单才会展示关闭按钮；若后端因并发状态变化拒绝关闭，弹出错误提示。
+ */
+const handleDismissGroup = async (groupId: string) => {
+  const sessionId = session.activeSessionId;
+  if (!sessionId || dismissingGroupIds.value.has(groupId)) return;
+
+  const nextPending = new Set(dismissingGroupIds.value);
+  nextPending.add(groupId);
+  dismissingGroupIds.value = nextPending;
+
+  try {
+    const nextGroups = await dismissTodoGroup(sessionId, groupId);
+    agent.todoGroupsBySession = {
+      ...agent.todoGroupsBySession,
+      [sessionId]: nextGroups,
+    };
+    if (Object.prototype.hasOwnProperty.call(expandedGroups.value, groupId)) {
+      const nextExpanded = { ...expandedGroups.value };
+      delete nextExpanded[groupId];
+      expandedGroups.value = nextExpanded;
+    }
+    // 全部清单均已关闭时自动复位下拉展开态，避免后续出现新清单时意外直接展开
+    if (nextGroups.length === 0) {
+      expanded.value = false;
+    }
+  } catch (err) {
+    showToast(extractCommandErrorMessage(err), 'error');
+  } finally {
+    const donePending = new Set(dismissingGroupIds.value);
+    donePending.delete(groupId);
+    dismissingGroupIds.value = donePending;
+  }
 };
 
 const todoLabel = (todo: TodoItem): string =>
@@ -122,6 +166,30 @@ const progressText = computed(() => {
               >
                 <polyline points="9 18 15 12 9 6"></polyline>
               </svg>
+              <!-- 仅对已完成的内存态清单组提供关闭按钮；@click.stop 阻止触发整行折叠切换 -->
+              <button
+                v-if="isGroupDone(group)"
+                type="button"
+                class="todo-group-close"
+                :disabled="dismissingGroupIds.has(group.id)"
+                title="关闭已完成清单"
+                aria-label="关闭已完成清单"
+                @click.stop="handleDismissGroup(group.id)"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  width="10"
+                  height="10"
+                  stroke="currentColor"
+                  stroke-width="2.4"
+                  stroke-linecap="round"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <line x1="18" y1="6" x2="6" y2="18"></line>
+                  <line x1="6" y1="6" x2="18" y2="18"></line>
+                </svg>
+              </button>
             </div>
             <template v-if="!isGroupDone(group) || expandedGroups[group.id]">
               <div
@@ -280,6 +348,29 @@ const progressText = computed(() => {
 .todo-group-summary { margin-left: auto; font-variant-numeric: tabular-nums; }
 .todo-group-chevron { transition: transform 0.2s; flex-shrink: 0; }
 .todo-group-chevron.open { transform: rotate(90deg); }
+.todo-group-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+.todo-group-close:hover:not(:disabled) {
+  background: var(--glass-bg-light);
+  color: var(--text-main);
+}
+.todo-group-close:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 .todo-item-progress {
   margin-left: auto;
   color: var(--text-muted);

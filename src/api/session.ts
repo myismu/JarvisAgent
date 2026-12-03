@@ -92,6 +92,8 @@ export const prepareResumeAgentRun = (runId: string) =>
   invokeTyped("prepare_resume_agent_run", { runId });
 export const getSessionTodos = (sessionId: string) =>
   invokeTyped("get_session_todos", { sessionId });
+export const dismissTodoGroup = (sessionId: string, groupId: string) =>
+  invokeTyped("dismiss_todo_group", { sessionId, groupId });
 export const getSubagentRuns = (sessionId?: string | null) =>
   invokeTyped("get_subagent_runs", { sessionId });
 export const listSubagents = (sessionId: string | null) =>

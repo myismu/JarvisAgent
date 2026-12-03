@@ -229,6 +229,7 @@ export interface CommandMap {
   };
   prepare_resume_agent_run: { args: { runId: string }; result: ResumeAgentRunPlan };
   get_session_todos: { args: { sessionId: string }; result: TodoGroup[] };
+  dismiss_todo_group: { args: { sessionId: string; groupId: string }; result: TodoGroup[] };
   get_subagent_runs: { args: { sessionId?: string | null }; result: SubAgentRun[] };
   list_subagents: { args: { sessionId: string | null }; result: SubAgentRun[] };
   list_subagent_trace_runs: { args: { sessionId: string }; result: SubAgentTraceRunSummary[] };

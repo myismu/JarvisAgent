@@ -169,7 +169,8 @@ pub async fn update_task_status(
     emit_todo_update(app, session_id, &groups);
 }
 
-fn emit_todo_update(app: &tauri::AppHandle, session_id: &str, groups: &[TodoGroup]) {
+/// 向前端广播最新的会话待办分组快照（统一走 `todo-update` 事件，供工具、调度器与关闭命令共用）。
+pub(crate) fn emit_todo_update(app: &tauri::AppHandle, session_id: &str, groups: &[TodoGroup]) {
     let flat: Vec<TodoItem> = groups
         .iter()
         .flat_map(|group| group.items.iter().cloned())
