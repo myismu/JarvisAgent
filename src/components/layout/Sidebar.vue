@@ -17,6 +17,7 @@ import { useSessionSidebar } from '../../composables/sidebar/useSessionSidebar';
 import { usePreferences } from '../../composables/usePreferences';
 import type { ProjectMeta, SessionMeta } from '../../types';
 import ConfirmModal from '../common/ConfirmModal.vue';
+import CollapseDrawer from '../common/CollapseDrawer.vue';
 import StatusIndicator from '../common/StatusIndicator.vue';
 import GitHubCloneModal from '../git/GitHubCloneModal.vue';
 import SidebarMemoryMenu from './SidebarMemoryMenu.vue';
@@ -307,7 +308,8 @@ defineExpose({
             <span class="eyebrow-count">{{ projects.length }}</span>
           </div>
 
-          <div v-if="!projectsSectionCollapsed" class="projects-group-body">
+          <CollapseDrawer>
+            <div v-if="!projectsSectionCollapsed" class="projects-group-body">
             <!-- 每个项目独占 .project-block：展开多条会话向下滚动时，项目标题行吸顶在「项目」眉标正下方 -->
             <div v-for="group in projectSessions" :key="group.project.id" class="project-block">
               <div class="project-sticky-wrap">
@@ -375,7 +377,7 @@ defineExpose({
                   </button>
                 </div>
               </div>
-              <Transition name="project-expand">
+              <CollapseDrawer>
                 <ul v-if="!collapsedProjects.has(group.project.id)" class="session-list project-session-list">
                   <li
                     v-for="session in group.sessions"
@@ -426,9 +428,10 @@ defineExpose({
                   </div>
                 </li>
               </ul>
-              </Transition>
+              </CollapseDrawer>
             </div>
           </div>
+          </CollapseDrawer>
         </section>
 
         <!-- 独立会话分区：上方带分隔线与项目区隔，滚动至此区时「独立会话」眉标自然接管吸顶 -->
@@ -443,7 +446,8 @@ defineExpose({
             <span class="eyebrow-label">{{ t('sidebar.standaloneSessions') }}</span>
             <span class="eyebrow-count">{{ standaloneSessions.length }}</span>
           </div>
-          <ul v-if="!standaloneCollapsed && standaloneSessions.length > 0" class="session-list standalone-session-list">
+          <CollapseDrawer>
+            <ul v-if="!standaloneCollapsed && standaloneSessions.length > 0" class="session-list standalone-session-list">
             <li
               v-for="session in standaloneSessions"
               :key="session.id"
@@ -493,6 +497,7 @@ defineExpose({
               </div>
             </li>
           </ul>
+          </CollapseDrawer>
         </section>
       </div>
       </div>
@@ -814,7 +819,7 @@ body.dark-mode .project-header {
 
 .project-chevron {
   flex-shrink: 0;
-  transition: transform 0.2s ease;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .project-chevron.collapsed {
@@ -961,17 +966,6 @@ body.dark-mode .project-header {
   margin-left: 20px;
   border-left: 1px solid var(--glass-border-subtle);
   padding-left: 12px;
-}
-
-.project-expand-enter-active,
-.project-expand-leave-active {
-  transition: opacity 0.3s ease, transform 0.3s ease;
-  transform-origin: top;
-}
-.project-expand-enter-from,
-.project-expand-leave-to {
-  opacity: 0;
-  transform: translateY(-10px);
 }
 
 .project-new-session-item {
