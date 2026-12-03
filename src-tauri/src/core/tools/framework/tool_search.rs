@@ -817,9 +817,9 @@ mod tests {
                     work_mode
                 );
             }
-            if probe("ProposePlan") {
+            if probe("SwitchWorkMode") {
                 assert!(
-                    names.iter().any(|n| n == "ProposePlan"),
+                    names.iter().any(|n| n == "SwitchWorkMode"),
                     "mode={}",
                     work_mode
                 );

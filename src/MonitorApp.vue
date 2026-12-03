@@ -33,7 +33,6 @@ const {
   initListeners,
   disposeListeners,
   loadSubAgentRunsFromBackend,
-  loadPlanDocumentsFromBackend,
   loadAgentRunsFromBackend,
   loadAgentRunEventsFromBackend,
   loadContextSnapshotFromBackend,
@@ -71,7 +70,6 @@ const hydrateMonitorState = async (targetSessionId?: string | null) => {
 
   await Promise.all([
     loadSubAgentRunsFromBackend(activeSessionId),
-    loadPlanDocumentsFromBackend(activeSessionId),
     loadAgentRunsFromBackend(activeSessionId, { refreshHistory: false }),
     loadAgentRunEventsFromBackend(activeSessionId),
     loadContextSnapshotFromBackend(activeSessionId),

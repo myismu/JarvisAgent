@@ -167,11 +167,6 @@ struct PipelineState {
     reflection_mode: String,
     total_reflections: usize,
     consecutive_reflection_nos: usize,
-    /// Plan 看门狗：plan 模式下连续未提交 ProposePlan 的**轮数**。
-    ///
-    /// 按轮计分，不按工具调用次数：一轮里并行读多少文件都只 +1。
-    /// 提交方案或切出 plan 模式即清零。
-    plan_total_loops_without_plan: usize,
     /// 本轮因上游失联（流内空闲超时）而中断时的原因说明。
     /// Some 表示属于"运行被打断"，收尾时必须保留现场、不得截断历史。
     interrupted_reason: Option<String>,

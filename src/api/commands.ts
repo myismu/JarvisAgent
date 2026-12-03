@@ -87,7 +87,6 @@ import type {
   PagedSessionMessages,
   Patch,
   PermissionStateView,
-  PlanDocument,
   ProjectMeta,
   PromptDetail,
   PromptMeta,
@@ -229,7 +228,6 @@ export interface CommandMap {
     result: AgentRunLoopEvent[];
   };
   prepare_resume_agent_run: { args: { runId: string }; result: ResumeAgentRunPlan };
-  list_plan_documents: { args: { sessionId: string }; result: PlanDocument[] };
   get_session_todos: { args: { sessionId: string }; result: TodoGroup[] };
   get_subagent_runs: { args: { sessionId?: string | null }; result: SubAgentRun[] };
   list_subagents: { args: { sessionId: string | null }; result: SubAgentRun[] };

@@ -873,7 +873,7 @@
       "reflectionSmart": "Smart",
       "reflectionSmartDesc": "Triggers when the model's thinking contains uncertainty keywords (e.g. 'maybe', 'perhaps', 'not sure', 'try'). Balances review effectiveness with token cost — suitable for most scenarios.",
       "reflectionAlways": "Always",
-      "reflectionAlwaysDesc": "Triggers at semantic boundaries: after mutation tools (WriteFile, EditFile, ApplyPatch, DeleteFile, RenameFile, RunCommand, EditNotebook, ProposePlan) or sub-agent completion. Read-only operations are skipped. Most cautious but increases token usage.",
+      "reflectionAlwaysDesc": "Triggers at semantic boundaries: after mutation tools (WriteFile, EditFile, ApplyPatch, DeleteFile, RenameFile, RunCommand, EditNotebook) or sub-agent completion. Read-only operations are skipped. Most cautious but increases token usage.",
       "reflectionOff": "Off",
       "reflectionOffDesc": "Disables reflection entirely — the agent continues directly after tool execution with no result validation. Zero additional token cost.",
       "reflectionModeDesc": "Smart: review when model is uncertain; Always: review after mutations; Off: no review.",

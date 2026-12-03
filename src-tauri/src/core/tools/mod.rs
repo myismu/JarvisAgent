@@ -405,9 +405,15 @@ pub async fn dispatch_tool_call(
             agent_registry.available_types().join(", ")
         ));
     };
-    let read_only = input["read_only"]
-        .as_bool()
-        .unwrap_or(agent.read_only_default);
+    // 规划模式下放行只读子代理探索，但在后端执行层硬性覆写 read_only = true，
+    // 忽略模型传入的 false，并与子代理内层 tool_batch 的 work_mode="plan" 形成双重只读保障。
+    let read_only = if work_mode == "plan" {
+        true
+    } else {
+        input["read_only"]
+            .as_bool()
+            .unwrap_or(agent.read_only_default)
+    };
     let task_id = input["task_id"].as_i64().map(|id| id as i32);
     let label = input["description"].as_str().map(|value| value.to_string());
     let model_override = input["model"]
@@ -573,13 +579,6 @@ pub async fn dispatch_core_tool(
             agent_tools::ask_user(app, input, session_id).await
         }
 
-        // 方案审批工具（提交后 LLM 自行决定结束 loop）
-        "ProposePlan" => {
-            return framework::ToolCallResult::ok(
-                agent_tools::propose_plan(app, input, session_id).await,
-            );
-        }
-
         // 工作模式切换
         "SwitchWorkMode" => agent_tools::switch_work_mode(app, input, session_id).await,
 
@@ -715,8 +714,8 @@ pub fn mode_block_message(name: &str, intent: &str, work_mode: &str) -> Option<S
         name,
         match work_mode {
             "plan" => {
-                "规划模式下只能探索代码和提交方案：改文件、跑写命令、派子代理、改工作目录都被禁用。\
-                 请先用 ProposePlan 提交方案；确实需要直接改动，请先切换到编辑模式。"
+                "规划模式下只能只读探索代码和在正文与用户对齐方案：改文件、跑写命令与批量写调度器（RunSubagentsSequentially）均被禁用。\
+                 探索阶段可使用只读子代理（RunSubagent，系统强制只读）；确认执行后请先用 SwitchWorkMode 切换到编辑模式。"
             }
             _ => "当前意图下只能使用只读工具。",
         }
@@ -740,23 +739,18 @@ mod write_guard_tests {
 
     #[test]
     fn plan_mode_blocks_write_tools() {
-        // 规划模式只允许探索 + 提方案，写操作必须在编辑模式里做
+        // 规划模式只允许只读探索与正文对齐方案，写操作必须在编辑模式里做
         assert!(should_block_write_tool("WriteFile", "ACTION", "plan"));
         assert!(should_block_write_tool("RunCommand", "ACTION", "plan"));
         assert!(!should_block_write_tool("ReadFile", "ACTION", "plan"));
-        assert!(!should_block_write_tool("ProposePlan", "ACTION", "plan"));
-        // 任务编排（写的是会话自己的任务列表，不碰用户代码）在规划模式里要留着：
-        // 规划模式的产物之一就是任务分解
         assert!(!should_block_write_tool("CreateTask", "ACTION", "plan"));
     }
 
     #[test]
-    fn plan_mode_blocks_subagent_paths() {
-        // 这两个都不在 WRITE_TOOLS 里，但都绕得过它：
-        // 子代理内层固定 edit 模式（能写文件）、调度器派子代理时 read_only 恒为 false。
-        // 规划模式下必须一起收走。
-        // （SetWorkspace 已随工具退役移出名单，见 system_tools/mod.rs 模块注释）
-        assert!(should_block_write_tool("RunSubagent", "ACTION", "plan"));
+    fn plan_mode_allows_readonly_subagent_and_blocks_write_scheduler() {
+        // 规划模式放行 RunSubagent（执行层强制 read_only=true，内层 tool_batch 传 work_mode="plan"），
+        // 但继续拦截批量写调度器 RunSubagentsSequentially。
+        assert!(!should_block_write_tool("RunSubagent", "ACTION", "plan"));
         assert!(should_block_write_tool(
             "RunSubagentsSequentially",
             "ACTION",
@@ -766,12 +760,13 @@ mod write_guard_tests {
 
     #[test]
     fn mode_block_message_only_fires_when_blocked() {
-        assert!(mode_block_message("RunSubagent", "ACTION", "plan").is_some());
+        assert!(mode_block_message("RunSubagentsSequentially", "ACTION", "plan").is_some());
+        assert!(mode_block_message("RunSubagent", "ACTION", "plan").is_none());
         assert!(mode_block_message("RunSubagent", "ACTION", "edit").is_none());
-        // 文案要让模型知道"别换写法重试"，而不是只说不可用
+        // 文案要明确告知限制和切换方式
         let msg = mode_block_message("WriteFile", "ACTION", "plan").unwrap();
-        assert!(msg.contains("派子代理"));
-        assert!(msg.contains("ProposePlan"));
+        assert!(msg.contains("SwitchWorkMode"));
+        assert!(!msg.contains("ProposePlan"));
     }
 
     /// 合并 StartBackgroundCommand 后的入参级禁令（2026-11-20）：
@@ -845,32 +840,50 @@ mod write_guard_tests {
         );
     }
 
-    /// 目标行为锁：规划模式看不见 RunSubagent，编辑模式找得到。
-    ///
-    /// 「看不见」由两条一起保证：它不在恒定的 tools 参数里（按需工具），
-    /// 且按需目录按 `is_available` 过滤（PLAN_BLOCKED_EXTRA）。
+    /// 目标行为锁：规划模式放行只读探索子代理 RunSubagent，但隐藏批量写调度器 RunSubagentsSequentially。
     #[test]
-    fn plan_mode_hides_run_subagent_edit_mode_exposes_it() {
+    fn plan_mode_exposes_run_subagent_and_hides_write_scheduler() {
         let registry = framework::registry::ToolRegistry::global();
-        let def = registry.get("RunSubagent").expect("RunSubagent 必须已注册");
+        let run_sub = registry.get("RunSubagent").expect("RunSubagent 必须已注册");
+        let scheduler = registry
+            .get("RunSubagentsSequentially")
+            .expect("RunSubagentsSequentially 必须已注册");
 
         assert!(
-            !framework::registry::ToolRegistry::is_available(
-                def,
+            framework::registry::ToolRegistry::is_available(
+                run_sub,
                 "PROJECT_ACTION",
                 "plan",
                 &ToolFilter::allow_all()
             ),
-            "规划模式下 RunSubagent 必须不可用（否则子代理内层 edit 模式=写保护旁路）"
+            "规划模式下 RunSubagent 应可用（由执行层强制只读）"
+        );
+        assert!(
+            !framework::registry::ToolRegistry::is_available(
+                scheduler,
+                "PROJECT_ACTION",
+                "plan",
+                &ToolFilter::allow_all()
+            ),
+            "规划模式下批量写调度器 RunSubagentsSequentially 必须不可用"
         );
         assert!(
             framework::registry::ToolRegistry::is_available(
-                def,
+                run_sub,
                 "PROJECT_ACTION",
                 "edit",
                 &ToolFilter::allow_all()
             ),
-            "编辑模式下必须可用，否则这个工具等于被删了"
+            "编辑模式下 RunSubagent 必须可用"
+        );
+        assert!(
+            framework::registry::ToolRegistry::is_available(
+                scheduler,
+                "PROJECT_ACTION",
+                "edit",
+                &ToolFilter::allow_all()
+            ),
+            "编辑模式下 RunSubagentsSequentially 必须可用"
         );
 
         let plan_list = framework::tool_search::get_deferred_tool_list(
@@ -879,8 +892,12 @@ mod write_guard_tests {
             &ToolFilter::allow_all(),
         );
         assert!(
-            !plan_list.iter().any(|(n, _)| n == "RunSubagent"),
-            "规划模式的按需工具目录里不得出现 RunSubagent"
+            plan_list.iter().any(|(n, _)| n == "RunSubagent"),
+            "规划模式的按需工具目录应暴露只读探索子代理 RunSubagent"
+        );
+        assert!(
+            !plan_list.iter().any(|(n, _)| n == "RunSubagentsSequentially"),
+            "规划模式的按需工具目录不得出现批量写调度器 RunSubagentsSequentially"
         );
         let edit_list = framework::tool_search::get_deferred_tool_list(
             "PROJECT_ACTION",
@@ -889,7 +906,7 @@ mod write_guard_tests {
         );
         assert!(
             edit_list.iter().any(|(n, _)| n == "RunSubagent"),
-            "编辑模式的按需工具目录里必须有 RunSubagent，否则模型永远发现不了它"
+            "编辑模式的按需工具目录里必须有 RunSubagent"
         );
     }
 }

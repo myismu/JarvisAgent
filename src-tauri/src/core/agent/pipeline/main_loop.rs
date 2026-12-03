@@ -582,83 +582,6 @@ impl PipelineState {
                     self.final_answer = std::mem::take(&mut current_thinking_this_turn);
                 }
 
-                // 第3层防御：响应后置拦截 — 仅在 Edit/Plan 模式下检测 LLM 是否绕过 ProposePlan
-                // tool_results 为空说明 LLM 没用任何工具，纯文本输出了方案
-                let work_mode = self.ctx.agent_work_mode.lock().await.clone();
-                if (work_mode == "edit" || work_mode == "plan")
-                    && crate::core::complex_task::detect_plan_in_text(&self.final_answer)
-                {
-                    println!("[JARVIS] 响应后置拦截：检测到正文中的计划内容，重定向到 ProposePlan");
-                    let _ = self.app.emit(
-                        "chat-stream",
-                        crate::infra::types::events::ChatStreamEvent {
-                            content: "\n> **[方案重定向]** 检测到计划性内容，正在重定向到方案审批流程。\n"
-                                .to_string(),
-                            session_id: self.sid.clone(),
-                            loop_count: Some(self.total_loop_count + 1),
-                            is_sub_agent: None,
-                            seq: crate::infra::types::events::next_timeline_seq(),
-                        },
-                    );
-
-                    let redirect_msg = if work_mode == "plan" {
-                        format!(
-                            "【系统拦截通知】\n\
-                            你当前处于规划模式，必须通过 ProposePlan 工具提交方案，不能在正文中直接输出计划内容。\n\
-                            \n\
-                            请调用 ProposePlan 工具，将你刚才的计划内容作为 content 参数提交。\n\
-                            \n\
-                            你刚才输出的内容摘要：\n{}",
-                            self.final_answer.chars().take(500).collect::<String>()
-                        )
-                    } else {
-                        format!(
-                            "【系统拦截通知】\n\
-                            你刚才在回复正文中输出了计划/步骤/方案内容，这违反了规则。\n\
-                            计划必须通过 ProposePlan 工具提交到审批面板，不能写在正文里。\n\
-                            \n\
-                            请立即执行以下操作：\n\
-                            1. 如果当前不在 Plan 模式，先调用 SwitchWorkMode(mode=\"plan\") 切换\n\
-                            2. 调用 ProposePlan 工具，将你刚才的计划内容作为 content 参数提交\n\
-                            3. 等待用户审批\n\
-                            \n\
-                            你刚才输出的内容摘要：\n{}",
-                            self.final_answer.chars().take(500).collect::<String>()
-                        )
-                    };
-
-                    {
-                        let mut session = self.ctx.memory.lock().await;
-                        // `Inject`：正文是"请调用 ProposePlan 工具…"的动作要求。
-                        // 标成 `internal` 时它送不到模型，于是模型在同一上下文下反复
-                        // 输出同样的计划正文 —— 看门狗只是把死循环变成"有限次后失败"。
-                        append_message(
-                            &mut session,
-                            Message::User {
-                                content: Content::Single(redirect_msg),
-                            },
-                            MessageSource::Inject,
-                        );
-                    }
-
-                    // ⚠️ 关键修复（2026-09-19）：看门狗必须在这条「无工具 + 计划正文」
-                    // 路径上也被评估。旧实现只挂在工具执行分支，而拦截死循环走的正是
-                    // 无工具分支 —— 计数器永远停在 0，看门狗结构性失效，只能靠用户手点
-                    // 取消脱困。
-                    if self.update_plan_watchdog(&work_mode, &[]) {
-                        println!(
-                            "[JARVIS] Plan 看门狗触发（拦截路径）：loops_without_plan={}",
-                            self.plan_total_loops_without_plan
-                        );
-                        self.handle_plan_watchdog_summary().await;
-                        break;
-                    }
-
-                    self.loop_count += 1;
-                    self.total_loop_count += 1;
-                    continue;
-                }
-
                 // 本轮（无工具 = 最终回复）整轮 fallback 落库。
                 //
                 // ⚠️ 正常路径不靠这里：步骤 9 的 `store_assistant_response` 之后，
@@ -888,19 +811,6 @@ impl PipelineState {
                         reason.as_deref(),
                         suggestion.as_deref(),
                     );
-                }
-
-                // B3 Plan 看门狗：仅 plan 模式；连续 20 轮未提交 ProposePlan 时，
-                // 先做一次缓存友好的 LLM 进度小结，再强制停下交还决策权。
-                // 传 tool_calls（含参数 JSON）而非纯名字列表：喂狗判定要解包 ExecuteTool 包装。
-                let current_mode_after = self.ctx.agent_work_mode.lock().await.clone();
-                if self.update_plan_watchdog(&current_mode_after, &tool_calls) {
-                    println!(
-                        "[JARVIS] Plan 看门狗触发：loops_without_plan={}",
-                        self.plan_total_loops_without_plan
-                    );
-                    self.handle_plan_watchdog_summary().await;
-                    break;
                 }
             }
             self.loop_count += 1;

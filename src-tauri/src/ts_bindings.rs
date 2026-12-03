@@ -91,16 +91,14 @@ use crate::infra::types::events::{
     BackgroundFailedEvent, BgCompactingChangedEvent, ChatContentEvent, ChatStreamEvent,
     ChatThinkingEvent, ChatToolDebugEvent, ChatToolStartEvent, ChatTurnEndEvent,
     ChatTurnStartEvent, CheckpointCreatedEvent, FileDiffView, McpServerStatusEvent,
-    MemoryUpdatedEvent, PermissionRequestEvent, PermissionResolvedEvent, PlanProposalEvent,
-    PlanProposalStreamEvent, ResolveUserQuestionResult, SessionAllowancesChangedEvent,
-    SessionMessagesChangedEvent, SessionThinkingModeChangedEvent, SnapshotCreatedEvent,
-    SubagentTraceUpdatedEvent, TodoUpdateEvent, UserQuestionAnswerItem, UserQuestionItem,
-    UserQuestionOption, UserQuestionRequestEvent, UserQuestionResolvedEvent,
+    MemoryUpdatedEvent, PermissionRequestEvent, PermissionResolvedEvent, ResolveUserQuestionResult,
+    SessionAllowancesChangedEvent, SessionMessagesChangedEvent, SessionThinkingModeChangedEvent,
+    SnapshotCreatedEvent, SubagentTraceUpdatedEvent, TodoUpdateEvent, UserQuestionAnswerItem,
+    UserQuestionItem, UserQuestionOption, UserQuestionRequestEvent, UserQuestionResolvedEvent,
 };
 use crate::infra::types::models::{
-    CacheHitPoint, ContextSectionSnapshot, InterruptKind, JarvisResult, PlanDocument, PlanTask,
-    SessionContextSnapshot, SkillDetail, SkillMeta, Task, TaskStatus, TodoGroup, TodoItem,
-    TodoProgress, TodoStatus,
+    CacheHitPoint, ContextSectionSnapshot, InterruptKind, JarvisResult, SessionContextSnapshot,
+    SkillDetail, SkillMeta, Task, TaskStatus, TodoGroup, TodoItem, TodoProgress, TodoStatus,
 };
 
 /// 统一渲染所有纳入契约守卫的 TypeScript 类型定义（固定 LF 换行）。
@@ -160,9 +158,7 @@ fn render_contracts_ts() -> String {
         HistoryTurnSnapshot::decl(),
         SessionMessage::decl(),
         PagedSessionMessages::decl(),
-        // 方案、待办与任务契约（infra/types/models.rs）
-        PlanTask::decl(),
-        PlanDocument::decl(),
+        // 待办与任务契约（infra/types/models.rs）
         TodoStatus::decl(),
         TodoProgress::decl(),
         TodoItem::decl(),
@@ -226,8 +222,6 @@ fn render_contracts_ts() -> String {
         AgentStepEvent::decl(),
         PermissionRequestEvent::decl(),
         PermissionResolvedEvent::decl(),
-        PlanProposalEvent::decl(),
-        PlanProposalStreamEvent::decl(),
         ApprovalModeChangedEvent::decl(),
         AgentReadOnlyChangedEvent::decl(),
         AgentWorkModeChangedEvent::decl(),

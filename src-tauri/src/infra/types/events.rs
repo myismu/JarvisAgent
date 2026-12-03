@@ -7,7 +7,7 @@
 //! ## Key Exports
 //! - 对话与流式事件：`ChatTurnStartEvent`、`ChatTurnEndEvent`、`ChatContentEvent`、`ChatThinkingEvent`、`ChatStreamEvent`、`ChatToolStartEvent`、`ChatToolDebugEvent`
 //! - 执行步骤事件：`AgentStepEvent`（`#[serde(tag = "type")]` 判别联合枚举）
-//! - 治理与权限事件：`PermissionRequestEvent`、`PermissionResolvedEvent`、`PlanProposalEvent`、`PlanProposalStreamEvent`、`ApprovalModeChangedEvent`、`AgentReadOnlyChangedEvent`、`AgentWorkModeChangedEvent`、`SessionAllowancesChangedEvent`
+//! - 治理与权限事件：`PermissionRequestEvent`、`PermissionResolvedEvent`、`ApprovalModeChangedEvent`、`AgentReadOnlyChangedEvent`、`AgentWorkModeChangedEvent`、`SessionAllowancesChangedEvent`
 //! - 会话与系统事件：`SessionThinkingModeChangedEvent`、`SessionMessagesChangedEvent`、`BgCompactingChangedEvent`、`BackgroundFailedEvent`、`CheckpointCreatedEvent`、`SnapshotCreatedEvent`、`MemoryUpdatedEvent`、`SubagentTraceUpdatedEvent`、`TodoUpdateEvent`
 //!
 //! ## Dependencies
@@ -302,24 +302,6 @@ pub struct PermissionResolvedEvent {
     pub session_id: String,
     pub decision: String,
     pub decision_text: String,
-}
-
-/// `plan-proposal`：Agent 提交完整方案文档待用户审批
-#[derive(Debug, Clone, Serialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct PlanProposalEvent {
-    pub id: String,
-    pub title: String,
-    pub content: String,
-    pub session_id: String,
-}
-
-/// `plan-proposal-stream`：方案文档生成期间的流式增量正文
-#[derive(Debug, Clone, Serialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct PlanProposalStreamEvent {
-    pub content: String,
-    pub session_id: String,
 }
 
 /// `approval-mode-changed`：会话权限档位切换

@@ -341,9 +341,8 @@ export async function registerLifecycleEvents(
 
     session.activeSessionId = nextActiveSessionId;
     if (deletedSessionId) {
-      delete perm.planProposals[deletedSessionId];
-      delete perm.planDocumentsBySession[deletedSessionId];
       perm.clearPermissions(deletedSessionId);
+      perm.clearUserQuestions(deletedSessionId);
       agent.agentRuns = Object.fromEntries(
         Object.entries(agent.agentRuns).filter(([, run]) => run.sessionId !== deletedSessionId),
       );
@@ -387,7 +386,6 @@ export async function registerLifecycleEvents(
         }
         await Promise.all([
           loaders.loadSubAgentRunsFromBackend(nextActiveSessionId),
-          loaders.loadPlanDocumentsFromBackend(nextActiveSessionId),
           loaders.loadAgentRunsFromBackend(nextActiveSessionId, { refreshHistory: false }),
           loaders.loadAgentRunEventsFromBackend(nextActiveSessionId),
           loaders.loadContextSnapshotFromBackend(nextActiveSessionId),

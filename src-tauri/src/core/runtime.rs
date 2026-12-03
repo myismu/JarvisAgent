@@ -47,14 +47,6 @@ pub struct ToolDedupeCacheEntry {
     pub suppressed_count: usize,
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct PendingPlanCacheEntry {
-    pub display: String,
-    pub title: String,
-    pub id: String,
-    pub suppressed_count: usize,
-}
-
 #[derive(Clone, Debug)]
 pub struct PendingSnapshotPatch {
     pub run_id: String,
@@ -162,8 +154,8 @@ pub struct SessionContext {
     /// 一个会话可以有多个组（长任务里多轮规划），按来源分两类：
     /// - `todowrite` 产生的组：组内仍有未完成条目时整组落 `session_todo_groups`（v33），
     ///   冷加载时由 `load_session_bootstrap` 回填到本字段；
-    /// - `plan:` 前缀的组：**不落库**，真值是 `session_tasks` 的任务图，冷加载时由
-    ///   `todo_sync::restore_plan_groups` 重投影（双写会造出两份真值）。
+    /// - `tasks`（及历史 `plan:`）组：**不落库**，真值是 `session_tasks` 的任务图，冷加载时由
+    ///   `todo_sync::restore_task_group` 重投影（双写会造出两份真值）。
     ///
     /// 为什么不存 `Vec<TodoItem>`：单层列表只能表达“当前那一份”，要么整体替换（历史丢失），
     /// 要么纯追加（状态更新变成重复条目），两种都不对。
@@ -184,7 +176,6 @@ pub struct SessionContext {
     /// 待用户回复的运行期咨询请求（AskUser 工具挂起通道，纯内存态）
     pub pending_questions: Mutex<HashMap<String, PendingUserQuestion>>,
     pub pending_patches: Mutex<Vec<PendingSnapshotPatch>>,
-    pub pending_plan_state: Mutex<HashMap<String, PendingPlanCacheEntry>>,
     /// 统一去重缓存：category → (key → entry)，替代原先分散的 compact / consolidate / skill / subagent 缓存
     pub dedupe_cache: Mutex<HashMap<String, HashMap<String, ToolDedupeCacheEntry>>>,
     /// 用户类型（"user" / "developer"），只有用户手动切换
@@ -300,7 +291,6 @@ impl SessionContext {
             pending_permissions: Mutex::new(HashMap::new()),
             pending_questions: Mutex::new(HashMap::new()),
             pending_patches: Mutex::new(Vec::new()),
-            pending_plan_state: Mutex::new(HashMap::new()),
             dedupe_cache: Mutex::new(HashMap::new()),
             agent_audience: Mutex::new("developer".to_string()),
             agent_work_mode: Mutex::new("edit".to_string()),
@@ -629,10 +619,10 @@ struct SessionBootstrapData {
     thinking_mode: bool,
     max_context_tokens_override: Option<u32>,
     thinking_effort_override: Option<String>,
-    /// 持久化的待办组（`session_todo_groups`）。不含 plan 组：plan 组由任务图重投影。
+    /// 持久化的待办组（`session_todo_groups`）。不含调度任务组：调度任务组由任务图重投影。
     todo_groups: Vec<TodoGroup>,
-    /// 本会话的任务图（`session_tasks`）。恢复期用它把 plan 组重投影回内存。
-    plan_tasks: Vec<Task>,
+    /// 本会话的任务图（`session_tasks`）。恢复期用它把调度任务组重投影回内存。
+    session_tasks: Vec<Task>,
 }
 
 /// 在阻塞线程池内同步读取配置、历史消息与会话元数据。
@@ -706,8 +696,8 @@ fn load_session_bootstrap(session_id: &str) -> SessionBootstrapData {
         (None, false)
     };
 
-    // 4. 会话待办清单：非 plan 组从 `session_todo_groups` 回填；plan 组不在库里，
-    //    由任务图（`session_tasks`）在装配时重投影（见 `todo_sync::restore_plan_groups`）。
+    // 4. 会话待办清单：普通待办组从 `session_todo_groups` 回填；调度任务组不在库里，
+    //    由任务图（`session_tasks`）在装配时重投影（见 `todo_sync::restore_task_group`）。
     //    恢复失败一律降级为空集合：待办面板少显示几个待办，不该让它连带拖死会话加载。
     let todo_groups = match crate::core::session::resource_repository::load_todo_groups(session_id)
     {
@@ -720,9 +710,7 @@ fn load_session_bootstrap(session_id: &str) -> SessionBootstrapData {
             Vec::new()
         }
     };
-    // 任务图读取失败时 `TaskManager` 内部已降级为空列表（`unwrap_or_default`），
-    // 结果是“恢复不出 plan 组”，与库里本来就没方案任务等价，不会错误地多出条目。
-    let plan_tasks =
+    let session_tasks =
         crate::core::orchestration::tasks::TaskManager::for_session(session_id).get_all_tasks();
 
     SessionBootstrapData {
@@ -735,7 +723,7 @@ fn load_session_bootstrap(session_id: &str) -> SessionBootstrapData {
         max_context_tokens_override,
         thinking_effort_override,
         todo_groups,
-        plan_tasks,
+        session_tasks,
     }
 }
 
@@ -1071,7 +1059,7 @@ impl SessionManager {
                             max_context_tokens_override: None,
                             thinking_effort_override: None,
                             todo_groups: Vec::new(),
-                            plan_tasks: Vec::new(),
+                            session_tasks: Vec::new(),
                         }
                     });
 
@@ -1088,17 +1076,17 @@ impl SessionManager {
             ctx.set_thinking_effort_override(bootstrap.thinking_effort_override);
 
             // 冷加载恢复待办清单：
-            // 1) 先装入持久化的非 plan 组（`todowrite` 产出的清单）；
-            // 2) 再用任务图重投影 plan 组（`plan:` 前缀）——plan 组不落库，任务图是唯一真值；
+            // 1) 先装入持久化的普通待办组（`UpdateTodos` 产出的清单）；
+            // 2) 再用任务图重投影调度任务组（`tasks`）——任务图是唯一真值；
             // 3) 若最终仍有未完成条目，置“从历史恢复”标记，供前端提示用户。
             //
             // 三步在同一把锁内完成：任何外部读取都不可能看到“只装了一半”的清单。
             {
                 let mut groups = ctx.todos.lock().await;
                 groups.extend(bootstrap.todo_groups);
-                crate::core::orchestration::todo_sync::restore_plan_groups(
+                crate::core::orchestration::todo_sync::restore_task_group(
                     &mut groups,
-                    &bootstrap.plan_tasks,
+                    &bootstrap.session_tasks,
                 );
                 let has_open_item = groups.iter().any(|group| {
                     group

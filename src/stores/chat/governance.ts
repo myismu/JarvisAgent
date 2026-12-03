@@ -1,11 +1,10 @@
 /**
- * # governance.ts — 权限审批决策与方案审批续跑动作模块
+ * # governance.ts — 权限审批决策与循环续跑动作模块
  *
- * 承载用户权限审批提交（含循环上限授权续跑）、方案审批决策、方案通过后切模式调度、
- * 方案修改意见回传及续跑消息发送。
+ * 承载用户工具权限审批提交（含循环上限授权续跑）。
  *
  * ## Key Exports
- * - `createChatGovernanceActions()`: 构建权限与方案审批相关 Store actions
+ * - `createChatGovernanceActions()`: 构建权限审批相关 Store actions
  *
  * ## Dependencies
  * - Internal: `@/api`, `@/stores/session`, `@/stores/permission`, `@/utils/agentTurnState`, `@/utils/agentTurnRender`, `./helpers`
@@ -29,7 +28,7 @@ export interface ChatGovernanceDeps {
   ) => Promise<SendToJarvisOutcome | undefined>;
 }
 
-/** 创建权限决策与方案审批流转动作集合 */
+/** 创建权限决策动作集合 */
 export function createChatGovernanceActions(deps: ChatGovernanceDeps) {
   /**
    * 提交权限决策。
@@ -82,75 +81,7 @@ export function createChatGovernanceActions(deps: ChatGovernanceDeps) {
     }
   }
 
-  async function resolvePlan(
-    decision: string,
-    modifiedContent?: string,
-    planDoc?: { id: string; sessionId?: string },
-  ) {
-    const perm = usePermissionStore();
-    const session = useSessionStore();
-    const planId = perm.planProposal?.id || planDoc?.id;
-    const sid = perm.planProposal?.sessionId || planDoc?.sessionId || session.activeSessionId;
-    if (!planId || !sid) return null;
-
-    const result = await resolvePermissionApi({
-      id: planId,
-      sessionId: sid,
-      decision,
-      content: modifiedContent ?? null,
-    });
-    if (sid && perm.planProposals[sid]?.id === planId) {
-      delete perm.planProposals[sid];
-    }
-    return result;
-  }
-
-  async function continueFromApprovedPlan(title: string, _content: string, tasksCreated = false) {
-    // 任务图已由后端在审批动作里建好：续跑只负责切换模式和调度，禁止再 CreateTask
-    const fullMsg = tasksCreated
-      ? [
-          `用户已同意方案「${title}」。任务清单已由系统生成到待办清单，**不要再调用 CreateTask**。`,
-          `严格按以下步骤执行，禁止自己直接执行任务：`,
-          `1. 用 ExecuteTool 执行 SwitchWorkMode(mode="edit", reason="方案已审批通过，切回编辑模式执行")`,
-          `2. 用 ExecuteTool 执行 RunSubagentsSequentially，启动调度器由子 Agent 执行任务`,
-          `3. 调度完成后读取报告，向用户汇报结果`,
-        ].join("\n")
-      : [
-          `用户已同意方案「${title}」。严格按以下步骤执行，禁止自己直接执行任务：`,
-          `1. 用 ExecuteTool 执行 SwitchWorkMode(mode="edit", reason="方案已审批通过，切回编辑模式执行")`,
-          `2. 用 ExecuteTool 执行 CreateTask，批量创建方案中所有任务（传 tasks 数组，含 depends_on 依赖关系）`,
-          `3. 用 ExecuteTool 执行 RunSubagentsSequentially，启动调度器由子 Agent 执行任务`,
-          `4. 调度完成后读取报告，向用户汇报结果`,
-        ].join("\n");
-    return deps.sendToJarvis(
-      fullMsg,
-      undefined,
-      undefined,
-      false,
-      true, // skipRunningCheck — 方案审批续跑是新的用户轮次，不应取消前一轮
-      `已同意方案「${title}」`,
-    );
-  }
-
-  async function requestPlanRevision(title: string, feedback: string) {
-    return deps.sendToJarvis(
-      `用户要求修改方案「${title}」。修改意见：${feedback}\n\n请根据以上意见重新提交一份可审批方案，不要直接执行。`,
-      undefined,
-      undefined,
-      false,
-      true, // skipRunningCheck
-    );
-  }
-
-  async function resumeFromPlan(resumeMessage: string) {
-    return deps.sendToJarvis(resumeMessage);
-  }
-
   return {
     resolvePermission,
-    resolvePlan,
-    continueFromApprovedPlan,
-    requestPlanRevision,
-    resumeFromPlan,
   };
 }

@@ -41,7 +41,7 @@ pub(super) fn tool_def() -> ToolDef {
 }
 
 pub async fn task_create(
-    _app: &tauri::AppHandle,
+    app: &tauri::AppHandle,
     input: &serde_json::Value,
     session_id: &str,
 ) -> framework::ToolCallResult {
@@ -53,8 +53,6 @@ pub async fn task_create(
             );
         }
         let tm = TaskManager::for_session(session_id);
-        // 统一走 TaskManager::create_graph：与“方案审批自动建任务”共用同一套
-        // 1-based 依赖换算，避免两处实现漂移。
         let specs: Vec<TaskSpec> = tasks
             .iter()
             .map(|item| TaskSpec {
@@ -75,6 +73,9 @@ pub async fn task_create(
             })
             .collect();
         let created = tm.create_graph(&specs);
+        if !created.created.is_empty() {
+            crate::core::orchestration::todo_sync::mirror_session_tasks(app, session_id).await;
+        }
         let mut result = serde_json::json!({
             "success": true,
             "created": created.created.len()
@@ -108,16 +109,19 @@ pub async fn task_create(
         owner,
         subagent_type,
     ) {
-        Ok(task) => framework::ToolCallResult::ok(
-            serde_json::json!({
-                "success": true,
-                "task": {
-                    "id": task.id,
-                    "subject": task.subject,
-                }
-            })
-            .to_string(),
-        ),
+        Ok(task) => {
+            crate::core::orchestration::todo_sync::mirror_session_tasks(app, session_id).await;
+            framework::ToolCallResult::ok(
+                serde_json::json!({
+                    "success": true,
+                    "task": {
+                        "id": task.id,
+                        "subject": task.subject,
+                    }
+                })
+                .to_string(),
+            )
+        }
         Err(e) => framework::ToolCallResult::error(
             serde_json::json!({
                 "success": false,

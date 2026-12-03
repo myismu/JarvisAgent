@@ -62,6 +62,9 @@ impl TaskScheduler {
             ready_tasks.len()
         );
 
+        // 确保当前会话的任务图已投影到 TodoPanel，便于用户实时看到调度进度
+        crate::core::orchestration::todo_sync::mirror_session_tasks(app, session_id).await;
+
         // 初始任务列表播报
         {
             let mut lines: Vec<String> = Vec::new();

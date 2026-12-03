@@ -8,7 +8,7 @@
 //! - 取消/中断 → `Interrupted`，与"用户拒绝"区分开
 //!
 //! ## 关键导出
-//! - `resolve_permission()`: 前端提交权限决策，支持方案审批（plan_*）和普通权限
+//! - `resolve_permission()`: 前端提交权限决策（工具确认与循环上限续跑确认）
 //! - `cancel_jarvis()`: 取消当前 Agent 执行，清理所有待处理权限和子 Agent
 
 use crate::core::runtime::SessionManager;
@@ -18,15 +18,12 @@ use crate::infra::types::error::CommandError;
 use serde::Serialize;
 use tauri::Emitter;
 
-/// `resolve_permission` 命令返回值：指示前端是否需要续跑以及方案任务图是否已自动生成
+/// `resolve_permission` 命令返回值：指示前端是否需要续跑
 #[derive(Debug, Clone, Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(rename_all = "camelCase")]
 pub struct ResolvePermissionResult {
     pub needs_resume: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub plan_tasks_created: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub resume_with: Option<String>,
@@ -101,7 +98,6 @@ fn parse_decision(decision: &str, content: Option<String>) -> PermissionDecision
 }
 
 /// 前端提交权限决策，通过 oneshot channel 通知等待中的 Agent。
-/// 方案审批采用产品层状态机：只更新方案状态，后续由前端发起新的用户轮次。
 #[tauri::command]
 pub async fn resolve_permission(
     id: String,
@@ -112,87 +108,12 @@ pub async fn resolve_permission(
     app: tauri::AppHandle,
 ) -> Result<ResolvePermissionResult, CommandError> {
     let ctx = session_manager.get_or_create(&session_id).await;
-    // 审批通过时拿到的方案文档：稍后（等本轮执行结束后）据此自动建任务图。
-    let mut approved_plan: Option<crate::infra::types::models::PlanDocument> = None;
-    if id.starts_with("plan_") {
-        let status = if decision == "allow" {
-            "approved"
-        } else {
-            "revision_requested"
-        };
-        if let Ok(Some(doc)) = crate::core::session::update_plan_document_status(
-            &session_id,
-            &id,
-            status,
-            content.clone(),
-        ) {
-            {
-                let mut memory = ctx.memory.lock().await;
-                if let Some(existing) = memory
-                    .plan_documents
-                    .iter_mut()
-                    .find(|item| item.id == doc.id)
-                {
-                    *existing = doc.clone();
-                } else {
-                    memory.plan_documents.push(doc.clone());
-                }
-            }
-            let _ = app.emit("plan-document-updated", &doc);
-            if status == "approved" {
-                approved_plan = Some(doc);
-            }
-        }
-    }
-
     let parsed = parse_decision(&decision, content.clone());
     let channel_alive = if let Some(entry) = ctx.pending_permissions.lock().await.remove(&id) {
         entry.responder.send(parsed.clone()).is_ok()
     } else {
         false
     };
-
-    // 产品层审批：方案决策只更新方案文档/清理权限通道，后续由前端发起新的用户轮次。
-    // 等待提交方案的执行完成收尾，再允许审批后的新轮次进入会话。
-    if id.starts_with("plan_") {
-        ctx.wait_for_active_execution().await;
-
-        // 审批通过后立即建任务图，并投影成用户可见的 TODO 清单：
-        // 用户点“同意”的瞬间清单就该出现，而不是依赖模型在续跑轮里记得调用 CreateTask。
-        // 任务图仍留在 SQLite（调度器需要依赖与状态），TODO 是内存态显示层。
-        // 失败不阻塞审批：返回 false，前端走兼容文案让模型自行 CreateTask。
-        let mut plan_tasks_created = false;
-        if let Some(plan) = approved_plan.as_ref() {
-            if let Some(tasks) =
-                crate::core::orchestration::tasks::sync_plan_tasks(&session_id, plan)
-            {
-                crate::core::orchestration::todo_sync::mirror_plan_tasks(
-                    &app,
-                    &ctx,
-                    &session_id,
-                    &plan.id,
-                    &tasks,
-                )
-                .await;
-                plan_tasks_created = true;
-            }
-        }
-
-        let _ = app.emit(
-            "permission-resolved",
-            PermissionResolvedPayload {
-                id,
-                session_id,
-                decision: parsed.status_label().to_string(),
-                decision_text: parsed.model_note().to_string(),
-            },
-        );
-        return Ok(ResolvePermissionResult {
-            needs_resume: false,
-            plan_tasks_created: Some(plan_tasks_created),
-            resume_with: None,
-        });
-    }
 
     // 循环上限续跑：请求此前因中断（取消/通道关闭）结束、channel 已死，但续跑标记还在，
     // 用户此时点"允许" → 通知前端用 resume_jarvis 续跑
@@ -213,7 +134,6 @@ pub async fn resolve_permission(
             );
             return Ok(ResolvePermissionResult {
                 needs_resume: true,
-                plan_tasks_created: None,
                 resume_with: Some("用户已授权继续执行，请继续之前未完成的任务。".to_string()),
             });
         }
@@ -230,7 +150,6 @@ pub async fn resolve_permission(
     );
     Ok(ResolvePermissionResult {
         needs_resume: false,
-        plan_tasks_created: None,
         resume_with: None,
     })
 }
@@ -316,13 +235,11 @@ pub async fn get_permission_state(
     session_manager: tauri::State<'_, SessionManager>,
 ) -> Result<PermissionStateView, CommandError> {
     let ctx = session_manager.get_or_create(&session_id).await;
-    // 只统计普通权限请求，排除方案审批（plan proposals 有独立的审批面板）
     let pending: Vec<PendingPermissionItem> = ctx
         .pending_permissions
         .lock()
         .await
         .iter()
-        .filter(|(k, _)| !k.starts_with("plan_"))
         .map(|(id, entry)| PendingPermissionItem {
             id: id.clone(),
             message: entry.message.clone(),

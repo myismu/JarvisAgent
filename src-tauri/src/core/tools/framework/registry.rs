@@ -384,21 +384,14 @@ impl ToolRegistry {
 
     /// 规划模式下**额外**不可用的工具（`WRITE_TOOLS` 之外那部分）。
     ///
-    /// 为什么不能只拦 `WRITE_TOOLS`：规划模式的语义是"只探索、提方案"，但下面这两个
-    /// 工具都绕得过那份名单，等于给模型留了改文件的暗道——
-    /// - `RunSubagent`：子代理内层固定以 `edit` 模式运行，写工具对它全量可见；
-    /// - `RunSubagentsSequentially`：调度器派子代理时 `read_only` 参数恒为 `false`。
-    ///
-    /// 注意 `RunSubagent` 的 `read_only` 是**模型可控入参**：光靠"默认只读"拦不住，
-    /// 必须在这一层把工具整个收走。
-    /// （原第三项 `SetWorkspace` 已随工具退役移出，见 `system_tools/mod.rs` 模块注释。）
-    ///
-    /// 这两个都是**按需工具**，所以这份名单的作用不止运行期拦截：[`Self::is_available`]
-    /// 同时用它过滤工具目录（GetToolCatalog / DiscoverTools），规划模式下它们从目录里
-    /// 直接消失——这就是"规划模式看不见派子代理"的实现方式（2026-09-21 RunSubagent
-    /// 从核心工具降级为按需工具之后；此前它的 schema 常驻 tools 参数，规划模式一直看得见）。
+    /// - `RunSubagent` 已允许在规划模式下调用，用于在探索阶段派发**只读子代理**并行调研；
+    ///   后端执行层（`tools::dispatch_tool_call`）会按 `work_mode == "plan"` 硬性覆写
+    ///   `read_only = true`，且子代理内层 `tool_batch` 会传入 `work_mode = "plan"` 双重兜底，
+    ///   模型无法通过入参绕过写保护。
+    /// - `RunSubagentsSequentially` 属于批量写任务调度器（派发 `read_only = false` 的执行子代理），
+    ///   规划模式下继续禁用。
+    /// - MCP 连接与资源工具在规划模式下继续禁用。
     pub const PLAN_BLOCKED_EXTRA: &'static [&'static str] = &[
-        "RunSubagent",
         "RunSubagentsSequentially",
         "ConnectMcpServer",
         "ListMcpResources",

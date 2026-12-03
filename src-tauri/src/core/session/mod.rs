@@ -1,12 +1,11 @@
 //! # 会话持久化模块 (Session Persistence)
 //!
 //! 将对话历史持久化到 SQLite，支持多会话管理。
-//! 会话元数据、消息、步骤和计划文档由 `crate::core::session::repository` 统一读写。
+//! 会话元数据、消息和步骤由 `crate::core::session::repository` 统一读写。
 //!
 //! 主要功能：
 //! - 会话 CRUD：创建、加载、保存、删除、重命名
 //! - 图片管理：base64 图片存入附件目录，保存时清理内联数据
-//! - 计划文档：会话级 PlanDocument 的增删改查
 //! - 自动标题：从首条用户消息截取标题
 //! - Token 统计：累计 input/output token 用量
 //!
@@ -22,7 +21,7 @@ pub mod thinking;
 pub mod usage;
 
 use crate::infra::types::models::{
-    Content, ContentBlock, ImageSource, Message, MessageSource, PlanDocument, SessionMemory,
+    Content, ContentBlock, ImageSource, Message, MessageSource, SessionMemory,
 };
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -1201,7 +1200,6 @@ pub fn save_session(
         sources: filtered_sources.clone(),
         interrupt_kinds: filtered_kinds.clone(),
         snapshot_seq: normalized_memory.snapshot_seq,
-        plan_documents: normalized_memory.plan_documents.clone(),
     };
 
     repository::upsert_session(&meta, &filtered_memory)
@@ -1428,81 +1426,6 @@ pub fn get_context_snapshot(
     session_id: &str,
 ) -> Result<Option<crate::infra::types::models::SessionContextSnapshot>, String> {
     repository::get_context_snapshot(session_id)
-}
-
-/// 列出会话关联的计划文档（按更新时间倒序）
-pub fn list_plan_documents(session_id: &str) -> Result<Vec<PlanDocument>, String> {
-    let mut plans = load_session(session_id)?.plan_documents;
-    plans.sort_by_key(|p| std::cmp::Reverse(p.updated_at));
-    Ok(plans)
-}
-
-pub fn upsert_plan_document(
-    session_id: &str,
-    mut document: PlanDocument,
-) -> Result<PlanDocument, String> {
-    let mut memory = load_session(session_id).unwrap_or_default();
-    if document.session_id.is_empty() {
-        document.session_id = session_id.to_string();
-    }
-    if document.created_at == 0 {
-        document.created_at = now_ts();
-    }
-    document.updated_at = now_ts();
-
-    if let Some(existing) = memory
-        .plan_documents
-        .iter_mut()
-        .find(|item| item.id == document.id)
-    {
-        *existing = document.clone();
-    } else {
-        memory.plan_documents.push(document.clone());
-    }
-
-    save_session(session_id, &memory, None);
-    Ok(document)
-}
-
-pub fn update_plan_document_status(
-    session_id: &str,
-    plan_id: &str,
-    status: &str,
-    content: Option<String>,
-) -> Result<Option<PlanDocument>, String> {
-    let mut memory = load_session(session_id).unwrap_or_default();
-    let mut updated = None;
-    let now = now_ts();
-
-    if let Some(document) = memory
-        .plan_documents
-        .iter_mut()
-        .find(|item| item.id == plan_id)
-    {
-        document.status = status.to_string();
-        match status {
-            // 拒绝：content 作为反馈意见存储，不覆盖原始方案
-            "revision_requested" => {
-                document.rejection_feedback = content;
-            }
-            // 批准（含编辑修改）：content 覆盖原始方案
-            "approved" => {
-                if let Some(content) = content {
-                    document.content = content;
-                }
-            }
-            _ => {}
-        }
-        document.updated_at = now;
-        document.decided_at = Some(now);
-        updated = Some(document.clone());
-    }
-
-    if updated.is_some() {
-        save_session(session_id, &memory, None);
-    }
-
-    Ok(updated)
 }
 
 /// 获取单个会话的元信息（不受 message_count 过滤影响）

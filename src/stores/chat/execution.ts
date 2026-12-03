@@ -82,7 +82,6 @@ export function createChatExecutionActions(deps: ChatExecutionDeps) {
     view.cancelHandled = false;
     view.stopping = true;
     perm.clearPermissions(targetSid);
-    delete perm.planProposals[targetSid];
     try {
       await cancelJarvisApi(targetSid);
       return true;

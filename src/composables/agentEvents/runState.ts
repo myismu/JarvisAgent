@@ -65,7 +65,7 @@ export function hydrateCurrentTurnFromRun(view: SessionViewState, run: AgentRun)
  */
 export function applyAgentRunState(
   session: ReturnType<typeof useSessionStore>,
-  perm: ReturnType<typeof usePermissionStore>,
+  _perm: ReturnType<typeof usePermissionStore>,
   dismissedInterruptedRuns: Set<string>,
   sessionId: string,
   runs: AgentRun[],
@@ -109,8 +109,6 @@ export function applyAgentRunState(
   view.activeRunId = null;
   view.streamActive = false;
   view.runStartTime = null;
-  // run 中断收口：流式态方案预览（"生成中..."）已无主，清掉防面板永久卡死
-  perm.clearStreamingPlanProposal(sessionId);
 
   if (interrupted) {
     view.resumableRunId = interrupted.runId;
@@ -131,8 +129,6 @@ export function applyAgentRunState(
     view.status = "IDLE";
   }
   view.currentTurn.isRunning = false;
-  // run 正常收口：清理未走完正式提交流程的流式态方案预览
-  perm.clearStreamingPlanProposal(sessionId);
 }
 
 /**

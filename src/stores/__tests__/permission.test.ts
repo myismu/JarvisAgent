@@ -1,16 +1,16 @@
 /**
  * stores/permission.ts 单元测试
  *
- * 验证多会话并发权限审批与方案审批的状态隔离：
+ * 验证多会话并发权限审批与运行期咨询队列的状态隔离：
  * 1. 同会话多个权限请求按 FIFO 排队、去重，不互相覆盖
  * 2. 切换会话时仅展示当前会话的队头请求，跨会话不串台
- * 3. 流式方案预览（plan_stream_*）可被清理，而正式方案（plan_*）不受影响
+ * 3. 运行期咨询队列与权限队列独立隔离并正确汇总等待态
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { usePermissionStore } from "../permission";
 import { useSessionStore } from "../session";
-import type { PermissionRequest, PlanDocument } from "../../types";
+import type { PermissionRequest, UserQuestionRequestEvent } from "../../types";
 
 function makeRequest(id: string, sessionId: string): PermissionRequest {
   return {
@@ -18,6 +18,27 @@ function makeRequest(id: string, sessionId: string): PermissionRequest {
     message: `执行命令 ${id}`,
     sessionId,
     kind: "tool",
+  };
+}
+
+function makeQuestion(id: string, sessionId: string): UserQuestionRequestEvent {
+  return {
+    id,
+    sessionId,
+    title: `确认问题 ${id}`,
+    questions: [
+      {
+        id: "q1",
+        header: "选项",
+        question: "请选择方案",
+        multiSelect: false,
+        allowCustom: true,
+        options: [
+          { label: "方案 A", recommended: true },
+          { label: "方案 B", recommended: false },
+        ],
+      },
+    ],
   };
 }
 
@@ -60,62 +81,18 @@ describe("usePermissionStore", () => {
     expect(perm.permissionRequest).toBeNull();
   });
 
-  it("clearStreamingPlanProposal 只清流式占位，保留正式提交的方案", () => {
+  it("运行期咨询队列按会话隔离并驱动 isSessionWaitingForUser 状态", () => {
     const session = useSessionStore();
     const perm = usePermissionStore();
     session.activeSessionId = "s1";
 
-    // 流式生成中
-    perm.updatePlanProposalStreamingContent("s1", "步骤1");
-    perm.updatePlanProposalStreamingContent("s1", "\n步骤2");
-    expect(perm.planProposal?.content).toBe("步骤1\n步骤2");
-    expect(perm.planProposal?.id?.startsWith("plan_stream_")).toBe(true);
+    expect(perm.isSessionWaitingForUser("s1")).toBe(false);
+    perm.enqueueUserQuestion(makeQuestion("uq_1", "s1"));
+    expect(perm.isSessionWaitingForUser("s1")).toBe(true);
+    expect(perm.userQuestion?.id).toBe("uq_1");
 
-    // 清理流式占位
-    perm.clearStreamingPlanProposal("s1");
-    expect(perm.planProposal).toBeNull();
-
-    // 正式方案不应被 clearStreamingPlanProposal 误清
-    perm.finalizePlanProposal("s1", {
-      id: "plan_official_1",
-      title: "正式方案",
-      content: "详细计划",
-      sessionId: "s1",
-    });
-    perm.clearStreamingPlanProposal("s1");
-    expect(perm.planProposal?.id).toBe("plan_official_1");
-  });
-
-  it("upsertPlanDocument 按 updatedAt 倒序排列并覆盖同 id 文档", () => {
-    const session = useSessionStore();
-    const perm = usePermissionStore();
-    session.activeSessionId = "s1";
-
-    const doc1: PlanDocument = {
-      id: "d1",
-      sessionId: "s1",
-      title: "旧版",
-      content: "v1",
-      status: "draft",
-      createdAt: 100,
-      updatedAt: 100,
-    };
-    const doc2: PlanDocument = {
-      id: "d2",
-      sessionId: "s1",
-      title: "较新",
-      content: "v1",
-      status: "draft",
-      createdAt: 200,
-      updatedAt: 200,
-    };
-    perm.upsertPlanDocument(doc1);
-    perm.upsertPlanDocument(doc2);
-    expect(perm.currentPlanDocuments.map((d) => d.id)).toEqual(["d2", "d1"]);
-
-    // 更新 d1 时间戳后应排到最前
-    perm.upsertPlanDocument({ ...doc1, title: "新版", updatedAt: 300 });
-    expect(perm.currentPlanDocuments.map((d) => d.id)).toEqual(["d1", "d2"]);
-    expect(perm.currentPlanDocuments[0].title).toBe("新版");
+    perm.removeUserQuestion("s1", "uq_1");
+    expect(perm.isSessionWaitingForUser("s1")).toBe(false);
+    expect(perm.userQuestion).toBeNull();
   });
 });

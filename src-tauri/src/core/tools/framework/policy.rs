@@ -512,15 +512,6 @@ pub const TOOL_POLICIES: &[(&str, ToolPolicy)] = &[
         },
     ),
     (
-        "ProposePlan",
-        ToolPolicy {
-            class: ToolClass::Orchestrate,
-            path_fields: &[],
-            command_field: None,
-            patch_field: None,
-        },
-    ),
-    (
         "CompactConversation",
         ToolPolicy {
             class: ToolClass::SessionMgmt,

@@ -630,7 +630,7 @@ apiFormat: string,
  */
 capabilities: ModelCapabilities, };
 
-export type ResolvePermissionResult = { needsResume: boolean, planTasksCreated?: boolean, resumeWith?: string, };
+export type ResolvePermissionResult = { needsResume: boolean, resumeWith?: string, };
 
 export type PendingPermissionItem = { id: string, message: string, allowSession: boolean, kind: string, warning?: string | null, };
 
@@ -818,21 +818,6 @@ newestSeq?: number | null,
  * 空会话为 0。
  */
 totalCount: number, };
-
-export type PlanTask = { subject: string, description: string, dependsOn: Array<number>, canParallelWith: Array<number>, };
-
-export type PlanDocument = { id: string, sessionId: string, title: string, content: string, status: string, path?: string | null, createdAt: number, updatedAt: number, decidedAt?: number | null,
-/**
- * 用户拒绝方案时填写的修改意见（与 content 分离，不覆盖原始方案）
- */
-rejectionFeedback?: string,
-/**
- * 结构化任务分解。审批通过时据此自动建任务图。
- *
- * 存量方案没有这个字段（serde default 为空数组），审批时走兼容分支，
- * 由模型按正文里的任务分解自行 `CreateTask`。
- */
-tasks?: Array<PlanTask>, };
 
 export type TodoStatus = "pending" | "in_progress" | "completed";
 
@@ -1102,10 +1087,6 @@ export type AgentStepEvent = { "type": "tool_call", tool: string, toolCallId: st
 export type PermissionRequestEvent = { id: string, message: string, sessionId: string, kind: string, allowSession: boolean, warning: string | null, };
 
 export type PermissionResolvedEvent = { id: string, sessionId: string, decision: string, decisionText: string, };
-
-export type PlanProposalEvent = { id: string, title: string, content: string, sessionId: string, };
-
-export type PlanProposalStreamEvent = { content: string, sessionId: string, };
 
 export type ApprovalModeChangedEvent = { sessionId: string, mode: string, };
 

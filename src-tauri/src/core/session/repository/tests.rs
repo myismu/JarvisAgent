@@ -1414,7 +1414,6 @@ mod branch_repository_tests {
             sources: vec![MessageSource::Chat],
             interrupt_kinds: vec![None],
             snapshot_seq: 1,
-            plan_documents: vec![],
         };
         upsert_branch_memory_in(&conn, "s1", "main", &main_mem, 1000).unwrap();
 
@@ -1441,7 +1440,6 @@ mod branch_repository_tests {
             sources: vec![MessageSource::Chat, MessageSource::Chat],
             interrupt_kinds: vec![None, None],
             snapshot_seq: 2,
-            plan_documents: vec![],
         };
         upsert_branch_memory_in(&conn, "s1", "feat-a", &feat_mem, 2000).unwrap();
 

@@ -502,7 +502,6 @@ export function useSessionSidebar() {
       });
 
       await Promise.all([
-        events.loadPlanDocumentsFromBackend(id),
         events.loadTodosFromBackend(id),
         events.loadAgentRunsFromBackend(id, { refreshHistory: false }),
         events.loadAgentRunEventsFromBackend(id),
@@ -617,7 +616,6 @@ export function useSessionSidebar() {
 
     if (disposed) return;
     await Promise.all([
-      events.loadPlanDocumentsFromBackend(),
       events.loadTodosFromBackend(),
       events.loadAgentRunsFromBackend(undefined, { refreshHistory: false }),
       events.loadAgentRunEventsFromBackend(),

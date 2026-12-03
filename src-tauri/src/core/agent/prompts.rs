@@ -858,8 +858,9 @@ mod tests {
     fn discipline_rules_live_in_system_prompt() {
         // 这两条以前重复塞在每条用户消息的 ctx 里，现在只出现一次、且在最权威的位置
         let prompt = developer_edit_prompt();
-        assert!(prompt.contains("探索与审批纪律"));
-        assert!(prompt.contains("ProposePlan 提交方案"));
+        assert!(prompt.contains("探索与方案对齐纪律"));
+        assert!(prompt.contains("SwitchWorkMode mode=\"plan\""));
+        assert!(!prompt.contains("ProposePlan"));
     }
 
     #[test]

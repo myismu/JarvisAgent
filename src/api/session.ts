@@ -90,8 +90,6 @@ export const listAgentRunEvents = (sessionId: string | null, runId: string | nul
   invokeTyped("list_agent_run_events", { sessionId, runId });
 export const prepareResumeAgentRun = (runId: string) =>
   invokeTyped("prepare_resume_agent_run", { runId });
-export const listPlanDocuments = (sessionId: string) =>
-  invokeTyped("list_plan_documents", { sessionId });
 export const getSessionTodos = (sessionId: string) =>
   invokeTyped("get_session_todos", { sessionId });
 export const getSubagentRuns = (sessionId?: string | null) =>

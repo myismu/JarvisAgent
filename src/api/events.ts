@@ -41,9 +41,6 @@ import type {
   MemoryUpdatedEvent,
   PermissionRequest,
   PermissionResolvedPayload,
-  PlanDocument,
-  PlanProposal,
-  PlanProposalStreamEvent,
   SessionAllowancesChangedEvent,
   SessionContextSnapshot,
   SessionMessagesChangedEvent,
@@ -127,14 +124,11 @@ export interface EventMap {
   "chat-turn-end": ChatTurnEndEvent;
   "agent-step": AgentStepEventPayload;
 
-  // === 权限与方案审批事件域 ===
+  // === 权限与运行期咨询事件域 ===
   "permission-request": PermissionRequest;
   "permission-resolved": PermissionResolvedPayload;
   "user-question-request": UserQuestionRequestEvent;
   "user-question-resolved": UserQuestionResolvedEvent;
-  "plan-proposal-stream": Omit<PlanProposalStreamEvent, "sessionId"> & { sessionId?: string };
-  "plan-proposal": PlanProposal;
-  "plan-document-updated": PlanDocument;
   "approval-mode-changed": ApprovalModeChangedEvent;
   "agent-read-only-changed": AgentReadOnlyChangedEvent;
   "agent-work-mode-changed": AgentWorkModeChangedEvent;

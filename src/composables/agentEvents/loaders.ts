@@ -16,7 +16,6 @@ import {
   getSessionTodos,
   listAgentRunEvents,
   listAgentRuns,
-  listPlanDocuments,
   listSubagents,
   listSubagentTraceEvents,
   listSubagentTraceRuns,
@@ -38,7 +37,7 @@ interface LoaderDeps {
 }
 
 export function createAgentEventsLoaders(deps: LoaderDeps): AgentEventsLoaders {
-  const { session, chat, agent, perm, syncActiveSessionView, applyAgentRunState } = deps;
+  const { session, chat, agent, syncActiveSessionView, applyAgentRunState } = deps;
   // 轨迹按需加载版本号：防止旧请求后返回覆盖新请求结果
   const subAgentTraceLoadVersion = new Map<string, number>();
   // 同一会话的子 Agent 列表在途请求去重表
@@ -104,24 +103,6 @@ export function createAgentEventsLoaders(deps: LoaderDeps): AgentEventsLoaders {
       }
     } catch (err) {
       console.error("加载子 Agent 轨迹失败:", err);
-    }
-  }
-
-  async function loadPlanDocumentsFromBackend(sid?: string | null) {
-    try {
-      const effectiveSid = sid ?? session.activeSessionId;
-      if (!effectiveSid) return;
-      const documents = await listPlanDocuments(effectiveSid);
-      perm.planDocumentsBySession = {
-        ...perm.planDocumentsBySession,
-        [effectiveSid]: documents,
-      };
-    } catch (err) {
-      console.error("加载计划文档失败:", err);
-      const effectiveSid = sid ?? session.activeSessionId;
-      if (effectiveSid) {
-        perm.planDocumentsBySession = { ...perm.planDocumentsBySession, [effectiveSid]: [] };
-      }
     }
   }
 
@@ -213,7 +194,6 @@ export function createAgentEventsLoaders(deps: LoaderDeps): AgentEventsLoaders {
     refreshSessionHistory,
     loadSubAgentRunsFromBackend,
     loadSubAgentTraceFromBackend,
-    loadPlanDocumentsFromBackend,
     loadTodosFromBackend,
     loadAgentRunsFromBackend,
     loadAgentRunEventsFromBackend,

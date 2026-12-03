@@ -34,7 +34,6 @@ import type {
   AgentRun,
   BackgroundTask,
   PendingPermissionItem,
-  PlanDocument,
   SessionAllowance,
   SubAgentTraceEvent,
 } from '../../types';
@@ -252,7 +251,6 @@ const refreshContextSnapshot = async (sessionId?: string) => {
 };
 const currentSubAgents = computed(() => agent.currentSubAgentRuns.slice(0, 12));
 const activeSubAgentCount = computed(() => agent.currentSubAgentRuns.filter((run) => run.status === 'running').length);
-const recentPlans = computed(() => permission.currentPlanDocuments.slice(0, 3));
 
 const expandedSubAgents = ref<Set<string>>(new Set());
 
@@ -397,15 +395,6 @@ const subAgentStatusLabel = (status: string): string => {
   }
 };
 
-const planStatusLabel = (status: string): string => {
-  switch (status) {
-    case 'pending': return t('monitor.planStatus.pending');
-    case 'approved': return t('monitor.planStatus.approved');
-    case 'rejected': return t('monitor.planStatus.rejected');
-    default: return status;
-  }
-};
-
 const closePanel = async () => {
   agent.showAgentPanel = false;
   if (props.standalone) {
@@ -416,7 +405,6 @@ const closePanel = async () => {
 };
 
 const itemStatusClass = (status: string): string => `status-${status}`;
-const planStatusClass = (plan: PlanDocument): string => `status-${plan.status}`;
 const backgroundTaskTitle = (task: BackgroundTask): string => {
   const cmd = task.command || "";
   if (cmd.length <= 50) return cmd;
@@ -672,34 +660,6 @@ const backgroundStatusLabel = (status: string): string => {
               >{{ t('monitor.clearDoneTasks') }}</button>
             </div>
             <div v-else class="monitor-empty">{{ t('monitor.noBackgroundTasks') }}</div>
-          </section>
-
-          <section class="monitor-section plans-section">
-            <div class="monitor-section-head">
-              <div>
-                <strong>{{ t('monitor.plans') }}</strong>
-              </div>
-              <span class="monitor-pill">{{ permission.currentPlanDocuments.length }}</span>
-            </div>
-            <div v-if="recentPlans.length" class="monitor-list">
-              <div
-                v-for="plan in recentPlans"
-                :key="plan.id"
-                class="monitor-item"
-                :class="planStatusClass(plan)"
-              >
-                <div class="monitor-item-main">
-                  <span class="monitor-state state-light state-static" :class="lightForStatus(plan.status)"></span>
-                  <strong>{{ plan.title }}</strong>
-                  <span>{{ planStatusLabel(plan.status) }}</span>
-                </div>
-                <p>{{ plan.content }}</p>
-                <div class="monitor-item-meta">
-                  <span>{{ t('monitor.updatedAgo', { duration: formatAgo(plan.updatedAt) }) }}</span>
-                </div>
-              </div>
-            </div>
-            <div v-else class="monitor-empty">{{ t('monitor.noPlans') }}</div>
           </section>
         </div>
       </div>
@@ -1155,11 +1115,6 @@ const backgroundStatusLabel = (status: string): string => {
   line-height: 1.45;
   white-space: pre-wrap;
   word-break: break-word;
-}
-
-/* 计划正文是这一块的主要内容，不该跟后台任务的报错摘要同一个高度上限 */
-.plans-section .monitor-item p {
-  max-height: 200px;
 }
 
 .monitor-item-meta {

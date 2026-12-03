@@ -149,11 +149,10 @@ pub(super) fn summarize_tool_result(name: &str, content: &str) -> String {
 
 /// 判断工具是否需要去重（与主 Agent 去重目标一致，大小写不敏感，与 dedup_key 的 lowercase 逻辑对齐）。
 pub(super) fn is_dedup_target(name: &str) -> bool {
-    const DEDUP_TARGETS: [&str; 5] = [
+    const DEDUP_TARGETS: [&str; 4] = [
         "LoadSkill",
         "CompactConversation",
         "ConsolidateMemory",
-        "ProposePlan",
         "RunSubagent",
     ];
     DEDUP_TARGETS

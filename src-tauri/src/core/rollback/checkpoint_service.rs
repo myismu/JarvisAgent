@@ -600,17 +600,6 @@ fn snapshot_to_checkpoint(
     }
 }
 
-fn prune_metadata_after_checkpoint(session: &mut SessionMemory, cutoff_secs: u64) {
-    if cutoff_secs == 0 {
-        session.plan_documents.clear();
-        return;
-    }
-
-    session
-        .plan_documents
-        .retain(|plan| plan.created_at <= cutoff_secs);
-}
-
 fn snapshot_branch_to_checkpoint_branch(
     branch: &crate::core::rollback::snapshot::Branch,
 ) -> Branch {
@@ -750,20 +739,6 @@ pub async fn rollback_to_checkpoint(
                 session.messages.truncate(idx);
                 session.message_ids.truncate(idx);
             }
-        }
-        let cutoff = if !checkpoint_id.is_empty() {
-            match registry.0.read().await.get_or_create(session_id).await {
-                Ok(mgr) => match mgr.get_snapshot(checkpoint_id).await {
-                    Ok(Some(snap)) => snap.created_at,
-                    _ => 0,
-                },
-                _ => 0,
-            }
-        } else {
-            0
-        };
-        if cutoff > 0 {
-            prune_metadata_after_checkpoint(&mut session, cutoff);
         }
         is_empty = session.messages.is_empty();
     }

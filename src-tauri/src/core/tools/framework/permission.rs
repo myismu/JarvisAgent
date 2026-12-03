@@ -33,8 +33,6 @@ pub enum PermissionKind {
     Tool,
     /// Agent 循环达到上限后的续跑确认
     LoopContinuation,
-    /// 方案审批通道（由 ProposePlan 占位，实际决议走产品层状态机）
-    PlanApproval,
 }
 
 impl PermissionKind {
@@ -42,7 +40,6 @@ impl PermissionKind {
         match self {
             PermissionKind::Tool => "tool",
             PermissionKind::LoopContinuation => "loop_continuation",
-            PermissionKind::PlanApproval => "plan_approval",
         }
     }
 

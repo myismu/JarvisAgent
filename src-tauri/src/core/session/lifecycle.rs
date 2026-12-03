@@ -218,16 +218,7 @@ pub async fn recall_message_locked(
         for message_id in &removed_ids {
             agent_runs::cleanup_by_message_id(message_id);
         }
-
-        if let Some(cutoff) = prune_metadata_cutoff {
-            if cutoff == 0 {
-                session.plan_documents.clear();
-            } else {
-                session
-                    .plan_documents
-                    .retain(|document| document.created_at <= cutoff);
-            }
-        }
+        let _ = prune_metadata_cutoff;
         is_empty = session.messages.is_empty();
     }
 

@@ -72,18 +72,15 @@ impl PipelineState {
         );
     }
 
-    /// 阶段 1：初始化 — 会话与配置准备 + 复杂任务判定
+    /// 阶段 1：初始化 — 会话与配置准备
     ///
-    /// 相当于“启动前检查 + 路由决策”，产出可执行的 PipelineState。核心逻辑：
+    /// 相当于“启动前检查 + 上下文准备”，产出可执行的 PipelineState。核心逻辑：
     /// 1. 校验：会话是否正忙（已有任务在跑则拒绝）、是否配置了 API Key
     /// 2. 创建本次执行的取消令牌（用户随时可停止），并记录请求工作区；校验沙箱目录仍存在
     /// 3. 读取会话级双轴配置：受众（developer/user）× 工作模式（edit/plan），
     ///    据此组装系统提示词并**按会话缓存**（会话内字节恒定，保证 prompt cache 命中）；
     ///    同时固化本会话的工具开关快照与能力清单
-    /// 4. 复杂任务判定（已无意图分类，仅此一项布尔检测）：`is_complex_task` 正则命中
-    ///    → 产出 TASK_PLAN，首轮强制切 Plan 并广播 agent-work-mode-changed；
-    ///    未命中 → 直接进入项目操作流程
-    /// 5. 输入框自然语言审批：短消息 + 上轮刚提交方案 → 直接更新方案状态（同意/驳回）
+    /// 4. 不再通过正则强切模式，工作模式切换完全交给用户或模型按影响面自主决策
     pub(super) async fn setup(
         input: PipelineRunInput,
         app: tauri::AppHandle,
@@ -221,199 +218,12 @@ impl PipelineState {
             &tool_filter,
         );
 
-        // 步骤 7：复杂任务判定，一律直接对用户原文做正则直判。
-        //
-        // 此处原有一段 `has_images` / `msg_for_intent`：带图片时给输入拼一句
-        // "不要仅因有图判为 CHAT"的说明。那句是给**已取消的意图分类**用的，取消后
-        // 拼接结果只喂给下面的正则与前缀判断，而追加文字命中不了 COMPLEX_TASK_KEYWORDS
-        // 的任何一条，属惰性代码，已随死代码清理删除。
-        //
-        // "用户已同意方案/要求修改方案"是审批续跑，不算复杂任务
-        let is_approval_continuation =
-            msg.starts_with("用户已同意方案") || msg.starts_with("用户要求修改方案");
-        // 复杂任务判定：正则直判（命中 → 走方案审批）；"用户已同意方案/要求修改"属于审批续跑
-        let detected_intent = {
-            let is_complex = crate::core::complex_task::is_complex_task(&msg);
-            if is_complex && !is_approval_continuation {
-                println!(
-                    "[JARVIS] {} 模式：规则检测到复杂任务，首轮直接进入方案审批流程",
-                    current_work_mode
-                );
-                "TASK_PLAN".to_string()
-            } else {
-                println!("[JARVIS] {} 模式：直接进入项目操作流程", current_work_mode);
-                DIRECT_DEVELOPER_INTENT.to_string()
-            }
-        };
-        println!("[JARVIS] Detected intent: {}", detected_intent);
-
-        // 输入框自然语言审批：
-        // 仅在三种条件同时满足时自动更新 plan status：
-        // 1. 短消息（≤5 字），长消息不可能是纯粹审批回复
-        // 2. 上一轮助手刚提交了方案（history 最后一条 assistant 含 ProposePlan 或方案提交文本）
-        // 3. plan_documents 中存在 pending 方案
-        if msg.trim().chars().count() <= 5 {
-            // 上一轮 Agent 最后一次工具行动是否为提方案
-            // 找最后一条含 tool_use 的 assistant 消息，检查是否为 ProposePlan
-            let was_proposing_plan = {
-                let memory = ctx.memory.lock().await;
-                memory.messages.iter().rev()
-                    .find_map(|m| {
-                        if let Message::Assistant {
-                            content: Content::Multiple(blocks),
-                        } = m
-                        {
-                            let has_tool = blocks.iter().any(|b| matches!(b, ContentBlock::ToolUse { .. }));
-                            if has_tool {
-                                let is_plan = blocks.iter().any(|b| matches!(b, ContentBlock::ToolUse { name, .. } if name == "ProposePlan"));
-                                return Some(is_plan);
-                            }
-                        }
-                        None
-                    })
-                    .unwrap_or(false)
-            };
-
-            if was_proposing_plan {
-                let mut approved_any = false;
-                // 本轮批准通过的方案文档：锁外据此自动建任务图。
-                // 必须在 memory 锁外做 DB 写入，避免与其它会话操作形成锁顺序问题。
-                let mut approved_plans: Vec<PlanDocument> = Vec::new();
-                {
-                    let mut memory = ctx.memory.lock().await;
-                    let pending_plans: Vec<_> = memory
-                        .plan_documents
-                        .iter()
-                        .filter(|doc| doc.status == "pending")
-                        .map(|doc| (doc.id.clone(), doc.title.clone()))
-                        .collect();
-
-                    if !pending_plans.is_empty() {
-                        // 区分同意/拒绝：短回复没有稳定的结构特征，只能靠文本里的否定词判断
-                        let msg_trim = msg.trim();
-                        let is_reject = msg_trim.starts_with("不")
-                            || msg_trim == "拒绝"
-                            || msg_trim == "reject"
-                            || msg_trim == "no";
-                        let new_status = if is_reject {
-                            "revision_requested"
-                        } else {
-                            "approved"
-                        };
-                        approved_any = new_status == "approved";
-
-                        for (plan_id, plan_title) in &pending_plans {
-                            if let Ok(Some(doc)) = crate::core::session::update_plan_document_status(
-                                &session_id,
-                                plan_id,
-                                new_status,
-                                None,
-                            ) {
-                                if let Some(existing) =
-                                    memory.plan_documents.iter_mut().find(|d| d.id == doc.id)
-                                {
-                                    *existing = doc.clone();
-                                }
-                                let _ = app.emit("plan-document-updated", &doc);
-                                if new_status == "approved" {
-                                    approved_plans.push(doc);
-                                }
-                            }
-                            println!(
-                                "[JARVIS] 输入框审批：方案「{}」→ {}",
-                                plan_title, new_status
-                            );
-                        }
-                    }
-                } // 释放 memory 锁，避免锁顺序死锁
-
-                // B2：方案批准后由服务端强制切回 edit；模型侧的 SwitchWorkMode(edit) 仅作双保险
-                if approved_any {
-                    // 审批动作本身负责生成清单：按方案的结构化任务分解建任务图，
-                    // 并投影成 TODO 清单（任务图留 SQLite 供调度器使用，TODO 是内存态）。
-                    // 全部成功才算“任务已创建”；任一方案失败则整体走兼容分支。
-                    let mut tasks_ready = !approved_plans.is_empty();
-                    for plan in &approved_plans {
-                        let synced =
-                            crate::core::orchestration::tasks::sync_plan_tasks(&session_id, plan);
-                        match synced {
-                            Some(tasks) => {
-                                crate::core::orchestration::todo_sync::mirror_plan_tasks(
-                                    &app,
-                                    &ctx,
-                                    &session_id,
-                                    &plan.id,
-                                    &tasks,
-                                )
-                                .await;
-                            }
-                            None => tasks_ready = false,
-                        }
-                    }
-
-                    // 输入框短回复审批不会经过前端那段“已同意方案”的续跑消息，
-                    // 这里补一条内部指令，保证两条审批入口对模型的要求完全一致。
-                    let titles = approved_plans
-                        .iter()
-                        .map(|plan| plan.title.as_str())
-                        .collect::<Vec<_>>()
-                        .join("、");
-                    // 极端情况下（状态已改但文档读取失败）标题为空，别把「」送给模型。
-                    let titles = if titles.is_empty() {
-                        "方案".to_string()
-                    } else {
-                        titles
-                    };
-                    let instruction = if tasks_ready {
-                        format!(
-                            "用户已同意方案「{}」。任务清单已由系统生成到待办清单，**不要再调用 CreateTask**。\
-                             请切回编辑模式（SwitchWorkMode mode=\"edit\"），然后直接调用 \
-                             RunSubagentsSequentially 执行任务；调度完成后读取报告并向用户汇报结果。",
-                            titles
-                        )
-                    } else {
-                        format!(
-                            "用户已同意方案「{}」。请切回编辑模式（SwitchWorkMode mode=\"edit\"），\
-                             按方案的任务分解调用 CreateTask 创建任务图，再调用 \
-                             RunSubagentsSequentially 执行任务；完成后向用户汇报结果。",
-                            titles
-                        )
-                    };
-                    {
-                        let mut session = ctx.memory.lock().await;
-                        append_message(
-                            &mut session,
-                            Message::User {
-                                content: Content::Single(instruction),
-                            },
-                            MessageSource::Inject,
-                        );
-                    }
-
-                    let mut mode = ctx.agent_work_mode.lock().await;
-                    if mode.as_str() != "edit" {
-                        let old_mode = mode.clone();
-                        *mode = "edit".to_string();
-                        drop(mode);
-                        // 模式是会话级属性：同步落库（sessions.work_mode），随会话恢复
-                        if let Err(e) =
-                            crate::core::session::update_session_work_mode(&session_id, "edit")
-                        {
-                            eprintln!("[JARVIS] 工作模式落库失败（会话 {}）：{}", session_id, e);
-                        }
-                        let _ = app.emit(
-                            "agent-work-mode-changed",
-                            crate::infra::types::events::AgentWorkModeChangedEvent {
-                                session_id: session_id.clone(),
-                                from: old_mode,
-                                to: "edit".to_string(),
-                                reason: "方案已批准，自动切回编辑模式".to_string(),
-                            },
-                        );
-                    }
-                }
-            }
-        }
+        // 步骤 7：直接进入项目操作流程（工作模式由用户或模型按影响面自主切换，不再做关键词正则强切）
+        let detected_intent = DIRECT_DEVELOPER_INTENT.to_string();
+        println!(
+            "[JARVIS] {} 模式：直接进入项目操作流程 (intent={})",
+            current_work_mode, detected_intent
+        );
 
         // 步骤 8：确定反思审查模式（取配置默认值，可被本次请求覆盖）
         let resolved_reflection_mode = reflection_mode_override
@@ -437,7 +247,7 @@ impl PipelineState {
             crate::core::session::thinking::ThinkingMode(*ctx.thinking_mode.lock().await);
 
         // 步骤 9：组装 PipelineState（意图、提示词、取消令牌等已就绪）
-        let mut state = Self {
+        let state = Self {
             app,
             sid,
             ctx,
@@ -477,7 +287,6 @@ impl PipelineState {
             reflection_mode: resolved_reflection_mode,
             total_reflections: 0,
             consecutive_reflection_nos: 0,
-            plan_total_loops_without_plan: 0,
             interrupted_reason: None,
             notice_i18n_key: None,
             notice_detail: None,
@@ -491,27 +300,6 @@ impl PipelineState {
             display_msg,
             tool_execution_summary: None,
         };
-
-        // 步骤 10：TASK_PLAN 前置拦截 —— 复杂任务首轮强制切到 plan 模式并广播
-        if detected_intent == "TASK_PLAN" && current_work_mode != "plan" {
-            println!("[JARVIS] 意图前置拦截：TASK_PLAN 意图，首轮强制切换到 Plan 模式");
-            *state.ctx.agent_work_mode.lock().await = "plan".to_string();
-            // 模式是会话级属性：同步落库（sessions.work_mode），随会话恢复
-            if let Err(e) = crate::core::session::update_session_work_mode(&state.sid, "plan") {
-                eprintln!("[JARVIS] 工作模式落库失败（会话 {}）：{}", state.sid, e);
-            }
-            // system 必须全程字节恒定：这里只切换 work_mode，不重建 system。
-            state.detected_intent = "TASK_PLAN".to_string();
-            let _ = state.app.emit(
-                "agent-work-mode-changed",
-                crate::infra::types::events::AgentWorkModeChangedEvent {
-                    session_id: state.sid.clone(),
-                    from: current_work_mode,
-                    to: "plan".to_string(),
-                    reason: "检测到复杂任务，自动切换到计划模式".to_string(),
-                },
-            );
-        }
 
         Ok(state)
     }

@@ -272,7 +272,6 @@ pub fn run() {
             command::session::get_session_usage,
             command::session::get_session_context_snapshot,
             command::project::get_workspace_dir,
-            command::session::list_plan_documents,
             command::session::list_agent_runs,
             command::session::list_agent_run_events,
             command::session::prepare_resume_agent_run,

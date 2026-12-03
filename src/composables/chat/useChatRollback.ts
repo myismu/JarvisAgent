@@ -15,7 +15,6 @@ import { ref } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   getSessionMeta,
-  listPlanDocuments,
   previewRollbackToCheckpointWithRecall,
   recallLastMessage,
   recallMessage,
@@ -23,7 +22,6 @@ import {
 } from "../../api";
 import { useSessionStore } from "../../stores/session";
 import { useChatStore } from "../../stores/chat";
-import { usePermissionStore } from "../../stores/permission";
 import { extractCommandErrorMessage } from "../../utils/commandError";
 import type { ChatViewMessage, PatchSummary } from "../../types";
 
@@ -74,7 +72,6 @@ export function useChatRollback() {
   const { t } = useI18n();
   const session = useSessionStore();
   const chat = useChatStore();
-  const perm = usePermissionStore();
 
   const rollbackMenu = ref<{
     visible: boolean;
@@ -304,12 +301,6 @@ export function useChatRollback() {
           console.error("加载会话消息失败:", err);
           session.setSessionLoadError(sessionId, true);
         }
-        const planDocuments = await listPlanDocuments(sessionId);
-        perm.planDocumentsBySession = {
-          ...perm.planDocumentsBySession,
-          [sessionId]: planDocuments,
-        };
-        delete perm.planProposals[sessionId];
         chat.triggerRender();
       } catch {
         session.resetSessionView(sessionId);

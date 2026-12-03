@@ -1,25 +1,23 @@
-//! # todo_sync.rs — 方案任务到 TODO 清单的显示投影
+//! # todo_sync.rs — 任务图到 TODO 清单的通用显示投影
 //!
 //! 设计边界（重要）：
-//! - 调度器仍以 SQLite 里的 `TaskManager` 任务图为**唯一执行事实**（依赖、状态、恢复）；
-//! - TODO 只是用户可见的**内存态**清单，关软件即清空；
-//! - 方案审批通过时把任务图投影成一个 TODO 组，调度器状态变化时同步更新。
+//! - 调度器以 SQLite 里的 `TaskManager` 任务图为**唯一执行事实**（依赖、状态、恢复）；
+//! - `TodoPanel` 是用户可见的统一清单视图，承载两类来源：
+//!   1. 主 Agent 通过 `UpdateTodos` 维护的轻量待办组（落库到 `session_todo_groups`）；
+//!   2. 通过 `CreateTask` / `RunSubagentsSequentially` 驱动的调度任务组（`id = "tasks"`），
+//!      **不重复落库**，运行时与冷恢复均直接由 `session_tasks` 任务图投影生成。
 //!
-//! 这样用户只看到一套清单（TodoPanel），不会再出现 TASKS 卡片与 TODO 并存。
+//! 这样用户始终只看到一套清单（TodoPanel），不会出现任务看板与待办清单并存割裂。
 
 use std::collections::HashMap;
 
 use tauri::{Emitter, Manager};
 
-use crate::core::runtime::{SessionContext, SessionManager};
+use crate::core::runtime::SessionManager;
 use crate::infra::types::models::{Task, TaskStatus, TodoGroup, TodoItem, TodoStatus};
 
-use super::tasks::plan_id_of;
-
-/// 方案对应的 TODO 组 id。`plan:` 前缀避免与模型生成的 todo id 冲突。
-pub fn plan_group_id(plan_id: &str) -> String {
-    format!("plan:{}", plan_id)
-}
+/// 调度任务图对应的 TODO 组 id，与模型通过 `UpdateTodos` 生成的普通组区分开。
+pub const TASK_GRAPH_GROUP_ID: &str = "tasks";
 
 /// 任务对应的 TODO 条目 id。
 fn todo_item_id(task_id: i32) -> String {
@@ -34,10 +32,12 @@ fn map_task_status(status: &TaskStatus) -> TodoStatus {
     }
 }
 
-/// 把任务图映射成 TODO 条目，顺序与任务 id 一致（即建图顺序）。
-pub fn plan_items_from_tasks(tasks: &[Task]) -> Vec<TodoItem> {
-    tasks
-        .iter()
+/// 把任务图映射成 TODO 条目，按任务 id 升序排列。
+pub fn todo_items_from_tasks(tasks: &[Task]) -> Vec<TodoItem> {
+    let mut ordered: Vec<&Task> = tasks.iter().collect();
+    ordered.sort_by_key(|task| task.id);
+    ordered
+        .into_iter()
         .map(|task| TodoItem {
             id: todo_item_id(task.id),
             content: task.subject.clone(),
@@ -51,15 +51,18 @@ pub fn plan_items_from_tasks(tasks: &[Task]) -> Vec<TodoItem> {
         .collect()
 }
 
-/// 幂等写入方案对应的 TODO 组。
+/// 幂等写入调度任务图对应的 TODO 组（`id = "tasks"`）。
 ///
-/// 重复审批时保留已有条目的状态（避免把已经 completed 的任务打回 pending），
-/// 同时用最新任务列表覆盖组内条目（方案修订后不会留下旧条目）。
-pub fn upsert_plan_group(groups: &mut Vec<TodoGroup>, plan_id: &str, tasks: &[Task]) {
-    let group_id = plan_group_id(plan_id);
+/// - 若任务列表为空则不创建空组；
+/// - 若已存在同 id 组，用最新任务列表刷新条目（并以任务图中的状态为准，避免残留已删除任务）。
+pub fn upsert_task_group(groups: &mut Vec<TodoGroup>, tasks: &[Task]) {
+    if tasks.is_empty() {
+        return;
+    }
+
     let previous: HashMap<String, TodoStatus> = groups
         .iter()
-        .find(|group| group.id == group_id)
+        .find(|group| group.id == TASK_GRAPH_GROUP_ID)
         .map(|group| {
             group
                 .items
@@ -69,93 +72,45 @@ pub fn upsert_plan_group(groups: &mut Vec<TodoGroup>, plan_id: &str, tasks: &[Ta
         })
         .unwrap_or_default();
 
-    let mut items = plan_items_from_tasks(tasks);
+    let mut items = todo_items_from_tasks(tasks);
     for item in &mut items {
-        if let Some(status) = previous.get(&item.id) {
-            item.status = status.clone();
+        // 已完成的条目不因外部重复同步被意外回退
+        if matches!(previous.get(&item.id), Some(TodoStatus::Completed))
+            && item.status == TodoStatus::Pending
+        {
+            item.status = TodoStatus::Completed;
         }
     }
 
-    match groups.iter_mut().find(|group| group.id == group_id) {
+    match groups.iter_mut().find(|group| group.id == TASK_GRAPH_GROUP_ID) {
         Some(group) => group.items = items,
         None => groups.push(TodoGroup {
-            id: group_id,
+            id: TASK_GRAPH_GROUP_ID.to_string(),
             items,
         }),
     }
 }
 
-/// 恢复期排序键：任务在方案里的原始序号（建图时写入的 1-based `planIndex`）。
-///
-/// 缺失（历史数据 / 手工写入）时排到最后，不让它插到方案中间去。
-fn plan_index_of(task: &Task) -> i64 {
-    task.metadata
-        .as_ref()
-        .and_then(|meta| meta.get("planIndex"))
-        .and_then(|index| index.as_i64())
-        .unwrap_or(i64::MAX)
-}
-
-/// 冷加载恢复：把库里的任务图**重投影**成 plan 组。
+/// 冷加载恢复：把库里的任务图**重投影**成调度任务组（`id = "tasks"`）。
 ///
 /// ## 为什么是重投影，而不是落库
-/// plan 组的唯一真值是 `session_tasks` 里的任务图（依赖、状态、续跑都靠它）。
+/// 调度任务组的唯一真值是 `session_tasks` 里的任务图（依赖、状态、续跑都靠它）。
 /// 再落一份 todo 组就成了两份真值：只要任何一边漏同步，用户看到的清单就会与调度器
-/// 实际状态不一致。所以 plan 组不入 `session_todo_groups`，恢复时现算。
+/// 实际状态不一致。所以该组不入 `session_todo_groups`，恢复时现算。
 ///
 /// ## 口径
-/// - 按 `task.metadata.planId` 分组；没有 `planId` 的是手工任务，与方案无关，直接忽略；
-/// - 组 id 复用 `plan_group_id`、条目复用 `plan_items_from_tasks`（`task:{id}`），
-///   **绝不另写一套 id**——否则调度器 `set_task_status` 按 `task:{id}` 找不到条目，
-///   状态同步会静默失效（不报错，只是面板再也不动）；
-/// - 组内按 `planIndex` 升序，与方案里的呈现顺序一致；
-/// - 整组全部 completed 的组不重建：与入库口径（整组完成即消失）保持一致，
-///   否则用户重启后会被一堆“早就做完”的旧清单刷屏。
-///
-/// ## 幂等
-/// 同一 planId 重复调用走 `upsert_plan_group`：刷新条目内容、保留组位置与已有条目状态。
-pub fn restore_plan_groups(groups: &mut Vec<TodoGroup>, tasks: &[Task]) {
-    // 1) 按方案归并任务（顺手过滤手工任务）
-    let mut buckets: HashMap<&str, Vec<&Task>> = HashMap::new();
-    for task in tasks {
-        if let Some(plan_id) = plan_id_of(task) {
-            buckets.entry(plan_id).or_default().push(task);
-        }
-    }
-
-    // 2) 组内按 planIndex 升序；组间按组内最小 planIndex 升序（缺失排最后）。
-    //    先排组内再排组间，组间才能按“第一个条目”得到稳定顺序，
-    //    不依赖 SQLite 的返回顺序。
-    let mut plans: Vec<(&str, Vec<&Task>)> = buckets.into_iter().collect();
-    for (_, plan_tasks) in plans.iter_mut() {
-        plan_tasks.sort_by_key(|task| plan_index_of(task));
-    }
-    plans.sort_by(|a, b| {
-        let key_a =
-            a.1.first()
-                .map(|task| plan_index_of(task))
-                .unwrap_or(i64::MAX);
-        let key_b =
-            b.1.first()
-                .map(|task| plan_index_of(task))
-                .unwrap_or(i64::MAX);
-        // 同一序号（历史脏数据）时再按方案 id 兜底，保证排序完全确定
-        key_a.cmp(&key_b).then_with(|| a.0.cmp(b.0))
-    });
-
-    // 3) 逐个方案投影成组
-    for (plan_id, plan_tasks) in plans {
-        // 整组完成：不重建（口径同入库层 `todo_group_needs_persist`）
-        if plan_tasks
+/// - 任务列表为空，或整组全部为 `Completed` 时不重建（避免重启后被历史已完成任务刷屏）；
+/// - 只要还有未完成任务，整组按任务 id 升序投影，保留已完成条目的计数以展示 `done/total`；
+/// - 条目 id 统一为 `task:{id}`，确保恢复后调度器 `set_task_status` 精准命中。
+pub fn restore_task_group(groups: &mut Vec<TodoGroup>, tasks: &[Task]) {
+    if tasks.is_empty()
+        || tasks
             .iter()
             .all(|task| task.status == TaskStatus::Completed)
-        {
-            continue;
-        }
-        // 按 planIndex 排好的顺序交给 upsert_plan_group（它按传入顺序生成条目）
-        let ordered: Vec<Task> = plan_tasks.into_iter().cloned().collect();
-        upsert_plan_group(groups, plan_id, &ordered);
+    {
+        return;
     }
+    upsert_task_group(groups, tasks);
 }
 
 /// 更新单个任务对应的 TODO 条目状态。返回是否真的发生了变化。
@@ -173,17 +128,21 @@ pub fn set_task_status(groups: &mut [TodoGroup], task_id: i32, status: TodoStatu
     false
 }
 
-/// 把方案任务图投影到会话的 TODO 组，并广播 `todo-update`。
-pub async fn mirror_plan_tasks(
-    app: &tauri::AppHandle,
-    ctx: &SessionContext,
-    session_id: &str,
-    plan_id: &str,
-    tasks: &[Task],
-) {
+/// 读取当前会话的持久化任务图并投影到 TODO 清单，同时广播 `todo-update`。
+///
+/// 由 `CreateTask`（建图后立即让用户看到进度条）与 `TaskScheduler::run_schedule`（调度启动兜底同步）调用。
+pub async fn mirror_session_tasks(app: &tauri::AppHandle, session_id: &str) {
+    let Some(manager) = app.try_state::<SessionManager>() else {
+        return;
+    };
+    let tasks = super::tasks::TaskManager::for_session(session_id).get_all_tasks();
+    if tasks.is_empty() {
+        return;
+    }
+    let ctx = manager.get_or_create(session_id).await;
     let groups = {
         let mut groups = ctx.todos.lock().await;
-        upsert_plan_group(&mut groups, plan_id, tasks);
+        upsert_task_group(&mut groups, &tasks);
         groups.clone()
     };
     emit_todo_update(app, session_id, &groups);
@@ -245,13 +204,13 @@ mod tests {
     }
 
     #[test]
-    fn plan_items_keep_task_order_and_status() {
+    fn todo_items_keep_task_id_order_and_status() {
         let tasks = vec![
-            task(3, "#1 建库", TaskStatus::Pending),
             task(7, "#2 写接口", TaskStatus::InProgress),
+            task(3, "#1 建库", TaskStatus::Pending),
         ];
 
-        let items = plan_items_from_tasks(&tasks);
+        let items = todo_items_from_tasks(&tasks);
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].id, "task:3");
         assert_eq!(items[1].id, "task:7");
@@ -259,34 +218,22 @@ mod tests {
         assert_eq!(items[1].active_form, "#2 写接口");
     }
 
-    /// 重复审批不能把已完成的条目打回 pending。
+    /// 重复同步不能把已完成的条目打回 pending。
     #[test]
     fn upsert_preserves_completed_status() {
         let mut groups = Vec::new();
-        upsert_plan_group(
-            &mut groups,
-            "plan_1",
-            &[task(1, "#1 建库", TaskStatus::Completed)],
-        );
+        upsert_task_group(&mut groups, &[task(1, "#1 建库", TaskStatus::Completed)]);
+        upsert_task_group(&mut groups, &[task(1, "#1 建库", TaskStatus::Pending)]);
 
-        upsert_plan_group(
-            &mut groups,
-            "plan_1",
-            &[task(1, "#1 建库", TaskStatus::Pending)],
-        );
-
-        assert_eq!(groups.len(), 1, "同一方案只能有一个 TODO 组");
+        assert_eq!(groups.len(), 1, "同一会话只能有一个调度任务组");
+        assert_eq!(groups[0].id, TASK_GRAPH_GROUP_ID);
         assert_eq!(groups[0].items[0].status, TodoStatus::Completed);
     }
 
     #[test]
     fn scheduler_status_update_hits_matching_item() {
         let mut groups = Vec::new();
-        upsert_plan_group(
-            &mut groups,
-            "plan_1",
-            &[task(12, "#3 联调", TaskStatus::Pending)],
-        );
+        upsert_task_group(&mut groups, &[task(12, "#3 联调", TaskStatus::Pending)]);
 
         assert!(set_task_status(&mut groups, 12, TodoStatus::InProgress));
         assert_eq!(groups[0].items[0].status, TodoStatus::InProgress);
@@ -296,34 +243,20 @@ mod tests {
         assert!(!set_task_status(&mut groups, 99, TodoStatus::Completed));
     }
 
-    /// 带方案元数据的任务（`planId` + 1-based `planIndex`），形状与 `plan_tasks_to_specs` 一致
-    fn plan_task(id: i32, subject: &str, status: TaskStatus, plan_id: &str, index: i64) -> Task {
-        let mut built = task(id, subject, status);
-        built.metadata = Some(serde_json::json!({
-            "source": "plan",
-            "planId": plan_id,
-            "planIndex": index,
-        }));
-        built
-    }
-
-    /// 重投影的 id 必须与运行期完全一致：组 `plan:{planId}`、条目 `task:{id}`。
-    ///
-    /// 这条是恢复链路的地基：id 一旦不一致，调度器 `set_task_status` 就再也找不到条目
-    /// （不报错、不广播，面板看着正常但永远不更新）。
+    /// 重投影的 id 必须与运行期完全一致：组 `tasks`、条目 `task:{id}`。
     #[test]
     fn restore_rebuilds_same_ids_as_runtime() {
         let mut groups = Vec::new();
-        restore_plan_groups(
+        restore_task_group(
             &mut groups,
             &[
-                plan_task(5, "#1 建库", TaskStatus::Completed, "plan_1", 1),
-                plan_task(8, "#2 写接口", TaskStatus::Pending, "plan_1", 2),
+                task(5, "#1 建库", TaskStatus::Completed),
+                task(8, "#2 写接口", TaskStatus::Pending),
             ],
         );
 
         assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0].id, plan_group_id("plan_1"));
+        assert_eq!(groups[0].id, TASK_GRAPH_GROUP_ID);
         assert_eq!(groups[0].items[0].id, "task:5");
         assert_eq!(groups[0].items[1].id, "task:8");
         assert_eq!(groups[0].items[0].status, TodoStatus::Completed);
@@ -333,61 +266,31 @@ mod tests {
         assert_eq!(groups[0].items[1].status, TodoStatus::InProgress);
     }
 
-    /// 整组已完成的方案不重建（与入库口径一致：整组完成 = 自动消失）。
+    /// 整组已完成的任务图不重建（避免重启后刷屏）。
     #[test]
     fn restore_skips_fully_completed_group() {
         let mut groups = Vec::new();
-        restore_plan_groups(
+        restore_task_group(
             &mut groups,
             &[
-                plan_task(1, "#1 建库", TaskStatus::Completed, "plan_done", 1),
-                plan_task(2, "#2 写接口", TaskStatus::Completed, "plan_done", 2),
-                plan_task(3, "#1 联调", TaskStatus::Pending, "plan_live", 1),
+                task(1, "#1 建库", TaskStatus::Completed),
+                task(2, "#2 写接口", TaskStatus::Completed),
             ],
         );
 
-        assert_eq!(groups.len(), 1, "只有还有未完成条目的方案才重建");
-        assert_eq!(groups[0].id, plan_group_id("plan_live"));
+        assert!(groups.is_empty());
     }
 
-    /// 无 `planId` 的手工任务不参与重投影（它们不属于任何方案组）。
-    #[test]
-    fn restore_ignores_manual_tasks() {
-        let mut groups = Vec::new();
-        restore_plan_groups(&mut groups, &[task(7, "随手记一件事", TaskStatus::Pending)]);
-        assert!(groups.is_empty(), "手工任务不得凭空造出一个 plan 组");
-    }
-
-    /// 组内条目按 planIndex（而不是任务 id / 库返回顺序）排序。
-    #[test]
-    fn restore_orders_items_by_plan_index() {
-        let mut groups = Vec::new();
-        restore_plan_groups(
-            &mut groups,
-            &[
-                plan_task(9, "#2 写接口", TaskStatus::Pending, "plan_1", 2),
-                plan_task(4, "#1 建库", TaskStatus::Pending, "plan_1", 1),
-            ],
-        );
-
-        let ids: Vec<&str> = groups[0]
-            .items
-            .iter()
-            .map(|item| item.id.as_str())
-            .collect();
-        assert_eq!(ids, vec!["task:4", "task:9"]);
-    }
-
-    /// 重复恢复幂等：不堆出第二个同名组，且不会把已完成条目打回 pending。
+    /// 重复恢复幂等：不堆出第二个同名组。
     #[test]
     fn restore_is_idempotent() {
         let mut groups = Vec::new();
         let tasks = [
-            plan_task(1, "#1 建库", TaskStatus::Completed, "plan_1", 1),
-            plan_task(2, "#2 写接口", TaskStatus::Pending, "plan_1", 2),
+            task(1, "#1 建库", TaskStatus::Completed),
+            task(2, "#2 写接口", TaskStatus::Pending),
         ];
-        restore_plan_groups(&mut groups, &tasks);
-        restore_plan_groups(&mut groups, &tasks);
+        restore_task_group(&mut groups, &tasks);
+        restore_task_group(&mut groups, &tasks);
 
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].items.len(), 2);

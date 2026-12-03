@@ -128,23 +128,26 @@ fn apply_todo_update(groups: &mut Vec<TodoGroup>, todos: Vec<TodoItem>) -> Optio
     }
 }
 
-/// 方案任务图投影出来的 TODO 组 id 前缀。
+/// 调度任务图投影出来的 TODO 组 id（`tasks` 以及历史遗留的 `plan:` 前缀）。
 ///
-/// 事实来源是 `core::orchestration::todo_sync::plan_group_id`（形如 `plan:<plan_id>`）。
-/// 本工具只需要知道「哪些组不该落库」，所以只做前缀判断，不反向依赖编排层的拼接函数。
-const PLAN_GROUP_ID_PREFIX: &str = "plan:";
+/// 事实来源是 `core::orchestration::todo_sync::TASK_GRAPH_GROUP_ID`。
+/// 本工具只需要知道「哪些组不该重复落库」，所以只做 id 判断。
+const TASK_GRAPH_GROUP_ID: &str = "tasks";
+const LEGACY_PLAN_GROUP_ID_PREFIX: &str = "plan:";
 
 /// 从会话全部清单里挑出**需要写穿落库**的组。
 ///
 /// 两条口径：
-/// - `plan:` 组不落库：方案组的唯一事实是 `session_tasks` 里的任务图，会话恢复时由
-///   `todo_sync` 按 planId 重新投影；这里若再存一份，重启后就会出现两份同 id 的组互相打架。
+/// - `tasks`（及历史 `plan:`）组不落库：调度任务组的唯一事实是 `session_tasks` 里的任务图，
+///   会话恢复时由 `todo_sync::restore_task_group` 重新投影；这里若再存一份，重启后就会出现双份真值。
 /// - 其余组整组交出：一个组里只要有未完成条目，仓储层就整组（含已完成条目）写入，
 ///   保证恢复后 done/total 进度不失真；整组完成则由仓储层自动跳过（等于从库里消失）。
 fn persistable_groups(groups: &[TodoGroup]) -> Vec<TodoGroup> {
     groups
         .iter()
-        .filter(|group| !group.id.starts_with(PLAN_GROUP_ID_PREFIX))
+        .filter(|group| {
+            group.id != TASK_GRAPH_GROUP_ID && !group.id.starts_with(LEGACY_PLAN_GROUP_ID_PREFIX)
+        })
         .cloned()
         .collect()
 }
@@ -386,11 +389,12 @@ mod tests {
             .all(|g| g.items.iter().all(|i| i.status == TodoStatus::Completed)));
     }
 
-    /// 方案组不能落库，否则重启后与任务图重投影出来的组重复。
+    /// 调度任务组（tasks 及历史 plan:）不能落库，否则重启后与任务图重投影出来的组重复。
     #[test]
-    fn plan_groups_are_not_persisted() {
+    fn task_graph_groups_are_not_persisted() {
         let groups = vec![
-            group("plan:plan_1", vec![item("task:1", TodoStatus::Pending)]),
+            group("tasks", vec![item("task:1", TodoStatus::Pending)]),
+            group("plan:plan_1", vec![item("task:2", TodoStatus::Pending)]),
             group("g1", vec![item("a", TodoStatus::Pending)]),
         ];
 

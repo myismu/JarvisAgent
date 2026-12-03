@@ -105,7 +105,7 @@ describe("agentEvents 事件域集成测试", () => {
     vi.useRealTimers();
   });
 
-  it("权限队列与方案审批：按 id 精确移除权限请求，提交方案自动替换正文原文", async () => {
+  it("权限队列与运行期咨询：按 id 精确移除，互不覆盖", async () => {
     const { session, perm, emit } = await createTestHarness();
     session.activeSessionId = "s1";
 
@@ -122,19 +122,20 @@ describe("agentEvents 事件域集成测试", () => {
     });
     expect(perm.permissionQueue.map((item) => item.id)).toEqual(["p2"]);
 
-    // 正文缓冲中包含方案原文，plan-proposal 到达后应被替换成 i18n 提示并登记 pending 文档
-    const view = session.getSessionView("s1");
-    view.contentBuffer = "前言\n完整方案内容\n后记";
-    await emit("plan-proposal", {
-      id: "plan_1",
+    // 运行期咨询卡片入队与精确移除
+    await emit("user-question-request", {
+      id: "uq_1",
       sessionId: "s1",
-      title: "重构方案",
-      content: "完整方案内容",
+      title: "确认选项",
+      questions: [],
     });
-    expect(view.contentBuffer).toContain("plan.submittedNotice");
-    expect(view.contentBuffer).not.toContain("完整方案内容");
-    expect(perm.currentPlanDocuments[0]?.id).toBe("plan_1");
-    expect(perm.currentPlanDocuments[0]?.status).toBe("pending");
+    expect(perm.userQuestion?.id).toBe("uq_1");
+    await emit("user-question-resolved", {
+      id: "uq_1",
+      sessionId: "s1",
+      status: "answered",
+    });
+    expect(perm.userQuestion).toBeNull();
   });
 
   it("流式对话与子代理隔离：isSubAgent=true 不注入主聊天，notice_clear 仅清同来源标注", async () => {

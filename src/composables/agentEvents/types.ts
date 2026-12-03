@@ -59,7 +59,6 @@ export interface AgentEventsLoaders {
   refreshSessionHistory: (sessionId: string, reason: string) => Promise<void>;
   loadSubAgentRunsFromBackend: (sid?: string | null) => Promise<void>;
   loadSubAgentTraceFromBackend: (runId: string) => Promise<void>;
-  loadPlanDocumentsFromBackend: (sid?: string | null) => Promise<void>;
   loadTodosFromBackend: (sid?: string | null) => Promise<void>;
   loadAgentRunsFromBackend: (
     sid?: string | null,

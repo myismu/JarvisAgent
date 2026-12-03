@@ -128,99 +128,6 @@ pub struct StreamConfig {
     pub crash_protection: bool,
 }
 
-/// 尝试从 ExecuteTool 的参数中提取 ProposePlan 的 content 字段
-/// ExecuteTool 的参数格式: {"name": "ProposePlan", "args": {"title": "...", "content": "..."}}
-fn extract_deferred_propose_plan_content(partial_json: &str) -> Option<String> {
-    // 快速过滤：必须是 ExecuteTool 且包含 ProposePlan
-    if !partial_json.contains("ExecuteTool") && !partial_json.contains("\"name\"") {
-        return None;
-    }
-    if !partial_json.contains("ProposePlan") {
-        return None;
-    }
-
-    // 尝试解析为完整 JSON
-    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(partial_json) {
-        if let Some(name) = parsed.get("name").and_then(|v| v.as_str()) {
-            if name == "ProposePlan" {
-                if let Some(args) = parsed.get("args") {
-                    if let Some(content) = args.get("content").and_then(|v| v.as_str()) {
-                        return Some(content.to_string());
-                    }
-                }
-            }
-        }
-        return None;
-    }
-
-    // 不完整 JSON：尝试提取 args.content 字段
-    // 先检查 name 是否为 ProposePlan
-    if let Some(name_start) = partial_json.find("\"name\"") {
-        let after_name = &partial_json[name_start + 6..];
-        if let Some(colon_pos) = after_name.find(':') {
-            let value_part = after_name[colon_pos + 1..].trim_start();
-            if let Some(name_value) = value_part.strip_prefix('"') {
-                if let Some(end_quote) = name_value.find('"') {
-                    let name = &name_value[..end_quote];
-                    if name != "ProposePlan" {
-                        return None;
-                    }
-                }
-            }
-        }
-    }
-
-    // 提取 args 中的 content
-    if let Some(args_start) = partial_json.find("\"args\"") {
-        let after_args = &partial_json[args_start + 6..];
-        if let Some(content_start) = after_args.find("\"content\"") {
-            let after_content_key = &after_args[content_start + 9..];
-            if let Some(colon_pos) = after_content_key.find(':') {
-                let value_part = after_content_key[colon_pos + 1..].trim_start();
-                if let Some(after_quote) = value_part.strip_prefix('"') {
-                    let mut content = String::new();
-                    let mut chars = after_quote.chars().peekable();
-                    while let Some(c) = chars.next() {
-                        if c == '\\' {
-                            if let Some(next) = chars.next() {
-                                match next {
-                                    'n' => content.push('\n'),
-                                    't' => content.push('\t'),
-                                    'r' => content.push('\r'),
-                                    '\\' => content.push('\\'),
-                                    '"' => content.push('"'),
-                                    '/' => content.push('/'),
-                                    'u' => {
-                                        let mut hex = String::new();
-                                        for _ in 0..4 {
-                                            if let Some(hc) = chars.next() {
-                                                hex.push(hc);
-                                            }
-                                        }
-                                        if let Ok(code) = u32::from_str_radix(&hex, 16) {
-                                            if let Some(ch) = char::from_u32(code) {
-                                                content.push(ch);
-                                            }
-                                        }
-                                    }
-                                    _ => content.push(next),
-                                }
-                            }
-                        } else if c == '"' {
-                            break;
-                        } else {
-                            content.push(c);
-                        }
-                    }
-                    return Some(content);
-                }
-            }
-        }
-    }
-
-    None
-}
-
 /// 流式处理结果
 pub struct StreamResult {
     pub blocks: Vec<ContentBlock>,
@@ -393,8 +300,6 @@ pub async fn process_stream(
     let mut stop_reason: Option<String> = None;
     let mut logged_textual_tool_violation = false;
     let mut usage_raw: Option<String> = None;
-    // 追踪 ProposePlan 工具调用的流式内容，用于实时推送到前端
-    let mut propose_plan_stream_sent: HashMap<usize, usize> = HashMap::new();
     // 空闲超时：只统计"一个有效帧都没收到"的情况。
     // 已收到帧却中断时，部分内容已推送给前端（可能已进入本轮的 events 行），
     // 此时重试会在界面上拼出重复文本，因此仅零产出才标记为可重试。
@@ -741,33 +646,6 @@ pub async fn process_stream(
                     };
                     if let Some(buf) = tool_input_buffers.get_mut(&block_index) {
                         buf.push_str(&fragment);
-                        // 实时提取 ProposePlan 的 content 并推送到前端（通过 ExecuteTool 调用）
-                        if let Some(ContentBlock::ToolUse { name, .. }) =
-                            current_blocks.get(block_index)
-                        {
-                            let content = if name == "ExecuteTool" {
-                                extract_deferred_propose_plan_content(buf)
-                            } else {
-                                None
-                            };
-                            if let Some(content) = content {
-                                let sent_len = propose_plan_stream_sent
-                                    .get(&block_index)
-                                    .copied()
-                                    .unwrap_or(0);
-                                if content.len() > sent_len {
-                                    let new_chunk = &content[sent_len..];
-                                    let _ = app.emit(
-                                        "plan-proposal-stream",
-                                        crate::infra::types::events::PlanProposalStreamEvent {
-                                            content: new_chunk.to_string(),
-                                            session_id: sid.to_string(),
-                                        },
-                                    );
-                                    propose_plan_stream_sent.insert(block_index, content.len());
-                                }
-                            }
-                        }
                     }
                 }
                 ProtocolEvent::UsageObserved(usage) => {

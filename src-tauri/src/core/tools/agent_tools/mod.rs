@@ -1,13 +1,12 @@
 //! # agent_tools — Agent 专用工具模块
 //!
-//! 包含子代理执行引擎、技能加载、上下文压缩、记忆整理、方案审批等工具。
+//! 包含子代理执行引擎、技能加载、上下文压缩、记忆整理、运行期咨询等工具。
 //!
 //! ## 子模块
 //! - `subagent`: 子代理执行引擎（独立 Agent Loop，支持只读/读写模式）
 //! - `subagent_budget`: 子代理执行预算判据（无进展超时 / 硬上限，纯函数可单测）
 //! - `skill`: 技能加载
 //! - `compact`: 上下文压缩
-//! - `plan`: 方案审批工具
 //!
 //! ## 关键导出
 //! - `run_subagent()`: 子代理执行引擎
@@ -15,13 +14,11 @@
 //! - `load_skill()`: 按名称加载技能知识
 //! - `compact()`: 手动触发上下文压缩
 //! - `memory`: 全局记忆读写（ReadMemory / UpdateMemory / ConsolidateMemory）
-//! - `propose_plan()`: 方案审批工具，推送方案到前端并阻塞等待用户决策
 
 mod ask_user;
 mod compact;
 mod mcp_resource;
 mod memory;
-mod plan;
 mod session_image;
 mod skill;
 mod subagent;
@@ -37,7 +34,6 @@ pub use memory::{
     consolidate_memory, extract_profile, read_memory, update_memory, MEMORY_BUDGET_CHARS,
     MEMORY_CONSOLIDATE_THRESHOLD_CHARS, MEMORY_SECTIONS, PROFILE_SECTIONS,
 };
-pub use plan::propose_plan;
 pub use session_image::view_session_image;
 pub use skill::load_skill;
 pub use subagent::{run_subagent, SubagentRunParams};
@@ -267,7 +263,7 @@ crate::define_tools! {
             "AskUser",
             desc: "运行期间向用户发起结构化选择题咨询并即时获取回复",
             hint: "ask user question clarify choice options interactive",
-            schema_desc: "【运行期咨询工具】当执行或规划中遇到真实需求歧义、多方案分叉或缺少必要业务参数时调用，前端会弹出选择题咨询框（默认附带「其他」自填项）并暂停等待用户即时回复，拿到结果后在当前循环中继续执行。单次最多打包 1~5 道题，每题 2~6 个选项。注意：不替代 ProposePlan（整套复杂方案审批仍用 ProposePlan），也不要把能自行推断的小事拿来打扰用户。",
+            schema_desc: "【运行期咨询工具】当执行或规划中遇到真实需求歧义、多方案分叉或缺少必要业务参数时调用，前端会弹出选择题咨询框（默认附带「其他」自填项）并暂停等待用户即时回复，拿到结果后在当前循环中继续执行。单次最多打包 1~5 道题，每题 2~6 个选项。注意：不要把能自行推断的小事拿来打扰用户。",
             props: {
                 title: string => "可选：本次咨询卡片的简短标题（如「确认架构选型」）",
                 questions: array items {
@@ -302,36 +298,10 @@ crate::define_tools! {
             concurrency_safe: false,
         ),
         crate::tool_def!(
-            "ProposePlan",
-            desc: "提交复杂任务实施方案给用户审阅",
-            hint: "propose plan review approval",
-            schema_desc: "【方案审批工具】将实施方案提交给用户审阅。当面对复杂任务（涉及多步骤修改、架构变更等），必须使用此工具提交方案文档，等待用户确认后才能继续执行。方案内容使用 Markdown 格式。前端会以专门的预览面板展示方案，用户可以选择同意或拒绝。task_breakdown 字段用于结构化任务分解，每项包含 subject（任务名）、description（详情）、depends_on（前置任务序号数组，从1开始）、can_parallel_with（可并行任务序号数组）。",
-            // 内容规范（必填项 / 推荐补充 / 字段格式）统一下沉到这里，提示词那边不再重复：
-            // 从提示词搬来合并（2026-09-21）—— 原先提示词要求写 3 项、schema 要求写 7 项，
-            // 模型看两处会得到两套冲突的要求。现取并集，以此处为唯一口径。
-            props: {
-                title: string => "方案标题",
-                content: string => "方案正文（Markdown 格式）。必填：需求理解、变更范围、目录结构（新增/修改的文件，树形展示）、具体实现步骤、风险评估、任务拆分统计（任务数、阶段划分、预计耗时）、依赖关系图、并行执行策略。推荐补充（有则更好）：技术栈、API 设计、UI 路由结构、各任务的预计耗时/新增行数/复杂度、分波执行建议、并行收益估算、失败处理策略",
-                task_breakdown: array items {
-                    "type": "object",
-                    "properties": {
-                        "subject": {"type": "string", "description": "任务名。格式：#序号 任务描述。"},
-                        "description": {"type": "string", "description": "任务详情，含验收口径；预计耗时如【5 min】建议写上。"},
-                        "depends_on": {"type": "array", "items": {"type": "integer"}, "description": "前置任务序号数组（1-based），无则空数组。"},
-                        "can_parallel_with": {"type": "array", "items": {"type": "integer"}, "description": "可并行任务序号数组（1-based），调度器无强依赖时可由 depends_on 推导。"}
-                    },
-                    "required": ["subject"]
-                } => "【必填】结构化任务分解列表。审批通过后系统会据此自动创建任务图并驱动子 Agent 执行，不能省略——重点是拆得可执行、依赖清晰。",
-            },
-            required: ["title", "content", "task_breakdown"],
-            category: "Agent 调度",
-            defer: true,
-        ),
-        crate::tool_def!(
             "SwitchWorkMode",
             desc: "切换 Agent 工作模式",
             hint: "switch work mode edit plan",
-            schema_desc: "切换 Agent 的工作模式，只支持 edit（编辑）和 plan（规划）。编辑模式下遇到复杂任务时，可切换到计划模式进行深度规划；规划完成后切回编辑模式执行。注意：权限档位（请求审批 / 帮我批准）由用户在界面上控制，不由本工具切换。此工具不影响用户类型（user/developer）。",
+            schema_desc: "切换 Agent 的工作模式，只支持 edit（编辑）和 plan（规划）。编辑模式下遇到复杂任务时，可切换到规划模式进行只读探索与方案讨论；用户确认方案后切回编辑模式执行。注意：权限档位（请求审批 / 帮我批准）由用户在界面上控制，不由本工具切换。此工具不影响用户类型（user/developer）。",
             props: {
                 mode: string => "目标工作模式：edit（编辑）、plan（规划）",
                 reason: string => "切换原因，会展示给用户",
@@ -346,7 +316,7 @@ crate::define_tools! {
             "RunSubagent",
             desc: "产生具有干净上下文的子代理执行具体操作",
             hint: "task subagent delegate spawn worker",
-            schema_desc: format!("【真正执行】产生一个具有干净上下文环境的子代理 (Subagent) 去实际执行探索或具体操作任务。适合单个临时委派；复杂任务应优先使用 CreateTask/UpdateTask 构建依赖图，再调用 RunSubagentsSequentially 统一调度，避免手动连续 RunSubagent 串行执行。使用 description 提供短活动标签，使用 prompt 提供完整任务说明，使用 subagent_type 选择专用代理。与父进程共享文件系统但不共享对话历史。可用 subagent_type:\n{}", AgentRegistry::global().prompt_listing()),
+            schema_desc: format!("【真正执行】产生一个具有干净上下文环境的子代理 (Subagent) 去实际执行探索或具体操作任务。适合单个临时委派或只读代码调研；多模块可并行任务可使用 CreateTask 构建依赖图后调用 RunSubagentsSequentially 统一调度。在规划模式（plan）下本工具仍可调用，但后端会强制限定为只读模式（read_only=true）。使用 description 提供短活动标签，使用 prompt 提供完整任务说明，使用 subagent_type 选择专用代理。与父进程共享文件系统但不共享对话历史。可用 subagent_type:\n{}", AgentRegistry::global().prompt_listing()),
             props: {
                 prompt: string => "要子代理完成的任务说明，越详细越好。包括你想要子代理返回什么数据。",
                 description: string => "Short 3-8 word activity label shown in the UI, e.g. 'Review notebook edits'.",
@@ -357,21 +327,11 @@ crate::define_tools! {
                 // 末句从提示词搬来（2026-09-21）：general 的 read_only_default 是 true，
                 // 所以直调的通用子代理默认拿不到写工具 —— 想让它写文件/跑命令必须显式放权。
                 // 这条不说清楚，模型会派一个"只读"子代理去改代码，然后困惑于它什么都改不了。
-                read_only: boolean => "Optional permission override. If omitted, the selected subagent_type default is used. true filters out every tool whose registry metadata is not read-only; false still respects the selected agent allowlist/denylist. NOTE: the general profile defaults to read-only — if the subagent needs to write files or run commands, you must pass read_only: false explicitly.",
+                read_only: boolean => "Optional permission override. If omitted, the selected subagent_type default is used. true filters out every tool whose registry metadata is not read-only; false still respects the selected agent allowlist/denylist. NOTE: in plan mode, read_only is always forced to true by the backend. In edit mode, the general profile defaults to read-only — if the subagent needs to write files or run commands, pass read_only: false explicitly.",
                 skills: array items {"type": "string"} => "Optional list of skill names to make available to this subagent. Only specified skills will be injected into the subagent's context. If omitted, no skills are injected. Use GetToolCatalog to discover available skill names.",
             },
             required: ["prompt"],
             category: "Agent 调度",
-            // 按需工具。曾长期是核心工具，理由是"run_subagent 的 future 不满足 Send，
-            // 进 dispatch_tool_call 会编译失败（E0277）"（2026-09-20 的排查结论）——
-            // 该结论是错的：本工程多处用 `JoinSet::spawn` / `tokio::spawn` 起子代理，
-            // 二者都要求 `F: Send`（tokio/src/task/join_set.rs），而 run_subagent 一直被
-            // 这样 spawn，从未有过编译问题。详见 core/tools/mod.rs 里 RunSubagent 分支的说明。
-            //
-            // 为什么必须退出核心集合：核心工具集要保持字节恒定（多厂商前缀缓存命中），
-            // 而 RunSubagent 在 PLAN_BLOCKED_EXTRA 里——留在恒定集合里，等于让模型在
-            // 规划模式下始终看得见一个"调用必被拦"的工具。它与 RunSubagentsSequentially
-            // 同类，可见性口径必须一致。
             defer: true,
             concurrency_safe: true,
         ),

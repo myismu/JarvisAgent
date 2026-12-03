@@ -84,8 +84,6 @@ import type {
   HistoryTurnSnapshot,
   SessionMessage,
   PagedSessionMessages,
-  PlanTask,
-  PlanDocument,
   TodoStatus,
   TodoProgress,
   TodoItem,
@@ -143,8 +141,6 @@ import type {
   AgentStepEvent,
   PermissionRequestEvent,
   PermissionResolvedEvent,
-  PlanProposalEvent,
-  PlanProposalStreamEvent,
   ApprovalModeChangedEvent,
   AgentReadOnlyChangedEvent,
   AgentWorkModeChangedEvent,
@@ -292,8 +288,6 @@ export type {
   HistoryTurnSnapshot,
   SessionMessage,
   PagedSessionMessages,
-  PlanTask,
-  PlanDocument,
   TodoStatus,
   TodoProgress,
   TodoItem,
@@ -351,8 +345,6 @@ export type {
   AgentStepEvent,
   PermissionRequestEvent,
   PermissionResolvedEvent,
-  PlanProposalEvent,
-  PlanProposalStreamEvent,
   ApprovalModeChangedEvent,
   AgentReadOnlyChangedEvent,
   AgentWorkModeChangedEvent,
@@ -494,16 +486,7 @@ export interface PermissionRequest {
   warning?: string | null;
 }
 
-export interface PlanProposal {
-  id: string;
-  title: string;
-  content: string;
-  sessionId?: string;
-}
-
-export type PlanDocumentStatus = "pending" | "approved" | "rejected" | "revision_requested";
-
-// PlanDocument / BackgroundTask 已迁移至 ./generated/contracts.ts 自动生成。
+// BackgroundTask 已迁移至 ./generated/contracts.ts 自动生成。
 
 // === Agent 执行追踪类型 ===
 

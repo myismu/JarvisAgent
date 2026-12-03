@@ -55,7 +55,6 @@ const MUTATION_TOOLS: &[&str] = &[
     "RenameFile",
     "RunCommand",
     "EditNotebook",
-    "ProposePlan",
 ];
 
 /// 判断是否需要触发反思审查
@@ -376,14 +375,6 @@ mod tests {
             0,
             0,
             &["RunCommand".into()],
-            ""
-        ));
-        assert!(should_reflect(
-            "always",
-            3,
-            0,
-            0,
-            &["ProposePlan".into()],
             ""
         ));
     }

@@ -28,17 +28,10 @@ pub struct Capabilities {
     pub run_commands: bool,
     /// 任务编排（CreateTask / UpdateTask / DeleteTask / UpdateTodos）
     pub orchestrate: bool,
-    /// 派子代理（RunSubagent / RunSubagentsSequentially）
-    ///
-    /// 刻意与 `orchestrate` 分成两个字段：规划模式要禁的是"把活派出去让别人写"
-    /// （子代理内层固定 `edit` 模式，写工具对它全量可见），而不是"列任务清单"。
-    /// 合成一个字段的后果是规划模式连 `CreateTask` 一起报不可用，把规划能力也砍掉了。
-    ///
-    /// ⚠️ 该能力为 `false` 时，`context_block` / `summary_line` **整项不输出**，
-    /// 而不是输出"不可用"。详见 `context_block` 的文档注释。
+    /// 派发单个子代理（RunSubagent；规划模式下由后端强制只读）
     pub delegate: bool,
-    /// 提交方案审批（ProposePlan）
-    pub plan: bool,
+    /// 批量并行调度读写子代理（RunSubagentsSequentially；仅编辑模式可用）
+    pub schedule_subagents: bool,
     /// 切换工作模式（SwitchWorkMode）
     pub switch_mode: bool,
 }
@@ -65,15 +58,12 @@ impl Capabilities {
             run_commands: allowed("RunCommand"),
             orchestrate: allowed("CreateTask"),
             delegate: allowed("RunSubagent"),
-            plan: allowed("ProposePlan"),
+            schedule_subagents: allowed("RunSubagentsSequentially"),
             switch_mode: allowed("SwitchWorkMode"),
         }
     }
 
     /// 单行摘要，用于工具目录/搜索结果的"能力边界"结论。
-    ///
-    /// 「派子代理」**只在可用时列出**（见 `delegate` 字段注释）：规划模式下
-    /// 整项不出现，而不是写成"派子代理 不可用"。
     pub fn summary_line(&self) -> String {
         let mark = |ok: bool| if ok { "可用" } else { "不可用" };
         let mut parts = vec![
@@ -83,9 +73,12 @@ impl Capabilities {
             format!("任务编排 {}", mark(self.orchestrate)),
         ];
         if self.delegate {
-            parts.push(format!("派子代理 {}", mark(self.delegate)));
+            if self.schedule_subagents {
+                parts.push("派子代理 可用".to_string());
+            } else {
+                parts.push("只读子代理探索 可用".to_string());
+            }
         }
-        parts.push(format!("方案规划 {}", mark(self.plan)));
         parts.push(format!("模式切换 {}", mark(self.switch_mode)));
         parts.join(" / ")
     }
@@ -94,14 +87,6 @@ impl Capabilities {
     ///
     /// 这段文本的作用是"消灭探测"：模型在第一轮就知道哪些能力不存在，
     /// 不需要（也不允许）用 GetToolCatalog / DiscoverTools 去验证。
-    ///
-    /// ⚠️ 「不可用」分两类，**措辞策略相反**：
-    /// 1. 用户可能主动要求、模型需要当场如实回绝的（写文件 / 执行命令）——
-    ///    必须**显式声明不可用**，否则模型会去试探、绕行；
-    /// 2. 系统流程在别处交代、当前模式下压根不该进入模型考虑范围的（派子代理）——
-    ///    **整项不提**。写成"不可用"等于告诉模型"有这个东西"，它就会围绕它
-    ///    做心理活动，甚至向用户解释"本环境不支持子代理"（真实事故：
-    ///    会话 47ecd917 的 thinking 与 plan.md 相互打架，"派子代理 不可用"是起因之一）。
     pub fn context_block(&self) -> String {
         let mark = |ok: bool| {
             if ok {
@@ -124,14 +109,13 @@ impl Capabilities {
             "- 任务编排（建任务清单 / 待办）：{}\n",
             mark(self.orchestrate)
         ));
-        // 派子代理：只在可用时列出（规划模式下整项不出现，理由见上方文档注释）
         if self.delegate {
-            out.push_str("- 派子代理（RunSubagent / RunSubagentsSequentially）：可用\n");
+            if self.schedule_subagents {
+                out.push_str("- 派子代理（RunSubagent / RunSubagentsSequentially）：可用\n");
+            } else {
+                out.push_str("- 只读子代理探索（RunSubagent，系统强制只读）：可用\n");
+            }
         }
-        out.push_str(&format!(
-            "- 提交方案审批（ProposePlan）：{}\n",
-            mark(self.plan)
-        ));
         out.push_str(&format!(
             "- 切换工作模式（SwitchWorkMode）：{}\n",
             mark(self.switch_mode)
@@ -155,21 +139,20 @@ mod tests {
     fn edit_mode_has_full_capabilities() {
         let caps = Capabilities::for_work_mode("edit", &ToolFilter::allow_all());
         assert!(caps.read && caps.write && caps.run_commands);
-        assert!(caps.orchestrate && caps.delegate && caps.plan && caps.switch_mode);
+        assert!(caps.orchestrate && caps.delegate && caps.schedule_subagents && caps.switch_mode);
     }
 
     #[test]
-    fn plan_mode_explores_but_does_not_write() {
+    fn plan_mode_explores_with_readonly_subagent_but_does_not_write() {
         let caps = Capabilities::for_work_mode("plan", &ToolFilter::allow_all());
         assert!(caps.read);
         assert!(!caps.write, "规划模式不能直接改文件");
         assert!(!caps.run_commands, "规划模式不能执行写命令");
-        assert!(caps.plan, "规划模式必须能提交方案");
-        // 规划模式必须能列任务清单，但不能把活派出去让别人写
         assert!(caps.orchestrate, "规划模式要能建任务清单");
+        assert!(caps.delegate, "规划模式允许派发只读子代理并行探索");
         assert!(
-            !caps.delegate,
-            "规划模式禁止派子代理：子代理内层固定 edit 模式，等于绕过写保护"
+            !caps.schedule_subagents,
+            "规划模式禁止批量写调度器 RunSubagentsSequentially"
         );
     }
 
@@ -182,36 +165,22 @@ mod tests {
         assert!(block.contains("修改文件（写入/编辑/删除/重命名）：不可用"));
     }
 
-    /// **回归锁（2026-09-21）**：规划模式下「派子代理」**整项不出现**。
-    ///
-    /// 此前写法是"派子代理（…）：不可用（本会话不存在对应工具）"，本意是消灭探测，
-    /// 实际效果相反：它把"子代理"这个概念塞进了模型视野，模型于是围绕它做心理活动，
-    /// 甚至准备在方案里向用户写"本环境不支持子代理"。规划模式压根不该让模型
-    /// 考虑这件事，所以正确做法是**不提**。
+    /// 规划模式下显式说明只读子代理探索可用，且不得暴露批量写调度器 RunSubagentsSequentially。
     #[test]
-    fn plan_mode_never_mentions_subagent_at_all() {
+    fn plan_mode_lists_readonly_subagent_and_hides_write_scheduler() {
         let caps = Capabilities::for_work_mode("plan", &ToolFilter::allow_all());
         let block = caps.context_block();
-        assert!(
-            !block.contains("派子代理"),
-            "规划模式能力块不得出现「派子代理」"
-        );
-        assert!(
-            !block.contains("RunSubagent"),
-            "规划模式能力块不得出现子代理工具名"
-        );
-        assert!(
-            !caps.summary_line().contains("派子代理"),
-            "摘要行同样不得出现"
-        );
-        assert!(!caps.summary_line().contains("RunSubagent"));
+        assert!(block.contains("只读子代理探索"));
+        assert!(block.contains("RunSubagent"));
+        assert!(!block.contains("RunSubagentsSequentially"));
+        assert!(caps.summary_line().contains("只读子代理探索 可用"));
     }
 
-    /// 反向锁：edit 模式下子代理确实可用，能力块应当照常列出（别把整项删没了）。
+    /// 反向锁：edit 模式下完整子代理能力照常列出。
     #[test]
     fn edit_mode_still_lists_subagent_when_available() {
         let caps = Capabilities::for_work_mode("edit", &ToolFilter::allow_all());
-        assert!(caps.delegate);
+        assert!(caps.delegate && caps.schedule_subagents);
         assert!(caps.context_block().contains("派子代理"));
         assert!(caps.summary_line().contains("派子代理 可用"));
     }

@@ -184,7 +184,6 @@ export function useAgentEvents() {
     disposeListeners: disposeAgentListeners,
     loadSubAgentRunsFromBackend: loaders.loadSubAgentRunsFromBackend,
     loadSubAgentTraceFromBackend: loaders.loadSubAgentTraceFromBackend,
-    loadPlanDocumentsFromBackend: loaders.loadPlanDocumentsFromBackend,
     loadTodosFromBackend: loaders.loadTodosFromBackend,
     loadAgentRunsFromBackend: loaders.loadAgentRunsFromBackend,
     loadAgentRunEventsFromBackend: loaders.loadAgentRunEventsFromBackend,

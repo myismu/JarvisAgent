@@ -30,7 +30,7 @@ use crate::infra::config::app_config;
 use crate::infra::config::config::ConfigState;
 use crate::infra::types::error::CommandError;
 use crate::infra::types::events::{AgentWorkModeChangedEvent, BgCompactingChangedEvent};
-use crate::infra::types::models::{ContextSectionSnapshot, PlanDocument, SessionContextSnapshot};
+use crate::infra::types::models::{ContextSectionSnapshot, SessionContextSnapshot};
 use tauri::{Emitter, Manager};
 
 #[tauri::command]
@@ -551,14 +551,6 @@ pub async fn get_session_usage(
     .await
     .map_err(|e| CommandError::internal(format!("查询会话用量视图后台任务异常: {}", e)))?
     .map_err(CommandError::from)
-}
-
-#[tauri::command]
-pub async fn list_plan_documents(session_id: String) -> Result<Vec<PlanDocument>, CommandError> {
-    tokio::task::spawn_blocking(move || session::list_plan_documents(&session_id))
-        .await
-        .map_err(|e| CommandError::internal(format!("查询计划文档后台任务异常: {}", e)))?
-        .map_err(CommandError::from)
 }
 
 #[tauri::command]

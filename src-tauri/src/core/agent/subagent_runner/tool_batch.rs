@@ -33,6 +33,8 @@ pub(super) struct SubagentToolBatchContext<'a> {
     pub run_id: &'a str,
     pub agent_role: &'a str,
     pub model_id: &'a str,
+    /// 子代理是否处于只读模式；为 true 时工具分发层同步传入 work_mode="plan" 兜底拦截写操作
+    pub read_only: bool,
     pub loop_count: usize,
     pub parent_cancel: Option<&'a CancellationToken>,
     pub budget: &'a SharedSubagentBudget,
@@ -258,6 +260,7 @@ pub(super) async fn run_subagent_tool_batch(
             let app_clone = ctx.app.clone();
             let sid_clone = ctx.session_id.to_string();
             let agent_tag = format!("subagent:{}", ctx.agent_role);
+            let subagent_work_mode = if ctx.read_only { "plan" } else { "edit" }.to_string();
             let is_shell = task.name == "RunCommand";
             let handle = set.spawn(async move {
                 let (output, is_error) = handle_tool_call_inner_owned(
@@ -266,7 +269,7 @@ pub(super) async fn run_subagent_tool_batch(
                     task.input.clone(),
                     sid_clone,
                     "SUBAGENT".to_string(),
-                    "edit".to_string(),
+                    subagent_work_mode,
                     agent_tag,
                 )
                 .await;

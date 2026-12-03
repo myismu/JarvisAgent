@@ -32,7 +32,6 @@ import ChatArea from "./components/chat/ChatArea.vue";
 import TerminalInput from "./components/chat/TerminalInput.vue";
 import PermissionCard from "./components/chat/PermissionCard.vue";
 import UserQuestionCard from "./components/chat/UserQuestionCard.vue";
-import PlanPreviewPanel from "./components/common/PlanPreviewPanel.vue";
 import ToastHost from "./components/common/ToastHost.vue";
 import ImageLightbox from "./components/common/ImageLightbox.vue";
 import ConfirmModal from "./components/common/ConfirmModal.vue";
@@ -513,7 +512,6 @@ onBeforeUnmount(() => {
                     </button>
                   </div>
                   <ChatArea />
-                  <PlanPreviewPanel />
                   <div class="floating-terminal-container">
                     <!-- 权限卡：贴输入框顶部 0px（Codex 风格）。放进本容器后，
                          卡片高度变化由 TerminalInput 对容器的 ResizeObserver 自动测入
