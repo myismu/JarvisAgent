@@ -1441,6 +1441,38 @@ totalMatched: number,
  */
 hasMore: boolean, };
 
+export type GitImageVersion = {
+/**
+ * 浏览器可直接渲染的内联 Data URL（`data:<mime>;base64,...`）；当 `too_large` 为 true 时为空字符串
+ */
+dataUrl: string,
+/**
+ * 图片 MIME 类型（如 `image/png`、`image/jpeg`、`image/svg+xml`）
+ */
+mimeType: string,
+/**
+ * 原始文件字节数（即便因超限跳过编码也会返回真实大小，便于前端展示）
+ */
+byteSize: number,
+/**
+ * 是否因单图体积超过安全上限（10 MB）而跳过内容编码
+ */
+tooLarge: boolean, };
+
+export type GitImageDiff = {
+/**
+ * 修改前的图片版本（新增或未跟踪文件时为 None）
+ */
+oldImage?: GitImageVersion | null,
+/**
+ * 修改后的图片版本（已删除文件时为 None）
+ */
+newImage?: GitImageVersion | null,
+/**
+ * 是否为 SVG 矢量图（前端据此保留文本 Diff，并在顶栏提供「代码 / 预览」切换）
+ */
+isSvg: boolean, };
+
 export type GitDiffResponse = { path: string,
 /**
  * 原始 unified diff 文本
@@ -1461,7 +1493,11 @@ isBinary: boolean,
 /**
  * 是否因体积过大被截断保护
  */
-truncated: boolean, };
+truncated: boolean,
+/**
+ * 图片与 SVG 可视化对比载荷（普通代码与非图片二进制文件为 None，序列化时自动省略）
+ */
+imageDiff?: GitImageDiff | null, };
 
 export type GitBranchItem = {
 /**

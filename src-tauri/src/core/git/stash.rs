@@ -282,7 +282,10 @@ pub fn get_stash_file_diff(
         &["diff", "-M", &base_ref, &ref_name, "--", clean_path],
     )?;
     if !tracked_diff.trim().is_empty() {
-        return Ok(analyze_diff(clean_path, tracked_diff));
+        let mut resp = analyze_diff(clean_path, tracked_diff);
+        resp.image_diff =
+            super::media::build_stash_image_diff(&root, index, clean_path, false, &resp.diff);
+        return Ok(resp);
     }
 
     // 若在已跟踪差异中为空，则检查是否为 `-u` 藏进第三父提交的未跟踪新文件
@@ -297,7 +300,10 @@ pub fn get_stash_file_diff(
             &["show", "--format=", &untracked_ref, "--", clean_path],
         )?;
         if !untracked_diff.trim().is_empty() {
-            return Ok(analyze_diff(clean_path, untracked_diff));
+            let mut resp = analyze_diff(clean_path, untracked_diff);
+            resp.image_diff =
+                super::media::build_stash_image_diff(&root, index, clean_path, true, &resp.diff);
+            return Ok(resp);
         }
     }
 

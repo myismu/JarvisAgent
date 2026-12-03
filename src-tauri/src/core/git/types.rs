@@ -5,7 +5,7 @@
 //!
 //! ## Key Exports
 //! - `GitRepoSummary` / `GitFileChange` / `GitStatusResponse`: 标题栏与变更页数据结构
-//! - `GitDiffResponse`: 单文件 unified diff 与增删行统计
+//! - `GitDiffResponse` / `GitImageDiff` / `GitImageVersion`: 单文件 unified diff、增删行统计与图片可视化对比载荷
 //! - `GitBranchItem` / `GitRefsResponse`: 分支与标签列表数据结构
 //! - `GitLogCommit` / `GitLogResponse` / `GitCommitFile` / `GitCommitDetail`: 历史图与提交详情
 //! - `GitIdentity` / `GitIdentityScope`: Git 提交者身份配置与作用域
@@ -97,6 +97,38 @@ pub struct GitStatusResponse {
     pub has_more: bool,
 }
 
+/// 单侧图片版本数据（修改前或修改后）
+/// 类比 Java 的不可变 DTO，封装图片的内联 Base64 Data URL、MIME 类型与字节大小。
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitImageVersion {
+    /// 浏览器可直接渲染的内联 Data URL（`data:<mime>;base64,...`）；当 `too_large` 为 true 时为空字符串
+    pub data_url: String,
+    /// 图片 MIME 类型（如 `image/png`、`image/jpeg`、`image/svg+xml`）
+    pub mime_type: String,
+    /// 原始文件字节数（即便因超限跳过编码也会返回真实大小，便于前端展示）
+    #[ts(type = "number")]
+    pub byte_size: u64,
+    /// 是否因单图体积超过安全上限（10 MB）而跳过内容编码
+    pub too_large: bool,
+}
+
+/// 图片与 SVG 可视化对比载荷（供前端渲染并排 / 卷帘 / 洋葱皮叠加对比与灯箱放大）
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitImageDiff {
+    /// 修改前的图片版本（新增或未跟踪文件时为 None）
+    #[ts(optional = nullable)]
+    pub old_image: Option<GitImageVersion>,
+    /// 修改后的图片版本（已删除文件时为 None）
+    #[ts(optional = nullable)]
+    pub new_image: Option<GitImageVersion>,
+    /// 是否为 SVG 矢量图（前端据此保留文本 Diff，并在顶栏提供「代码 / 预览」切换）
+    pub is_svg: bool,
+}
+
 /// 单文件 Unified Diff 响应
 #[derive(Serialize, Deserialize, Debug, Clone, TS)]
 #[serde(rename_all = "camelCase")]
@@ -113,6 +145,10 @@ pub struct GitDiffResponse {
     pub is_binary: bool,
     /// 是否因体积过大被截断保护
     pub truncated: bool,
+    /// 图片与 SVG 可视化对比载荷（普通代码与非图片二进制文件为 None，序列化时自动省略）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub image_diff: Option<GitImageDiff>,
 }
 
 /// 单个分支或标签条目

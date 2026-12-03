@@ -2,15 +2,20 @@
 # GitDiffViewer.vue — Git Unified Diff 行号与红绿对比渲染器
 
 将后端返回的 unified diff 文本解析为带旧/新双行号、Hunk 折叠分隔头及红删绿增高亮的视图，
-供变更页与历史提交页共同复用。
+遇到图片文件时自动交由 `GitImageDiffView` 渲染新旧对比预览（SVG 矢量图支持在「代码 / 预览」间一键切换），
+供变更页、历史提交页、储藏预览与 PR 审查页共同复用。
 
 ## Key Exports
 - `GitDiffViewer`: 通用 Diff 预览组件
+
+## Dependencies
+- Internal: `./GitImageDiffView.vue`, `@/types`
 -->
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { GitDiffResponse } from '../../types';
+import GitImageDiffView from './GitImageDiffView.vue';
 
 interface ParsedDiffLine {
   kind: 'meta' | 'hunk' | 'add' | 'del' | 'ctx';
@@ -27,6 +32,30 @@ const props = defineProps<{
 }>();
 
 const { t } = useI18n();
+
+/** SVG 双视图切换状态：默认展示代码 Diff，可随时切至可视化图片对比 */
+const svgViewMode = ref<'code' | 'preview'>('code');
+
+watch(
+  () => props.diff?.path,
+  () => {
+    svgViewMode.value = 'code';
+  },
+);
+
+const imageDiff = computed(() => {
+  const img = props.diff?.imageDiff;
+  if (!img || (!img.oldImage && !img.newImage)) return null;
+  return img;
+});
+
+/** 是否为同时具备文本 Diff 与图像预览能力的 SVG 文件 */
+const isSvgDualMode = computed(() => Boolean(imageDiff.value?.isSvg && !props.diff?.isBinary));
+
+/** 当前主体是否应渲染图片可视化对比组件 */
+const showImagePreview = computed(
+  () => Boolean(imageDiff.value) && (!isSvgDualMode.value || svgViewMode.value === 'preview'),
+);
 
 /** 解析 unified diff 文本，为每一行计算精确的旧/新行号 */
 const parsedLines = computed<ParsedDiffLine[]>(() => {
@@ -118,14 +147,40 @@ const parsedLines = computed<ParsedDiffLine[]>(() => {
     <template v-else>
       <div class="diff-header">
         <span class="diff-path" :title="diff.path">{{ diff.path }}</span>
-        <div class="diff-stats">
-          <span v-if="diff.additions > 0" class="stat-add">+{{ diff.additions }}</span>
-          <span v-if="diff.deletions > 0" class="stat-del">-{{ diff.deletions }}</span>
-          <span v-if="diff.truncated" class="stat-truncated">{{ t('git.diffTruncated') }}</span>
+        <div class="diff-header-right">
+          <div v-if="isSvgDualMode" class="svg-mode-toggle" role="tablist">
+            <button
+              type="button"
+              class="svg-mode-btn"
+              :class="{ active: svgViewMode === 'code' }"
+              role="tab"
+              :aria-selected="svgViewMode === 'code'"
+              @click="svgViewMode = 'code'"
+            >{{ t('git.svgModeCode') }}</button>
+            <button
+              type="button"
+              class="svg-mode-btn"
+              :class="{ active: svgViewMode === 'preview' }"
+              role="tab"
+              :aria-selected="svgViewMode === 'preview'"
+              @click="svgViewMode = 'preview'"
+            >{{ t('git.svgModePreview') }}</button>
+          </div>
+          <div class="diff-stats">
+            <span v-if="diff.additions > 0" class="stat-add">+{{ diff.additions }}</span>
+            <span v-if="diff.deletions > 0" class="stat-del">-{{ diff.deletions }}</span>
+            <span v-if="diff.truncated" class="stat-truncated">{{ t('git.diffTruncated') }}</span>
+          </div>
         </div>
       </div>
 
-      <div v-if="diff.isBinary" class="diff-placeholder">
+      <GitImageDiffView
+        v-if="showImagePreview && imageDiff"
+        :image-diff="imageDiff"
+        :path="diff.path"
+      />
+
+      <div v-else-if="diff.isBinary" class="diff-placeholder">
         {{ t('git.binaryFileHint') }}
       </div>
 
@@ -186,6 +241,46 @@ const parsedLines = computed<ParsedDiffLine[]>(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.diff-header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.svg-mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg-panel);
+  border: 1px solid var(--glass-border-subtle);
+}
+
+.svg-mode-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.7rem;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.svg-mode-btn:hover {
+  color: var(--text-main);
+}
+
+.svg-mode-btn.active {
+  background: var(--surface-1);
+  color: var(--text-main);
+  font-weight: 600;
 }
 
 .diff-stats {

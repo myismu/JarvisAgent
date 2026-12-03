@@ -400,16 +400,31 @@ pub fn get_commit_detail_limited(
     })
 }
 
-/// 查询某次提交中指定文件的 unified diff
+/// 查询某次提交中指定文件的 unified diff（图片与 SVG 自动附带新旧版本可视化对比载荷）
 pub fn get_commit_file_diff(
     dir: &Path,
     hash: &str,
     rel_path: &str,
 ) -> Result<GitDiffResponse, String> {
     let root = resolve_repo_root(dir).ok_or_else(|| "当前目录不是有效的 Git 仓库".to_string())?;
+    let clean_hash = hash.trim();
+    if clean_hash.is_empty() || clean_hash.starts_with('-') {
+        return Err("非法的提交哈希".to_string());
+    }
     let raw = run_git(
         &root,
-        &["show", "--first-parent", "--format=", hash, "--", rel_path],
+        &[
+            "show",
+            "--first-parent",
+            "--format=",
+            "-M",
+            clean_hash,
+            "--",
+            rel_path,
+        ],
     )?;
-    Ok(analyze_diff(rel_path, raw))
+    let mut resp = analyze_diff(rel_path, raw);
+    resp.image_diff =
+        super::media::build_commit_image_diff(&root, clean_hash, rel_path, &resp.diff);
+    Ok(resp)
 }

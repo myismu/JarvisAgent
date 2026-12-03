@@ -38,9 +38,9 @@ use crate::command::session::SessionThinkingSnapshot;
 use crate::command::tool::ToolMeta;
 use crate::core::git::{
     GitBranchItem, GitCommitDetail, GitCommitFile, GitCommitMessageDraft, GitDiffResponse,
-    GitFileChange, GitIdentity, GitIdentityScope, GitLogCommit, GitLogResponse, GitMergeResult,
-    GitMergeStatus, GitOpResult, GitRefsResponse, GitRepoSummary, GitStashDetail, GitStashItem,
-    GitStatusResponse,
+    GitFileChange, GitIdentity, GitIdentityScope, GitImageDiff, GitImageVersion, GitLogCommit,
+    GitLogResponse, GitMergeResult, GitMergeStatus, GitOpResult, GitRefsResponse, GitRepoSummary,
+    GitStashDetail, GitStashItem, GitStatusResponse,
 };
 use crate::core::github::{
     AiPrReviewResult, AiReviewFinding, AiReviewSeverity, GitHubAccountProfile,
@@ -276,6 +276,8 @@ fn render_contracts_ts() -> String {
         GitRepoSummary::decl(),
         GitFileChange::decl(),
         GitStatusResponse::decl(),
+        GitImageVersion::decl(),
+        GitImageDiff::decl(),
         GitDiffResponse::decl(),
         GitBranchItem::decl(),
         GitRefsResponse::decl(),

@@ -9,11 +9,13 @@
 //! - `identity::*`: `get_identity()`, `set_identity()`
 //! - `stash::*`: `list_stashes()`, `get_stash_detail()`, `get_stash_file_diff()`, `push_stash()`, `apply_stash()`, `drop_stash()`
 //! - `ai_commit::*`: `generate_commit_message()`
+//! - `media::*`: 图片与 SVG 可视化对比载荷提取（支持工作区 / 暂存区 / 提交 / 储藏）
 //! - `ops::*`: `init_repo()`, `stage_files()`, `unstage_files()`, `stage_all()`, `unstage_all()`, `discard_file()`, `commit()`, `checkout_branch()`, `create_branch()`, `rename_initial_branch()`, `rename_branch()`, `delete_branch()`, `merge_branch()`, `abort_merge()`, `create_tag()`, `push_tag()`, `delete_tag()`, `push()`, `pull()`, `fetch()`
 
 pub mod ai_commit;
 pub mod identity;
 pub mod log;
+pub mod media;
 pub mod ops;
 pub mod runner;
 pub mod stash;
@@ -37,9 +39,9 @@ pub use stash::{
 pub use status::{get_repo_summary, get_status, get_status_paged, get_working_diff};
 pub use types::{
     GitBranchItem, GitCommitDetail, GitCommitFile, GitCommitMessageDraft, GitDiffResponse,
-    GitFileChange, GitIdentity, GitIdentityScope, GitLogCommit, GitLogResponse, GitMergeResult,
-    GitMergeStatus, GitOpResult, GitRefsResponse, GitRepoSummary, GitStashDetail, GitStashItem,
-    GitStatusResponse,
+    GitFileChange, GitIdentity, GitIdentityScope, GitImageDiff, GitImageVersion, GitLogCommit,
+    GitLogResponse, GitMergeResult, GitMergeStatus, GitOpResult, GitRefsResponse, GitRepoSummary,
+    GitStashDetail, GitStashItem, GitStatusResponse,
 };
 
 #[cfg(test)]
@@ -739,6 +741,184 @@ mod tests {
         let (ctx_staged, staged_flag) = build_commit_diff_context(&work).unwrap();
         assert!(staged_flag);
         assert!(ctx_staged.contains("println!"));
+
+        let _ = std::fs::remove_dir_all(&work);
+    }
+
+    #[test]
+    fn image_diff_covers_working_staged_untracked_commit_stash_and_svg() {
+        use super::identity::set_identity;
+        use super::log::get_commit_file_diff;
+        use super::media::{detect_image_mime, extract_rename_old_path};
+        use super::ops::{commit, init_repo, rename_initial_branch};
+        use super::runner::run_git;
+        use super::stash::{get_stash_file_diff, push_stash};
+        use super::status::get_working_diff;
+        use super::types::GitIdentityScope;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        // 1. 纯函数校验：MIME 识别与重命名头解析
+        assert_eq!(
+            detect_image_mime("a/b/shot.PNG"),
+            Some(("image/png", false))
+        );
+        assert_eq!(detect_image_mime("icon.svg"), Some(("image/svg+xml", true)));
+        assert_eq!(detect_image_mime("src/main.rs"), None);
+        assert_eq!(
+            extract_rename_old_path(
+                "diff --git a/old.png b/new.png\nsimilarity index 100%\nrename from old.png\nrename to new.png\n"
+            ),
+            Some("old.png".to_string())
+        );
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let work = std::env::temp_dir().join(format!(
+            "jarvis_git_image_diff_{}_{}",
+            std::process::id(),
+            stamp
+        ));
+        std::fs::create_dir_all(&work).unwrap();
+
+        init_repo(&work).unwrap();
+        rename_initial_branch(&work, "main").unwrap();
+        set_identity(
+            &work,
+            "JarvisTest",
+            "test@jarvis.local",
+            GitIdentityScope::Local,
+        )
+        .unwrap();
+
+        // 构造含 NUL 字节的最小 PNG 字节流，确保 Git 判定为二进制文件
+        let png_v1: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR_V1_OLD";
+        let png_v2: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR_V2_UPDATED_IMAGE";
+        let png_v3: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR_V3_STASHED";
+        let svg_v1 =
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"></svg>\n";
+        let svg_v2 = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\"><rect width=\"20\" height=\"20\"/></svg>\n";
+
+        // 2. 未跟踪 PNG 与 SVG：PNG 走二进制 + 仅 new_image；SVG 同时保留文本 diff 与 is_svg=true
+        std::fs::write(work.join("shot.png"), png_v1).unwrap();
+        std::fs::write(work.join("logo.svg"), svg_v1).unwrap();
+
+        let untracked_png = get_working_diff(&work, "shot.png", false, true).unwrap();
+        assert!(untracked_png.is_binary);
+        let img = untracked_png.image_diff.expect("未跟踪 PNG 应生成预览载荷");
+        assert!(!img.is_svg);
+        assert!(img.old_image.is_none());
+        let new_v = img.new_image.expect("未跟踪 PNG 应包含新图");
+        assert_eq!(new_v.mime_type, "image/png");
+        assert_eq!(new_v.byte_size, png_v1.len() as u64);
+        assert!(new_v.data_url.starts_with("data:image/png;base64,"));
+
+        let untracked_svg = get_working_diff(&work, "logo.svg", false, true).unwrap();
+        assert!(!untracked_svg.is_binary);
+        assert!(untracked_svg.diff.contains("+<svg"));
+        let svg_diff = untracked_svg.image_diff.expect("未跟踪 SVG 应附带预览载荷");
+        assert!(svg_diff.is_svg);
+        assert!(svg_diff.old_image.is_none());
+        assert!(svg_diff
+            .new_image
+            .as_ref()
+            .unwrap()
+            .data_url
+            .starts_with("data:image/svg+xml;base64,"));
+
+        // 提交初始版本
+        run_git(&work, &["add", "shot.png", "logo.svg"]).unwrap();
+        commit(&work, "init: add images").unwrap();
+
+        // 3. 修改工作区 PNG 与 SVG（未暂存）：新旧图同时存在且字节大小不同
+        std::fs::write(work.join("shot.png"), png_v2).unwrap();
+        std::fs::write(work.join("logo.svg"), svg_v2).unwrap();
+
+        let unstaged_png = get_working_diff(&work, "shot.png", false, false).unwrap();
+        assert!(unstaged_png.is_binary);
+        let unstaged_img = unstaged_png
+            .image_diff
+            .expect("工作区修改 PNG 应有对比载荷");
+        assert_eq!(
+            unstaged_img.old_image.as_ref().unwrap().byte_size,
+            png_v1.len() as u64
+        );
+        assert_eq!(
+            unstaged_img.new_image.as_ref().unwrap().byte_size,
+            png_v2.len() as u64
+        );
+
+        let unstaged_svg = get_working_diff(&work, "logo.svg", false, false).unwrap();
+        assert!(!unstaged_svg.is_binary);
+        assert!(unstaged_svg.additions > 0);
+        let svg_mod = unstaged_svg.image_diff.expect("修改 SVG 应有新旧双图");
+        assert!(svg_mod.is_svg);
+        assert!(svg_mod.old_image.is_some());
+        assert!(svg_mod.new_image.is_some());
+
+        // 4. 暂存 PNG 后查看 Staged Diff，再提交后查看 Commit Diff
+        run_git(&work, &["add", "shot.png", "logo.svg"]).unwrap();
+        let staged_png = get_working_diff(&work, "shot.png", true, false).unwrap();
+        let staged_img = staged_png.image_diff.expect("暂存区 PNG 应有对比载荷");
+        assert_eq!(
+            staged_img.old_image.as_ref().unwrap().byte_size,
+            png_v1.len() as u64
+        );
+        assert_eq!(
+            staged_img.new_image.as_ref().unwrap().byte_size,
+            png_v2.len() as u64
+        );
+
+        commit(&work, "feat: update images").unwrap();
+        let head_hash = run_git(&work, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string();
+        let commit_png = get_commit_file_diff(&work, &head_hash, "shot.png").unwrap();
+        let commit_img = commit_png.image_diff.expect("历史提交 PNG 应有对比载荷");
+        assert_eq!(
+            commit_img.old_image.as_ref().unwrap().byte_size,
+            png_v1.len() as u64
+        );
+        assert_eq!(
+            commit_img.new_image.as_ref().unwrap().byte_size,
+            png_v2.len() as u64
+        );
+
+        // 5. 储藏（含已跟踪修改 PNG 与 -u 未跟踪 PNG）均应可预览
+        std::fs::write(work.join("shot.png"), png_v3).unwrap();
+        std::fs::write(work.join("extra.png"), png_v1).unwrap();
+        push_stash(&work, Some("stash images"), true).unwrap();
+
+        let stash_mod = get_stash_file_diff(&work, 0, "shot.png").unwrap();
+        let stash_mod_img = stash_mod.image_diff.expect("储藏内修改 PNG 应有对比载荷");
+        assert_eq!(
+            stash_mod_img.old_image.as_ref().unwrap().byte_size,
+            png_v2.len() as u64
+        );
+        assert_eq!(
+            stash_mod_img.new_image.as_ref().unwrap().byte_size,
+            png_v3.len() as u64
+        );
+
+        let stash_new = get_stash_file_diff(&work, 0, "extra.png").unwrap();
+        let stash_new_img = stash_new.image_diff.expect("储藏内未跟踪 PNG 应有新图预览");
+        assert!(stash_new_img.old_image.is_none());
+        assert_eq!(
+            stash_new_img.new_image.as_ref().unwrap().byte_size,
+            png_v1.len() as u64
+        );
+
+        // 6. 删除已跟踪 PNG 后，旧图保留、新图为 None
+        std::fs::remove_file(work.join("shot.png")).unwrap();
+        let deleted_png = get_working_diff(&work, "shot.png", false, false).unwrap();
+        let deleted_img = deleted_png.image_diff.expect("删除 PNG 应展示旧图");
+        assert_eq!(
+            deleted_img.old_image.as_ref().unwrap().byte_size,
+            png_v2.len() as u64
+        );
+        assert!(deleted_img.new_image.is_none());
 
         let _ = std::fs::remove_dir_all(&work);
     }

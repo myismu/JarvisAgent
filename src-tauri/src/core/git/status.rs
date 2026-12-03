@@ -11,6 +11,7 @@
 
 use std::path::Path;
 
+use super::media::{build_untracked_image_diff, build_working_image_diff, is_bitmap_image};
 use super::runner::{resolve_primary_remote_url, resolve_repo_root, run_git, run_git_raw};
 use super::types::{GitDiffResponse, GitFileChange, GitRepoSummary, GitStatusResponse};
 
@@ -60,6 +61,7 @@ pub(super) fn analyze_diff(path: &str, raw_diff: String) -> GitDiffResponse {
         deletions,
         is_binary,
         truncated,
+        image_diff: None,
     }
 }
 
@@ -430,23 +432,27 @@ pub fn get_working_diff(
         return build_untracked_file_diff(&root, rel_path);
     }
 
-    let raw = if staged {
-        run_git(&root, &["diff", "--cached", "--", rel_path])?
-    } else {
-        run_git(&root, &["diff", "--", rel_path])?
-    };
-
     // 若工作区 diff 为空但文件处于暂存态，自动回退读取暂存区 diff，避免点开文件看到一片空白
-    let effective = if raw.trim().is_empty() && !staged {
-        run_git(&root, &["diff", "--cached", "--", rel_path]).unwrap_or(raw)
+    let (effective, used_staged) = if staged {
+        (run_git(&root, &["diff", "--cached", "--", rel_path])?, true)
     } else {
-        raw
+        let raw = run_git(&root, &["diff", "--", rel_path])?;
+        if raw.trim().is_empty() {
+            match run_git(&root, &["diff", "--cached", "--", rel_path]) {
+                Ok(staged_raw) if !staged_raw.trim().is_empty() => (staged_raw, true),
+                _ => (raw, false),
+            }
+        } else {
+            (raw, false)
+        }
     };
 
-    Ok(analyze_diff(rel_path, effective))
+    let mut resp = analyze_diff(rel_path, effective);
+    resp.image_diff = build_working_image_diff(&root, rel_path, used_staged, &resp.diff);
+    Ok(resp)
 }
 
-/// 为未跟踪新文件构造标准新增 unified diff（带路径越界与二进制保护）
+/// 为未跟踪新文件构造标准新增 unified diff（带路径越界、图片预览与二进制保护）
 fn build_untracked_file_diff(root: &Path, rel_path: &str) -> Result<GitDiffResponse, String> {
     let target = root.join(rel_path);
     let canonical_root = root
@@ -467,6 +473,20 @@ fn build_untracked_file_diff(root: &Path, rel_path: &str) -> Result<GitDiffRespo
             deletions: 0,
             is_binary: false,
             truncated: false,
+            image_diff: None,
+        });
+    }
+
+    // 未跟踪位图图片直接走媒体模块（先查 metadata 大小再编码，避免把超大原图整份读入内存）
+    if is_bitmap_image(rel_path) {
+        return Ok(GitDiffResponse {
+            path: rel_path.to_string(),
+            diff: String::new(),
+            additions: 0,
+            deletions: 0,
+            is_binary: true,
+            truncated: false,
+            image_diff: build_untracked_image_diff(root, rel_path),
         });
     }
 
@@ -482,6 +502,7 @@ fn build_untracked_file_diff(root: &Path, rel_path: &str) -> Result<GitDiffRespo
             deletions: 0,
             is_binary: true,
             truncated: false,
+            image_diff: None,
         });
     }
 
@@ -500,5 +521,8 @@ fn build_untracked_file_diff(root: &Path, rel_path: &str) -> Result<GitDiffRespo
             break;
         }
     }
-    Ok(analyze_diff(rel_path, out))
+    let mut resp = analyze_diff(rel_path, out);
+    // 若为未跟踪的 SVG 矢量图，在保留文本 Diff 的同时附带图片预览载荷
+    resp.image_diff = build_untracked_image_diff(root, rel_path);
+    Ok(resp)
 }
