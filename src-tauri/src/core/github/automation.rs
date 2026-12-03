@@ -9,7 +9,7 @@
 //! - `suggest_issue_branch_name()`: 根据 Issue 编号与标签推导规范分支名（`fix/issue-N` 或 `feat/issue-N`）
 //! - `list_issues()` / `get_issue_detail()` / `list_repo_labels()` / `create_issue()`: 拉取仓库 Issue 列表、详情、真实标签与一键创建 Issue
 //! - `parse_issue_draft_json()` / `generate_issue_draft()`: 调用辅助模型将简短想法扩写为结构化 Issue 草稿
-//! - `list_workflow_runs()` / `get_failed_job_logs()` / `tail_utf8_lines()`: 查询 CI 运行态与提取尾部关键报错日志
+//! - `list_workflow_runs()` / `list_workflow_jobs()` / `cancel_workflow_run()` / `get_failed_job_logs()` / `tail_utf8_lines()`: 查询 CI 运行态、作业步骤明细、取消运行与提取尾部关键报错日志
 //! - `generate_release_notes()` / `create_release()` / `parse_release_notes_json()`: AI 起草发版日志与发布 Release
 //!
 //! ## Dependencies
@@ -19,6 +19,7 @@
 use std::path::Path;
 
 use reqwest::header::{ACCEPT, AUTHORIZATION};
+use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use crate::core::git;
@@ -780,14 +781,26 @@ struct RawWorkflowRun {
     #[serde(default)]
     head_branch: Option<String>,
     #[serde(default)]
+    head_sha: Option<String>,
+    #[serde(default)]
+    event: Option<String>,
+    #[serde(default)]
+    actor: Option<RawGhUser>,
+    #[serde(default)]
+    triggering_actor: Option<RawGhUser>,
+    #[serde(default)]
     status: Option<String>,
     #[serde(default)]
     conclusion: Option<String>,
     html_url: String,
     created_at: String,
+    #[serde(default)]
+    run_started_at: Option<String>,
     updated_at: String,
     #[serde(default)]
     run_number: u64,
+    #[serde(default)]
+    run_attempt: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -805,6 +818,12 @@ struct RawWorkflowJob {
     conclusion: Option<String>,
     html_url: String,
     #[serde(default)]
+    started_at: Option<String>,
+    #[serde(default)]
+    completed_at: Option<String>,
+    #[serde(default)]
+    labels: Vec<String>,
+    #[serde(default)]
     steps: Vec<RawWorkflowJobStep>,
 }
 
@@ -816,30 +835,151 @@ struct RawWorkflowJobStep {
     conclusion: Option<String>,
     #[serde(default)]
     number: u32,
+    #[serde(default)]
+    started_at: Option<String>,
+    #[serde(default)]
+    completed_at: Option<String>,
 }
 
-/// 查询仓库最近的 GitHub Actions 流水线运行状态（可选按分支过滤）
+fn clean_opt_iso(raw: Option<String>) -> Option<String> {
+    raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// 纯函数：将 GitHub `/actions/runs` 原始 JSON 解析为跨端 `GitHubWorkflowRun` 列表
+pub(super) fn parse_workflow_runs_json(text: &str) -> Result<Vec<GitHubWorkflowRun>, String> {
+    let parsed: RawWorkflowRunsResp =
+        serde_json::from_str(text).map_err(|e| format!("解析 Actions 运行列表失败：{}", e))?;
+    Ok(parsed
+        .workflow_runs
+        .into_iter()
+        .map(|r| {
+            let name = r
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Workflow")
+                .to_string();
+            let display_title = r
+                .display_title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| name.clone());
+            // 优先采用 actor（提交/触发人），缺失时回退 triggering_actor（重试触发人）
+            let actor = r.actor.or(r.triggering_actor);
+            GitHubWorkflowRun {
+                id: r.id,
+                name,
+                display_title,
+                head_branch: r.head_branch.unwrap_or_default(),
+                head_sha: r.head_sha.unwrap_or_default(),
+                event: r.event.unwrap_or_default(),
+                actor_login: actor.as_ref().map(|u| u.login.clone()).unwrap_or_default(),
+                actor_avatar: actor
+                    .as_ref()
+                    .map(|u| u.avatar_url.clone())
+                    .unwrap_or_default(),
+                status: r.status.unwrap_or_else(|| "unknown".to_string()),
+                conclusion: clean_opt_iso(r.conclusion),
+                html_url: r.html_url,
+                created_at: r.created_at,
+                run_started_at: clean_opt_iso(r.run_started_at),
+                updated_at: r.updated_at,
+                run_number: r.run_number,
+                run_attempt: r.run_attempt.unwrap_or(1).max(1),
+            }
+        })
+        .collect())
+}
+
+/// 纯函数：将 GitHub `/actions/runs/{run_id}/jobs` 原始 JSON 解析为跨端 `GitHubWorkflowJob` 列表
+pub(super) fn parse_workflow_jobs_json(text: &str) -> Result<Vec<GitHubWorkflowJob>, String> {
+    let parsed: RawWorkflowJobsResp =
+        serde_json::from_str(text).map_err(|e| format!("解析 Actions 作业详情失败：{}", e))?;
+    Ok(parsed
+        .jobs
+        .into_iter()
+        .map(|j| GitHubWorkflowJob {
+            id: j.id,
+            name: j.name,
+            status: j.status,
+            conclusion: clean_opt_iso(j.conclusion),
+            html_url: j.html_url,
+            started_at: clean_opt_iso(j.started_at),
+            completed_at: clean_opt_iso(j.completed_at),
+            labels: j
+                .labels
+                .into_iter()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect(),
+            steps: j
+                .steps
+                .into_iter()
+                .map(|s| GitHubWorkflowJobStep {
+                    name: s.name,
+                    status: s.status,
+                    conclusion: clean_opt_iso(s.conclusion),
+                    number: s.number,
+                    started_at: clean_opt_iso(s.started_at),
+                    completed_at: clean_opt_iso(s.completed_at),
+                })
+                .collect(),
+        })
+        .collect())
+}
+
+/// 纯函数：根据 GitHub 取消流水线接口的 HTTP 状态码返回清晰中文结果
+///
+/// - `202 Accepted`（或 2xx）：GitHub 已受理取消请求（异步停止作业）
+/// - `409 Conflict`：该运行已结束或当前处于不可取消状态
+/// - 其余状态交由统一错误翻译函数处理（含 401 令牌失效触发续期、403 权限不足/限流）
+pub(super) fn interpret_cancel_workflow_response(
+    status: StatusCode,
+    body: &str,
+    force: bool,
+) -> Result<(), String> {
+    if status == StatusCode::ACCEPTED || status.is_success() {
+        return Ok(());
+    }
+    let action = if force {
+        "强制停止 Actions 流水线"
+    } else {
+        "停止 Actions 流水线"
+    };
+    if status == StatusCode::CONFLICT {
+        return Err("该流水线已结束或当前状态不支持取消，请刷新状态查看".to_string());
+    }
+    Err(format_github_api_error(status, body, action))
+}
+
+/// 查询仓库最近的 GitHub Actions 流水线运行状态（可选按分支过滤，默认拉取最近 30 条）
 pub async fn list_workflow_runs(
     owner: &str,
     repo: &str,
     branch: Option<&str>,
+    per_page: Option<u32>,
 ) -> Result<Vec<GitHubWorkflowRun>, String> {
     let (owner, repo) = validate_owner_repo(owner, repo)?;
     let clean_branch = branch
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let safe_per_page = per_page.unwrap_or(30).clamp(1, 100);
     let mut tokens = oauth::ensure_valid_access_token(false).await?;
     let url = format!("{}/repos/{}/{}/actions/runs", GITHUB_API_BASE, owner, repo);
 
     let fetch = |token: String| {
         let u = url.clone();
         let br = clean_branch.clone();
+        let pp = safe_per_page.to_string();
         async move {
             let client = build_github_http_client()?;
             let mut req = client
                 .get(&u)
-                .query(&[("per_page", "15")])
+                .query(&[("per_page", pp.as_str())])
                 .header(ACCEPT, "application/vnd.github+json")
                 .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
                 .header(AUTHORIZATION, format!("Bearer {}", token));
@@ -862,27 +1002,7 @@ pub async fn list_workflow_runs(
                     "获取 Actions 流水线状态",
                 ));
             }
-            let parsed: RawWorkflowRunsResp = serde_json::from_str(&text)
-                .map_err(|e| format!("解析 Actions 运行列表失败：{}", e))?;
-            Ok(parsed
-                .workflow_runs
-                .into_iter()
-                .map(|r| {
-                    let name = r.name.unwrap_or_else(|| "Workflow".to_string());
-                    GitHubWorkflowRun {
-                        id: r.id,
-                        display_title: r.display_title.unwrap_or_else(|| name.clone()),
-                        name,
-                        head_branch: r.head_branch.unwrap_or_default(),
-                        status: r.status.unwrap_or_else(|| "unknown".to_string()),
-                        conclusion: r.conclusion,
-                        html_url: r.html_url,
-                        created_at: r.created_at,
-                        updated_at: r.updated_at,
-                        run_number: r.run_number,
-                    }
-                })
-                .collect())
+            parse_workflow_runs_json(&text)
         }
     };
 
@@ -891,6 +1011,128 @@ pub async fn list_workflow_runs(
         Err(err) if err.contains("已失效") => {
             tokens = oauth::ensure_valid_access_token(true).await?;
             fetch(tokens.access_token.clone()).await
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// 内部公共函数：使用指定访问令牌拉取某次 Actions 运行最新一次尝试下的全部 Jobs（作业）与 Steps（步骤）
+async fn fetch_workflow_jobs_with_token(
+    client: &reqwest::Client,
+    token: &str,
+    owner: &str,
+    repo: &str,
+    run_id: u64,
+) -> Result<Vec<GitHubWorkflowJob>, String> {
+    let jobs_url = format!(
+        "{}/repos/{}/{}/actions/runs/{}/jobs?filter=latest&per_page=100",
+        GITHUB_API_BASE, owner, repo, run_id
+    );
+    let jobs_res = client
+        .get(&jobs_url)
+        .header(ACCEPT, "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+        .header(AUTHORIZATION, format!("Bearer {}", token))
+        .send()
+        .await
+        .map_err(|e| format!("拉取 Actions 作业详情失败：{}", e))?;
+    let status = jobs_res.status();
+    let text = jobs_res
+        .text()
+        .await
+        .map_err(|e| format!("读取 Actions 作业响应失败：{}", e))?;
+    if !status.is_success() {
+        return Err(format_github_api_error(status, &text, "获取 Actions 作业"));
+    }
+    parse_workflow_jobs_json(&text)
+}
+
+/// 查询某次 GitHub Actions 运行下的全部作业（Jobs）与步骤（Steps）明细（401 自动续期重试一次）
+pub async fn list_workflow_jobs(
+    owner: &str,
+    repo: &str,
+    run_id: u64,
+) -> Result<Vec<GitHubWorkflowJob>, String> {
+    if run_id == 0 {
+        return Err("无效的流水线运行 ID".to_string());
+    }
+    let (owner, repo) = validate_owner_repo(owner, repo)?;
+    let mut tokens = oauth::ensure_valid_access_token(false).await?;
+
+    let fetch = |token: String| {
+        let o = owner.clone();
+        let r = repo.clone();
+        async move {
+            let client = build_github_http_client()?;
+            fetch_workflow_jobs_with_token(&client, &token, &o, &r, run_id).await
+        }
+    };
+
+    match fetch(tokens.access_token.clone()).await {
+        Ok(jobs) => Ok(jobs),
+        Err(err) if err.contains("已失效") => {
+            tokens = oauth::ensure_valid_access_token(true).await?;
+            fetch(tokens.access_token.clone()).await
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// 请求停止（或强制停止）指定的 GitHub Actions 流水线运行
+///
+/// - 标准取消：`POST /repos/{owner}/{repo}/actions/runs/{run_id}/cancel`
+/// - 强制取消：`POST /repos/{owner}/{repo}/actions/runs/{run_id}/force-cancel`（用于标准取消长时间无响应时兜底）
+/// - 权限要求：OAuth Token 需具备 `repo` 权限（与现有登录授权一致）
+pub async fn cancel_workflow_run(
+    owner: &str,
+    repo: &str,
+    run_id: u64,
+    force: bool,
+) -> Result<(), String> {
+    if run_id == 0 {
+        return Err("无效的流水线运行 ID".to_string());
+    }
+    let (owner, repo) = validate_owner_repo(owner, repo)?;
+    let mut tokens = oauth::ensure_valid_access_token(false).await?;
+    if !tokens.has_scope("repo") {
+        return Err(
+            "当前 GitHub 登录未包含 repo 仓库读写权限，无法停止流水线，请在设置 -> 账号中重新授权"
+                .to_string(),
+        );
+    }
+
+    let suffix = if force { "force-cancel" } else { "cancel" };
+    let url = format!(
+        "{}/repos/{}/{}/actions/runs/{}/{}",
+        GITHUB_API_BASE, owner, repo, run_id, suffix
+    );
+
+    let post_once = |token: String| {
+        let u = url.clone();
+        async move {
+            let client = build_github_http_client()?;
+            let resp = client
+                .post(&u)
+                .header(ACCEPT, "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+                .header(AUTHORIZATION, format!("Bearer {}", token))
+                .send()
+                .await
+                .map_err(|e| format!("请求停止 Actions 流水线失败：{}", e))?;
+            let status = resp.status();
+            let text = resp
+                .text()
+                .await
+                .map_err(|e| format!("读取停止 Actions 流水线响应失败：{}", e))?;
+            interpret_cancel_workflow_response(status, &text, force)
+        }
+    };
+
+    match post_once(tokens.access_token.clone()).await {
+        Ok(()) => Ok(()),
+        Err(err) if err.contains("已失效") => {
+            tokens = oauth::ensure_valid_access_token(true).await?;
+            post_once(tokens.access_token.clone()).await
         }
         Err(err) => Err(err),
     }
@@ -914,49 +1156,7 @@ pub async fn get_failed_job_logs(
         async move {
             let client = build_github_http_client()?;
             let auth = format!("Bearer {}", token);
-            let jobs_url = format!(
-                "{}/repos/{}/{}/actions/runs/{}/jobs?per_page=50",
-                GITHUB_API_BASE, o, r, run_id
-            );
-            let jobs_res = client
-                .get(&jobs_url)
-                .header(ACCEPT, "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
-                .header(AUTHORIZATION, &auth)
-                .send()
-                .await
-                .map_err(|e| format!("拉取 Actions 作业详情失败：{}", e))?;
-            let status = jobs_res.status();
-            let text = jobs_res
-                .text()
-                .await
-                .map_err(|e| format!("读取 Actions 作业响应失败：{}", e))?;
-            if !status.is_success() {
-                return Err(format_github_api_error(status, &text, "获取 Actions 作业"));
-            }
-            let parsed: RawWorkflowJobsResp = serde_json::from_str(&text)
-                .map_err(|e| format!("解析 Actions 作业详情失败：{}", e))?;
-            let jobs: Vec<GitHubWorkflowJob> = parsed
-                .jobs
-                .into_iter()
-                .map(|j| GitHubWorkflowJob {
-                    id: j.id,
-                    name: j.name,
-                    status: j.status,
-                    conclusion: j.conclusion,
-                    html_url: j.html_url,
-                    steps: j
-                        .steps
-                        .into_iter()
-                        .map(|s| GitHubWorkflowJobStep {
-                            name: s.name,
-                            status: s.status,
-                            conclusion: s.conclusion,
-                            number: s.number,
-                        })
-                        .collect(),
-                })
-                .collect();
+            let jobs = fetch_workflow_jobs_with_token(&client, &token, &o, &r, run_id).await?;
 
             let target_job = jobs
                 .iter()
@@ -1010,7 +1210,7 @@ pub async fn get_failed_job_logs(
                 Err(e) => format!("拉取原始日志网络异常：{}", e),
             };
 
-            Ok(GitHubFailedJobLog {
+            Ok::<GitHubFailedJobLog, String>(GitHubFailedJobLog {
                 run_id,
                 job_id: target_job.id,
                 job_name: target_job.name.clone(),

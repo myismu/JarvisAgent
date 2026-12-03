@@ -55,6 +55,7 @@ import type {
   GitHubReleaseResult,
   GitHubRepoItem,
   GitHubRepoRef,
+  GitHubWorkflowJob,
   GitHubWorkflowRun,
   GitIdentity,
   GitIdentityScope,
@@ -775,8 +776,16 @@ export interface CommandMap {
     result: GitHubIssueSummary;
   };
   github_list_workflow_runs: {
-    args: { owner: string; repo: string; branch?: string | null };
+    args: { owner: string; repo: string; branch?: string | null; perPage?: number | null };
     result: GitHubWorkflowRun[];
+  };
+  github_list_workflow_jobs: {
+    args: { owner: string; repo: string; runId: number };
+    result: GitHubWorkflowJob[];
+  };
+  github_cancel_workflow_run: {
+    args: { owner: string; repo: string; runId: number; force?: boolean | null };
+    result: void;
   };
   github_get_failed_job_logs: {
     args: { owner: string; repo: string; runId: number };

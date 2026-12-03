@@ -425,6 +425,10 @@ pub struct GitHubIssueDraft {
     pub model: String,
 }
 
+fn default_run_attempt() -> u32 {
+    1
+}
+
 /// GitHub Actions 流水线单次运行摘要
 #[derive(Serialize, Deserialize, Debug, Clone, TS)]
 #[serde(rename_all = "camelCase")]
@@ -432,22 +436,46 @@ pub struct GitHubIssueDraft {
 pub struct GitHubWorkflowRun {
     #[ts(type = "number")]
     pub id: u64,
+    /// 工作流名称（如 `CI`、`Release`）
     pub name: String,
+    /// 本次运行的主标题（通常为触发提交标题或工作流运行标题）
     pub display_title: String,
+    /// 来源分支或标签名（如 `master`、`v0.13.1`）
     pub head_branch: String,
-    /// 运行态：`"queued"` / `"in_progress"` / `"completed"`
+    /// 触发本次运行的提交完整 SHA（前端通常展示前 7 位短哈希）
+    #[serde(default)]
+    pub head_sha: String,
+    /// 触发事件类型（如 `push`、`pull_request`、`release`、`workflow_dispatch`）
+    #[serde(default)]
+    pub event: String,
+    /// 触发者 GitHub 登录名（如 `myismu`）
+    #[serde(default)]
+    pub actor_login: String,
+    /// 触发者头像 URL（可选）
+    #[serde(default)]
+    pub actor_avatar: String,
+    /// 运行态：`"queued"` / `"in_progress"` / `"waiting"` / `"requested"` / `"pending"` / `"completed"` 等
     pub status: String,
-    /// 完成结论：`"success"` / `"failure"` / `"cancelled"` / `"skipped"` 等
+    /// 完成结论：`"success"` / `"failure"` / `"cancelled"` / `"timed_out"` / `"skipped"` / `"action_required"` 等
     #[ts(optional = nullable)]
     pub conclusion: Option<String>,
     pub html_url: String,
+    /// 运行创建时间（ISO 8601）
     pub created_at: String,
+    /// 本次尝试实际开始执行的时间（ISO 8601，尚未开始执行时为 None）
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub run_started_at: Option<String>,
+    /// 最近状态更新时间（已完成运行即为结束时间，ISO 8601）
     pub updated_at: String,
     #[ts(type = "number")]
     pub run_number: u64,
+    /// 当前运行的尝试次数（首次为 1，重试后递增）
+    #[serde(default = "default_run_attempt")]
+    pub run_attempt: u32,
 }
 
-/// GitHub Actions 单个作业内的步骤状态
+/// GitHub Actions 单个作业内的步骤状态与起止时间
 #[derive(Serialize, Deserialize, Debug, Clone, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(rename_all = "camelCase")]
@@ -457,9 +485,17 @@ pub struct GitHubWorkflowJobStep {
     #[ts(optional = nullable)]
     pub conclusion: Option<String>,
     pub number: u32,
+    /// 步骤开始时间（ISO 8601，未开始时为 None）
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub started_at: Option<String>,
+    /// 步骤结束时间（ISO 8601，未结束时为 None）
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub completed_at: Option<String>,
 }
 
-/// GitHub Actions 单个作业详情
+/// GitHub Actions 单个作业详情（含运行器标签、起止时间与步骤列表）
 #[derive(Serialize, Deserialize, Debug, Clone, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(rename_all = "camelCase")]
@@ -471,6 +507,17 @@ pub struct GitHubWorkflowJob {
     #[ts(optional = nullable)]
     pub conclusion: Option<String>,
     pub html_url: String,
+    /// 作业开始时间（ISO 8601，排队中可能为 None）
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub started_at: Option<String>,
+    /// 作业结束时间（ISO 8601，执行中为 None）
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub completed_at: Option<String>,
+    /// 运行器环境标签（例如 `["ubuntu-latest"]`、`["windows-latest"]`）
+    #[serde(default)]
+    pub labels: Vec<String>,
     pub steps: Vec<GitHubWorkflowJobStep>,
 }
 

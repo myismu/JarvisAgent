@@ -2103,19 +2103,83 @@ suggestedLabels: Array<string>,
  */
 model: string, };
 
-export type GitHubWorkflowRun = { id: number, name: string, displayTitle: string, headBranch: string,
+export type GitHubWorkflowRun = { id: number,
 /**
- * 运行态：`"queued"` / `"in_progress"` / `"completed"`
+ * 工作流名称（如 `CI`、`Release`）
+ */
+name: string,
+/**
+ * 本次运行的主标题（通常为触发提交标题或工作流运行标题）
+ */
+displayTitle: string,
+/**
+ * 来源分支或标签名（如 `master`、`v0.13.1`）
+ */
+headBranch: string,
+/**
+ * 触发本次运行的提交完整 SHA（前端通常展示前 7 位短哈希）
+ */
+headSha: string,
+/**
+ * 触发事件类型（如 `push`、`pull_request`、`release`、`workflow_dispatch`）
+ */
+event: string,
+/**
+ * 触发者 GitHub 登录名（如 `myismu`）
+ */
+actorLogin: string,
+/**
+ * 触发者头像 URL（可选）
+ */
+actorAvatar: string,
+/**
+ * 运行态：`"queued"` / `"in_progress"` / `"waiting"` / `"requested"` / `"pending"` / `"completed"` 等
  */
 status: string,
 /**
- * 完成结论：`"success"` / `"failure"` / `"cancelled"` / `"skipped"` 等
+ * 完成结论：`"success"` / `"failure"` / `"cancelled"` / `"timed_out"` / `"skipped"` / `"action_required"` 等
  */
-conclusion?: string | null, htmlUrl: string, createdAt: string, updatedAt: string, runNumber: number, };
+conclusion?: string | null, htmlUrl: string,
+/**
+ * 运行创建时间（ISO 8601）
+ */
+createdAt: string,
+/**
+ * 本次尝试实际开始执行的时间（ISO 8601，尚未开始执行时为 None）
+ */
+runStartedAt?: string | null,
+/**
+ * 最近状态更新时间（已完成运行即为结束时间，ISO 8601）
+ */
+updatedAt: string, runNumber: number,
+/**
+ * 当前运行的尝试次数（首次为 1，重试后递增）
+ */
+runAttempt: number, };
 
-export type GitHubWorkflowJobStep = { name: string, status: string, conclusion?: string | null, number: number, };
+export type GitHubWorkflowJobStep = { name: string, status: string, conclusion?: string | null, number: number,
+/**
+ * 步骤开始时间（ISO 8601，未开始时为 None）
+ */
+startedAt?: string | null,
+/**
+ * 步骤结束时间（ISO 8601，未结束时为 None）
+ */
+completedAt?: string | null, };
 
-export type GitHubWorkflowJob = { id: number, name: string, status: string, conclusion?: string | null, htmlUrl: string, steps: Array<GitHubWorkflowJobStep>, };
+export type GitHubWorkflowJob = { id: number, name: string, status: string, conclusion?: string | null, htmlUrl: string,
+/**
+ * 作业开始时间（ISO 8601，排队中可能为 None）
+ */
+startedAt?: string | null,
+/**
+ * 作业结束时间（ISO 8601，执行中为 None）
+ */
+completedAt?: string | null,
+/**
+ * 运行器环境标签（例如 `["ubuntu-latest"]`、`["windows-latest"]`）
+ */
+labels: Array<string>, steps: Array<GitHubWorkflowJobStep>, };
 
 export type GitHubFailedJobLog = { runId: number, jobId: number, jobName: string, failedSteps: Array<string>, logExcerpt: string, htmlUrl: string, };
 

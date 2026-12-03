@@ -19,6 +19,10 @@ import { useGitHubStore } from '../../stores/github';
 import { normalizeDirPath } from '../../composables/useProjectChatDispatch';
 import { showToast } from '../../composables/useToast';
 import { extractCommandErrorMessage } from '../../utils/commandError';
+import {
+  getWorkflowStatusI18nKey,
+  summarizeRepoCiStatus,
+} from '../../utils/githubActions';
 import ConfirmModal from '../common/ConfirmModal.vue';
 import GitActionsModal from './GitActionsModal.vue';
 import GitChangesTab from './GitChangesTab.vue';
@@ -145,28 +149,30 @@ async function confirmInitCurrentGitRepo() {
   }
 }
 
-/** 当前分支最新一条 GitHub Actions 流水线的状态灯颜色 */
-const latestCiKind = computed<'success' | 'failure' | 'running' | 'idle'>(() => {
-  const latest = github.workflowRuns[0];
-  if (!latest) return 'idle';
-  if (
-    latest.status === 'queued' ||
-    latest.status === 'in_progress' ||
-    latest.status === 'waiting'
-  ) {
-    return 'running';
-  }
-  if (latest.conclusion === 'success') return 'success';
-  if (latest.conclusion === 'failure' || latest.conclusion === 'timed_out') return 'failure';
-  return 'idle';
-});
+/** 聚合全仓库最近 GitHub Actions 流水线状态（有活跃任务时优先亮黄灯并展示运行总数） */
+const repoCiSummary = computed(() => summarizeRepoCiStatus(github.workflowRuns));
+
+const latestCiKind = computed<'success' | 'failure' | 'running' | 'idle'>(
+  () => repoCiSummary.value.kind,
+);
+
+const activeCiCount = computed(() => repoCiSummary.value.activeCount);
 
 const ciPillTooltip = computed(() => {
-  const latest = github.workflowRuns[0];
-  if (!latest) return t('github.ciBadgeTooltipEmpty');
+  const { activeCount, primaryRun } = repoCiSummary.value;
+  if (!primaryRun) return t('github.ciBadgeTooltipEmpty');
+  if (activeCount > 0) {
+    return t('github.ciBadgeTooltipActive', {
+      count: activeCount,
+      name: primaryRun.name,
+      num: primaryRun.runNumber,
+    });
+  }
+  const statusKey = getWorkflowStatusI18nKey(primaryRun.status, primaryRun.conclusion);
+  const statusText = statusKey ? t(statusKey) : (primaryRun.conclusion || primaryRun.status);
   return t('github.ciBadgeTooltipRun', {
-    name: latest.name,
-    status: latest.conclusion || latest.status,
+    name: primaryRun.name,
+    status: statusText,
   });
 });
 
@@ -313,7 +319,8 @@ async function refreshBranchCiStatus() {
     return;
   }
   try {
-    await github.loadWorkflowRuns(repoRef.owner, repoRef.repo, git.summary?.branch || null);
+    // 方案 A：顶栏默认拉取全仓库最近流水线（含分支 CI 与标签触发的 Release），不漏看发版构建状态
+    await github.loadWorkflowRuns(repoRef.owner, repoRef.repo, null, 30);
   } catch {
     // 静默忽略未启用 Actions 或网络离线时的状态轮询失败
   }
@@ -576,6 +583,7 @@ async function confirmAbortMerge() {
         >
           <span class="ci-status-dot" :class="`kind-${latestCiKind}`"></span>
           <span>CI</span>
+          <span v-if="activeCiCount > 0" class="ci-active-count">{{ activeCiCount }}</span>
         </button>
       </div>
 
@@ -1228,6 +1236,27 @@ async function confirmAbortMerge() {
 .ci-status-btn.kind-success {
   border-color: rgba(22, 163, 74, 0.35);
   color: #15803d;
+}
+
+.ci-status-btn.kind-running {
+  border-color: rgba(217, 119, 6, 0.42);
+  background: rgba(217, 119, 6, 0.1);
+  color: #b45309;
+}
+
+.ci-active-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: rgba(217, 119, 6, 0.2);
+  color: #b45309;
+  font-size: 0.65rem;
+  font-weight: 700;
+  line-height: 1;
 }
 
 .ci-status-dot {

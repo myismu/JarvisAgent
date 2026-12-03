@@ -11,7 +11,7 @@
 //! - `github_parse_repo_from_dir()` / `github_generate_pr_draft()` / `github_create_pr()`
 //! - `github_list_prs()` / `github_get_pr_detail()` / `github_ai_review_pr()` / `github_submit_pr_review()`
 //! - `github_list_issues()` / `github_get_issue_detail()` / `github_list_repo_labels()` / `github_generate_issue_draft()` / `github_create_issue()`
-//! - `github_list_workflow_runs()` / `github_get_failed_job_logs()`
+//! - `github_list_workflow_runs()` / `github_list_workflow_jobs()` / `github_cancel_workflow_run()` / `github_get_failed_job_logs()`
 //! - `github_generate_release_notes()` / `github_create_release()`
 
 use std::path::PathBuf;
@@ -25,7 +25,7 @@ use crate::core::github::{
     GitHubDeviceFlowView, GitHubFailedJobLog, GitHubInlineReviewComment, GitHubIssueDetail,
     GitHubIssueDraft, GitHubIssueLabel, GitHubIssuePage, GitHubIssueSummary, GitHubPrDetail,
     GitHubPrDraft, GitHubPrPage, GitHubPrSummary, GitHubPublishResult, GitHubReleaseNotesDraft,
-    GitHubReleaseResult, GitHubRepoItem, GitHubRepoRef, GitHubWorkflowRun,
+    GitHubReleaseResult, GitHubRepoItem, GitHubRepoRef, GitHubWorkflowJob, GitHubWorkflowRun,
 };
 use crate::infra::types::error::CommandError;
 
@@ -339,8 +339,34 @@ pub async fn github_list_workflow_runs(
     owner: String,
     repo: String,
     branch: Option<String>,
+    per_page: Option<u32>,
 ) -> Result<Vec<GitHubWorkflowRun>, CommandError> {
-    github::automation::list_workflow_runs(&owner, &repo, branch.as_deref())
+    github::automation::list_workflow_runs(&owner, &repo, branch.as_deref(), per_page)
+        .await
+        .map_err(CommandError::from)
+}
+
+/// 查询某次 GitHub Actions 流水线运行下的全部作业（Jobs）与步骤（Steps）明细
+#[tauri::command]
+pub async fn github_list_workflow_jobs(
+    owner: String,
+    repo: String,
+    run_id: u64,
+) -> Result<Vec<GitHubWorkflowJob>, CommandError> {
+    github::automation::list_workflow_jobs(&owner, &repo, run_id)
+        .await
+        .map_err(CommandError::from)
+}
+
+/// 请求停止（或强制停止）指定的 GitHub Actions 流水线运行
+#[tauri::command]
+pub async fn github_cancel_workflow_run(
+    owner: String,
+    repo: String,
+    run_id: u64,
+    force: Option<bool>,
+) -> Result<(), CommandError> {
+    github::automation::cancel_workflow_run(&owner, &repo, run_id, force.unwrap_or(false))
         .await
         .map_err(CommandError::from)
 }

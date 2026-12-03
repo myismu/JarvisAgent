@@ -493,12 +493,18 @@ describe("useGitHubStore 认证与发布状态流", () => {
             name: "CI",
             displayTitle: "feat: stage 3",
             headBranch: "master",
+            headSha: "abcdef123456",
+            event: "push",
+            actorLogin: "myismu",
+            actorAvatar: "",
             status: "completed",
             conclusion: "failure",
             htmlUrl: "https://github.com/myismu/JarvisAgent/actions/runs/901",
             createdAt: "2026-12-02T03:00:00Z",
+            runStartedAt: "2026-12-02T03:00:10Z",
             updatedAt: "2026-12-02T03:05:00Z",
             runNumber: 12,
+            runAttempt: 1,
           },
         ];
       }
@@ -639,12 +645,18 @@ describe("useGitHubStore 认证与发布状态流", () => {
             name: "CI",
             displayTitle: "build",
             headBranch: "main",
+            headSha: "1234567890",
+            event: "push",
+            actorLogin: "alice",
+            actorAvatar: "",
             status: "completed",
             conclusion: "success",
             htmlUrl: "https://github.com/owner/cc-switch/actions/runs/1",
             createdAt: "2026-12-02T03:00:00Z",
+            runStartedAt: "2026-12-02T03:00:02Z",
             updatedAt: "2026-12-02T03:01:00Z",
             runNumber: 1,
+            runAttempt: 1,
           },
         ]);
       }
@@ -875,5 +887,68 @@ describe("useGitHubStore 认证与发布状态流", () => {
     await github.loadIssues("owner", "repo", "open", null, true);
     expect(github.issues.map((i) => i.number)).toEqual([10, 20]);
     expect(github.hasMoreIssues).toBe(false);
+  });
+
+  it("支持拉取 Actions 作业明细、请求停止与强制停止流水线，并在切换仓库时清空缓存", async () => {
+    const github = useGitHubStore();
+    mockedInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "github_list_workflow_jobs") {
+        return [
+          {
+            id: 5001,
+            name: "rust-check",
+            status: "in_progress",
+            conclusion: null,
+            htmlUrl: "https://github.com/myismu/JarvisAgent/actions/runs/901/job/5001",
+            startedAt: "2026-12-03T06:30:00Z",
+            completedAt: null,
+            labels: ["ubuntu-latest"],
+            steps: [
+              {
+                name: "Checkout",
+                status: "completed",
+                conclusion: "success",
+                number: 1,
+                startedAt: "2026-12-03T06:30:00Z",
+                completedAt: "2026-12-03T06:30:04Z",
+              },
+            ],
+          },
+        ];
+      }
+      if (cmd === "github_cancel_workflow_run") {
+        return undefined;
+      }
+      return null;
+    });
+
+    const jobs = await github.loadWorkflowJobs("myismu", "JarvisAgent", 901);
+    expect(jobs).toHaveLength(1);
+    expect(github.workflowJobsByRun[901]?.[0].name).toBe("rust-check");
+    expect(mockedInvoke).toHaveBeenCalledWith("github_list_workflow_jobs", {
+      owner: "myismu",
+      repo: "JarvisAgent",
+      runId: 901,
+    });
+
+    await github.cancelWorkflowRun("myismu", "JarvisAgent", 901, false);
+    expect(mockedInvoke).toHaveBeenCalledWith("github_cancel_workflow_run", {
+      owner: "myismu",
+      repo: "JarvisAgent",
+      runId: 901,
+      force: false,
+    });
+
+    await github.cancelWorkflowRun("myismu", "JarvisAgent", 901, true);
+    expect(mockedInvoke).toHaveBeenCalledWith("github_cancel_workflow_run", {
+      owner: "myismu",
+      repo: "JarvisAgent",
+      runId: 901,
+      force: true,
+    });
+    expect(github.cancellingRunIds[901]).toBeUndefined();
+
+    github.resetRepoScopedState();
+    expect(github.workflowJobsByRun).toEqual({});
   });
 });

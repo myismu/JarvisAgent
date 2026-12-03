@@ -1180,4 +1180,119 @@ mod tests {
             .unwrap();
         assert!(!is_auto_hydrate_cooling_down(now, Some(expired)));
     }
+
+    #[test]
+    fn workflow_runs_and_jobs_json_parser_extracts_timing_and_metadata() {
+        use super::automation::{
+            interpret_cancel_workflow_response, parse_workflow_jobs_json, parse_workflow_runs_json,
+        };
+        use reqwest::StatusCode;
+
+        let runs_json = r#"{
+          "total_count": 2,
+          "workflow_runs": [
+            {
+              "id": 1001,
+              "name": "Release",
+              "display_title": "chore(release): 发布 v0.13.1",
+              "head_branch": "v0.13.1",
+              "head_sha": "b0dae1e9876543210",
+              "event": "push",
+              "actor": { "login": "myismu", "avatar_url": "https://avatars.githubusercontent.com/u/1" },
+              "status": "in_progress",
+              "conclusion": null,
+              "html_url": "https://github.com/myismu/JarvisAgent/actions/runs/1001",
+              "created_at": "2026-12-03T06:30:00Z",
+              "run_started_at": "2026-12-03T06:30:05Z",
+              "updated_at": "2026-12-03T06:32:00Z",
+              "run_number": 30,
+              "run_attempt": 2
+            },
+            {
+              "id": 1002,
+              "name": "CI",
+              "display_title": "",
+              "head_branch": "master",
+              "triggering_actor": { "login": "reviewer", "avatar_url": "" },
+              "status": "completed",
+              "conclusion": "cancelled",
+              "html_url": "https://github.com/myismu/JarvisAgent/actions/runs/1002",
+              "created_at": "2026-12-03T06:20:00Z",
+              "run_started_at": "   ",
+              "updated_at": "2026-12-03T06:21:00Z",
+              "run_number": 38
+            }
+          ]
+        }"#;
+        let runs = parse_workflow_runs_json(runs_json).unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].name, "Release");
+        assert_eq!(runs[0].display_title, "chore(release): 发布 v0.13.1");
+        assert_eq!(runs[0].head_branch, "v0.13.1");
+        assert_eq!(runs[0].head_sha, "b0dae1e9876543210");
+        assert_eq!(runs[0].event, "push");
+        assert_eq!(runs[0].actor_login, "myismu");
+        assert_eq!(
+            runs[0].run_started_at.as_deref(),
+            Some("2026-12-03T06:30:05Z")
+        );
+        assert_eq!(runs[0].run_attempt, 2);
+
+        // display_title 为空时回退为工作流名，actor 缺失时回退 triggering_actor，空白时间归为 None
+        assert_eq!(runs[1].display_title, "CI");
+        assert_eq!(runs[1].actor_login, "reviewer");
+        assert_eq!(runs[1].run_started_at, None);
+        assert_eq!(runs[1].run_attempt, 1);
+
+        let jobs_json = r#"{
+          "jobs": [
+            {
+              "id": 5001,
+              "name": "build-windows",
+              "status": "completed",
+              "conclusion": "success",
+              "html_url": "https://github.com/myismu/JarvisAgent/actions/runs/1001/job/5001",
+              "started_at": "2026-12-03T06:30:06Z",
+              "completed_at": "2026-12-03T06:31:20Z",
+              "labels": ["windows-latest", "  "],
+              "steps": [
+                {
+                  "name": "Checkout",
+                  "status": "completed",
+                  "conclusion": "success",
+                  "number": 1,
+                  "started_at": "2026-12-03T06:30:06Z",
+                  "completed_at": "2026-12-03T06:30:10Z"
+                }
+              ]
+            }
+          ]
+        }"#;
+        let jobs = parse_workflow_jobs_json(jobs_json).unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].labels, vec!["windows-latest".to_string()]);
+        assert_eq!(jobs[0].started_at.as_deref(), Some("2026-12-03T06:30:06Z"));
+        assert_eq!(jobs[0].completed_at.as_deref(), Some("2026-12-03T06:31:20Z"));
+        assert_eq!(jobs[0].steps.len(), 1);
+        assert_eq!(
+            jobs[0].steps[0].completed_at.as_deref(),
+            Some("2026-12-03T06:30:10Z")
+        );
+
+        // 取消接口状态码翻译校验：202 成功、409 冲突、401 触发续期、403 权限不足
+        assert!(interpret_cancel_workflow_response(StatusCode::ACCEPTED, "", false).is_ok());
+        let conflict = interpret_cancel_workflow_response(StatusCode::CONFLICT, "", false)
+            .unwrap_err();
+        assert!(conflict.contains("不支持取消"), "实际: {}", conflict);
+        let unauth = interpret_cancel_workflow_response(StatusCode::UNAUTHORIZED, "", true)
+            .unwrap_err();
+        assert!(unauth.contains("已失效"), "实际: {}", unauth);
+        let forbidden = interpret_cancel_workflow_response(
+            StatusCode::FORBIDDEN,
+            r#"{"message":"Must have admin rights to Repository."}"#,
+            false,
+        )
+        .unwrap_err();
+        assert!(forbidden.contains("权限不足"), "实际: {}", forbidden);
+    }
 }

@@ -161,11 +161,17 @@ describe("GitView.vue 顶栏渐进式显露与溢出菜单", () => {
           name: "CI",
           displayTitle: "CI",
           headBranch: "feat/git-ux",
+          headSha: "abc123456789",
+          event: "push",
+          actorLogin: "myismu",
+          actorAvatar: "",
           runNumber: 42,
+          runAttempt: 1,
           status: "completed",
           conclusion: "success",
           htmlUrl: "https://github.com/test/JarvisAgent/actions/runs/1",
           createdAt: "2026-12-01T00:00:00Z",
+          runStartedAt: "2026-12-01T00:00:05Z",
           updatedAt: "2026-12-01T00:01:00Z",
         },
       ];
@@ -280,5 +286,80 @@ describe("GitView.vue 顶栏渐进式显露与溢出菜单", () => {
     expect(modalEl?.textContent).not.toContain("登录 GitHub 填充");
     const nameInput = document.body.querySelector("#git-identity-name") as HTMLInputElement | null;
     expect(nameInput?.value).toBe("mufeng");
+  });
+
+  it("仓库内存在多条活跃流水线（含分支 CI 与标签 Release）时，顶栏 CI 状态灯优先亮运行中黄灯并展示总数", async () => {
+    const { wrapper } = mountGitView((_git, github) => {
+      github.authState.loggedIn = true;
+      github.currentRepoRef = {
+        owner: "myismu",
+        repo: "JarvisAgent",
+        fullName: "myismu/JarvisAgent",
+        defaultBranch: "master",
+        remoteUrl: "https://github.com/myismu/JarvisAgent.git",
+      };
+      github.workflowRuns = [
+        {
+          id: 101,
+          name: "Release",
+          displayTitle: "chore(release): 发布 v0.13.1",
+          headBranch: "v0.13.1",
+          headSha: "b0dae1e000",
+          event: "push",
+          actorLogin: "myismu",
+          actorAvatar: "",
+          runNumber: 30,
+          runAttempt: 1,
+          status: "in_progress",
+          conclusion: null,
+          htmlUrl: "https://github.com/myismu/JarvisAgent/actions/runs/101",
+          createdAt: "2026-12-03T06:30:00Z",
+          runStartedAt: "2026-12-03T06:30:05Z",
+          updatedAt: "2026-12-03T06:31:00Z",
+        },
+        {
+          id: 102,
+          name: "CI",
+          displayTitle: "chore(release): 发布 v0.13.1",
+          headBranch: "master",
+          headSha: "b0dae1e000",
+          event: "push",
+          actorLogin: "myismu",
+          actorAvatar: "",
+          runNumber: 40,
+          runAttempt: 1,
+          status: "in_progress",
+          conclusion: null,
+          htmlUrl: "https://github.com/myismu/JarvisAgent/actions/runs/102",
+          createdAt: "2026-12-03T06:30:00Z",
+          runStartedAt: "2026-12-03T06:30:03Z",
+          updatedAt: "2026-12-03T06:31:00Z",
+        },
+        {
+          id: 103,
+          name: "Release",
+          displayTitle: "chore(release): 发布 v0.13.0",
+          headBranch: "v0.13.0",
+          headSha: "283d864000",
+          event: "push",
+          actorLogin: "myismu",
+          actorAvatar: "",
+          runNumber: 29,
+          runAttempt: 1,
+          status: "queued",
+          conclusion: null,
+          htmlUrl: "https://github.com/myismu/JarvisAgent/actions/runs/103",
+          createdAt: "2026-12-03T06:22:00Z",
+          runStartedAt: null,
+          updatedAt: "2026-12-03T06:22:00Z",
+        },
+      ];
+    });
+
+    await nextTick();
+    const ciBtn = wrapper.find(".ci-status-btn");
+    expect(ciBtn.exists()).toBe(true);
+    expect(ciBtn.classes()).toContain("kind-running");
+    expect(wrapper.find(".ci-active-count").text()).toBe("3");
   });
 });

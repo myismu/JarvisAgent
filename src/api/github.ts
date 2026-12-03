@@ -12,7 +12,7 @@
  * - `githubParseRepoFromDir()` / `githubGeneratePrDraft()` / `githubCreatePr()`
  * - `githubListPrs()` / `githubGetPrDetail()` / `githubAiReviewPr()` / `githubSubmitPrReview()`
  * - `githubListIssues()` / `githubGetIssueDetail()` / `githubListRepoLabels()` / `githubGenerateIssueDraft()` / `githubCreateIssue()`
- * - `githubListWorkflowRuns()` / `githubGetFailedJobLogs()`
+ * - `githubListWorkflowRuns()` / `githubListWorkflowJobs()` / `githubCancelWorkflowRun()` / `githubGetFailedJobLogs()`
  * - `githubGenerateReleaseNotes()` / `githubCreateRelease()`
  */
 import type { GitHubInlineReviewComment } from "../types";
@@ -176,8 +176,30 @@ export const githubCreateIssue = (
   assignToSelf: boolean,
 ) => invokeTyped("github_create_issue", { owner, repo, title, body, labels, assignToSelf });
 
-export const githubListWorkflowRuns = (owner: string, repo: string, branch?: string | null) =>
-  invokeTyped("github_list_workflow_runs", { owner, repo, branch: branch ?? null });
+export const githubListWorkflowRuns = (
+  owner: string,
+  repo: string,
+  branch?: string | null,
+  perPage?: number | null,
+) =>
+  invokeTyped("github_list_workflow_runs", {
+    owner,
+    repo,
+    branch: branch ?? null,
+    perPage: perPage ?? null,
+  });
+
+/** 查询某次 GitHub Actions 运行最新尝试下的全部作业（Jobs）与步骤（Steps）明细 */
+export const githubListWorkflowJobs = (owner: string, repo: string, runId: number) =>
+  invokeTyped("github_list_workflow_jobs", { owner, repo, runId });
+
+/** 请求停止（或强制停止）指定的 GitHub Actions 流水线运行 */
+export const githubCancelWorkflowRun = (
+  owner: string,
+  repo: string,
+  runId: number,
+  force = false,
+) => invokeTyped("github_cancel_workflow_run", { owner, repo, runId, force });
 
 export const githubGetFailedJobLogs = (owner: string, repo: string, runId: number) =>
   invokeTyped("github_get_failed_job_logs", { owner, repo, runId });

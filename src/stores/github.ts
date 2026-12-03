@@ -19,6 +19,7 @@ import {
   githubAiReviewPr,
   githubCancelClone,
   githubCancelDeviceLogin,
+  githubCancelWorkflowRun,
   githubClearFinishedCloneTasks,
   githubCreateIssue,
   githubCreatePr,
@@ -36,6 +37,7 @@ import {
   githubListPrs,
   githubListRepoLabels,
   githubListRepos,
+  githubListWorkflowJobs,
   githubListWorkflowRuns,
   githubLogout,
   githubOpenUrl,
@@ -72,6 +74,7 @@ import type {
   GitHubReleaseResult,
   GitHubRepoItem,
   GitHubRepoRef,
+  GitHubWorkflowJob,
   GitHubWorkflowRun,
 } from "../types";
 
@@ -133,6 +136,11 @@ export const useGitHubStore = defineStore("github", () => {
   const draftingIssue = ref(false);
   const workflowRuns = ref<GitHubWorkflowRun[]>([]);
   const loadingWorkflowRuns = ref(false);
+  /** 按运行 ID 缓存已展开查询的作业（Jobs）与步骤明细（切换仓库时自动清空防串台） */
+  const workflowJobsByRun = ref<Record<number, GitHubWorkflowJob[]>>({});
+  const loadingWorkflowJobsByRun = ref<Record<number, boolean>>({});
+  /** 正在向 GitHub 提交取消请求的运行 ID 集合（防止同一运行重复点击触发并发 POST） */
+  const cancellingRunIds = ref<Record<number, boolean>>({});
   const loadingFailedJobLog = ref(false);
   const draftingRelease = ref(false);
   /** 后台异步克隆任务列表（按启动时间倒序，供标题栏紧凑胶囊与浮层面板实时消费） */
@@ -156,6 +164,8 @@ export const useGitHubStore = defineStore("github", () => {
   let issueDetailSeq = 0;
   let repoLabelsSeq = 0;
   let runsSeq = 0;
+  let jobsEpoch = 0;
+  const jobsSeqByRun = new Map<number, number>();
 
   /** 清空所有与当前项目/仓库强绑定的云端视图状态，并作废在途旧请求，防止切项目串台 */
   function resetRepoScopedState() {
@@ -166,6 +176,8 @@ export const useGitHubStore = defineStore("github", () => {
     issueDetailSeq += 1;
     repoLabelsSeq += 1;
     runsSeq += 1;
+    jobsEpoch += 1;
+    jobsSeqByRun.clear();
 
     prs.value = [];
     prsPage.value = 0;
@@ -187,6 +199,9 @@ export const useGitHubStore = defineStore("github", () => {
     loadingRepoLabels.value = false;
     workflowRuns.value = [];
     loadingWorkflowRuns.value = false;
+    workflowJobsByRun.value = {};
+    loadingWorkflowJobsByRun.value = {};
+    cancellingRunIds.value = {};
   }
 
   const loggedIn = computed(() => authState.value.loggedIn);
@@ -856,11 +871,12 @@ export const useGitHubStore = defineStore("github", () => {
     owner: string,
     repo: string,
     branch?: string | null,
+    perPage = 30,
   ): Promise<GitHubWorkflowRun[]> {
     const seq = ++runsSeq;
     loadingWorkflowRuns.value = true;
     try {
-      const list = await githubListWorkflowRuns(owner, repo, branch ?? null);
+      const list = await githubListWorkflowRuns(owner, repo, branch ?? null, perPage);
       if (seq === runsSeq) {
         workflowRuns.value = list;
       }
@@ -868,6 +884,60 @@ export const useGitHubStore = defineStore("github", () => {
     } finally {
       if (seq === runsSeq) {
         loadingWorkflowRuns.value = false;
+      }
+    }
+  }
+
+  /** 按需加载某次 Actions 流水线运行下的全部作业（Jobs）与步骤（Steps）明细 */
+  async function loadWorkflowJobs(
+    owner: string,
+    repo: string,
+    runId: number,
+  ): Promise<GitHubWorkflowJob[]> {
+    const epoch = jobsEpoch;
+    const seq = (jobsSeqByRun.get(runId) ?? 0) + 1;
+    jobsSeqByRun.set(runId, seq);
+    loadingWorkflowJobsByRun.value = {
+      ...loadingWorkflowJobsByRun.value,
+      [runId]: true,
+    };
+    try {
+      const jobs = await githubListWorkflowJobs(owner, repo, runId);
+      if (epoch === jobsEpoch && jobsSeqByRun.get(runId) === seq) {
+        workflowJobsByRun.value = {
+          ...workflowJobsByRun.value,
+          [runId]: jobs,
+        };
+      }
+      return jobs;
+    } finally {
+      if (epoch === jobsEpoch && jobsSeqByRun.get(runId) === seq) {
+        const nextLoading = { ...loadingWorkflowJobsByRun.value };
+        delete nextLoading[runId];
+        loadingWorkflowJobsByRun.value = nextLoading;
+      }
+    }
+  }
+
+  /** 请求停止（或强制停止）指定的 GitHub Actions 流水线运行 */
+  async function cancelWorkflowRun(
+    owner: string,
+    repo: string,
+    runId: number,
+    force = false,
+  ): Promise<void> {
+    const epoch = jobsEpoch;
+    cancellingRunIds.value = {
+      ...cancellingRunIds.value,
+      [runId]: true,
+    };
+    try {
+      await githubCancelWorkflowRun(owner, repo, runId, force);
+    } finally {
+      if (epoch === jobsEpoch) {
+        const nextCancelling = { ...cancellingRunIds.value };
+        delete nextCancelling[runId];
+        cancellingRunIds.value = nextCancelling;
       }
     }
   }
@@ -955,6 +1025,9 @@ export const useGitHubStore = defineStore("github", () => {
     draftingIssue,
     workflowRuns,
     loadingWorkflowRuns,
+    workflowJobsByRun,
+    loadingWorkflowJobsByRun,
+    cancellingRunIds,
     loadingFailedJobLog,
     draftingRelease,
     cloneTasks,
@@ -993,6 +1066,8 @@ export const useGitHubStore = defineStore("github", () => {
     generateIssueDraft,
     createIssue,
     loadWorkflowRuns,
+    loadWorkflowJobs,
+    cancelWorkflowRun,
     fetchFailedJobLogs,
     generateReleaseNotes,
     createRelease,
