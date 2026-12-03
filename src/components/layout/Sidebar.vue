@@ -17,6 +17,7 @@ import { useSessionSidebar } from '../../composables/sidebar/useSessionSidebar';
 import { usePreferences } from '../../composables/usePreferences';
 import type { ProjectMeta, SessionMeta } from '../../types';
 import ConfirmModal from '../common/ConfirmModal.vue';
+import StatusIndicator from '../common/StatusIndicator.vue';
 import GitHubCloneModal from '../git/GitHubCloneModal.vue';
 import SidebarMemoryMenu from './SidebarMemoryMenu.vue';
 
@@ -383,11 +384,12 @@ defineExpose({
                   @click="editingSessionId !== session.id && switchToSession(session.id)"
                 >
                   <div class="session-main-row">
-                    <span
-                    v-if="sessionLightStates[session.id]"
-                    class="session-state-light state-light"
-                    :class="`is-${sessionLightStates[session.id]}`"
-                  ></span>
+                    <StatusIndicator
+                      v-if="sessionLightStates[session.id]"
+                      class="session-state-indicator"
+                      :state="sessionLightStates[session.id]"
+                      :size="12"
+                    />
                     <input
                       v-if="editingSessionId === session.id"
                       ref="sessionRenameInputRef"
@@ -449,11 +451,12 @@ defineExpose({
               @click="editingSessionId !== session.id && switchToSession(session.id)"
             >
               <div class="session-main-row">
-                <span
+                <StatusIndicator
                   v-if="sessionLightStates[session.id]"
-                  class="session-state-light state-light"
-                  :class="`is-${sessionLightStates[session.id]}`"
-                ></span>
+                  class="session-state-indicator"
+                  :state="sessionLightStates[session.id]"
+                  :size="12"
+                />
                 <input
                   v-if="editingSessionId === session.id"
                   ref="sessionRenameInputRef"
@@ -1214,12 +1217,9 @@ body.dark-mode .session-item.active {
   color: rgba(255, 255, 255, 0.95);
 }
 
-/* 会话行的状态灯：颜色与呼吸节奏全部由全局 .state-light 决定，
-   这里只管尺寸与间距。6px 比默认 7px 小一档 —— 它紧排在标题文字前，
-   再大会抢视线；侧边栏的信息主体是标题，不是这颗灯。 */
-.session-state-light {
-  --light-size: 6px;
-  margin-right: 4px;
+/* 会话行的状态图标：使用统一线性 SVG（StatusIndicator），紧排在标题文字前 */
+.session-state-indicator {
+  margin-right: 5px;
 }
 
 .session-title {

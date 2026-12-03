@@ -19,11 +19,13 @@
 -->
 
 <script setup lang="ts">
+import StatusIndicator from "../common/StatusIndicator.vue";
+
 defineProps<{
   /** 状态标注：中断 / 取消 / 等待说明 / 执行错误 */
   notice?: string | null;
   /**
-   * 过程态（等待提示 / 重试进度）：加脉冲点表示"还在进行中"，并让宽度自适应内容。
+   * 过程态（等待提示 / 重试进度）：加线性 loading 图标表示"还在进行中"，并让宽度自适应内容。
    * 由调用方给 —— 历史快照恒为 false，只有当前轮才可能为 true。
    */
   running?: boolean;
@@ -40,7 +42,7 @@ defineProps<{
 
 <template>
   <div v-if="notice" class="turn-notice" :class="{ running, 'is-error': tone === 'error' }">
-    <span v-if="running" class="turn-notice-light state-light is-running"></span>
+    <StatusIndicator v-if="running" state="running" :size="13" />
     {{ notice }}
   </div>
 </template>
@@ -65,16 +67,10 @@ defineProps<{
   color: var(--accent-red);
 }
 
-/* 过程态：脉冲点 + 内容宽度，扫一眼就知道这条会变，不必等结果 */
+/* 过程态：线性 loading 图标 + 内容宽度，扫一眼就知道这条会变，不必等结果 */
 .turn-notice.running {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-}
-
-/* 过程态圆点的配色与呼吸节奏走全局 .state-light（is-running = 蓝 + 2s 呼吸）。
-   间距由 .turn-notice.running 的 gap 给，这里只管尺寸。 */
-.turn-notice-dot {
-  --light-size: 6px;
+  gap: 7px;
 }
 </style>

@@ -27,6 +27,7 @@ import { useWindow } from '../../composables/useWindow';
 import { useAgentEvents } from '../../composables/useAgentEvents';
 import { useRunElapsed } from '../../composables/useRunElapsed';
 import { useBackgroundTasks } from '../../composables/agent/useBackgroundTasks';
+import { parseAnsiSegments, type AnsiSegment } from '../../utils/ansi';
 import { useSessionStore } from '../../stores/session';
 import { useAgentStore } from '../../stores/agent';
 import { usePermissionStore } from '../../stores/permission';
@@ -38,6 +39,7 @@ import type {
   SubAgentTraceEvent,
 } from '../../types';
 import ContextInspector from './ContextInspector.vue';
+import StatusIndicator from '../common/StatusIndicator.vue';
 
 const session = useSessionStore();
 const agent = useAgentStore();
@@ -54,29 +56,6 @@ const panelLightState = computed<'running' | 'waiting' | null>(() => {
   if (permission.permissionRequest) return 'waiting';
   return session.isCurrentSessionRunning ? 'running' : null;
 });
-
-/**
- * 状态 → 全局状态灯的四态。
- *
- * 与卡片上原有的 status-* class 并存：那些管文字与边框配色，这里只管那颗点。
- * pending 归入「等待」而不是「执行中」——子 Agent 挂起时真正在等的是
- * 主 Agent 或用户，不是一个正在推进的任务。
- * 未知状态返回空串，落到全局灯的中性默认色（不为未知状态编造颜色）。
- */
-function lightForStatus(status: string): string {
-  if (status === 'running') return 'is-running';
-  if (status === 'pending') return 'is-waiting';
-  if (status === 'completed' || status === 'approved') return 'is-done';
-  if (
-    status === 'failed' ||
-    status === 'error' ||
-    status === 'rejected' ||
-    status === 'cancelled'
-  ) {
-    return 'is-error';
-  }
-  return '';
-}
 
 // ── 权限状态 ──
 const permissionAllowanceCount = ref(0)
@@ -208,8 +187,14 @@ const currentContextSnapshot = computed(() => agent.currentContextSnapshot);
 const {
   backgroundTasks,
   dismissingTasks,
+  copiedTaskId,
+  nowTick,
   recentBackgroundTasks,
   runningBackgroundCount,
+  hasDoneBackgroundTasks,
+  isTaskExpanded,
+  toggleTaskExpand,
+  copyTaskOutput,
   dismissTask,
   killTask,
   clearAllDoneTasks,
@@ -416,9 +401,33 @@ const backgroundStatusLabel = (status: string): string => {
     case 'completed': return t('monitor.subAgentStatus.completed');
     case 'failed':
     case 'error': return t('monitor.subAgentStatus.failed');
+    case 'killed': return t('monitor.subAgentStatus.cancelled');
     default: return status;
   }
 };
+
+/** 格式化后台任务精确耗时（运行中随 nowTick 实时走表，结束后固定为总耗时） */
+const backgroundTaskElapsed = (task: BackgroundTask): string => {
+  if (typeof task.started_at_ms !== 'number') return '';
+  const end =
+    task.status === 'running'
+      ? nowTick.value
+      : (typeof task.finished_at_ms === 'number' ? task.finished_at_ms : nowTick.value);
+  const totalSecs = Math.max(0, Math.floor((end - task.started_at_ms) / 1000));
+  if (totalSecs < 60) return `${totalSecs}s`;
+  const mins = Math.floor(totalSecs / 60);
+  const secs = totalSecs % 60;
+  return `${mins}m${String(secs).padStart(2, '0')}s`;
+};
+
+const backgroundTerminalSegments = (task: BackgroundTask): AnsiSegment[] =>
+  parseAnsiSegments(task.result ?? '');
+
+const ansiSegmentClasses = (seg: AnsiSegment): Record<string, boolean> => ({
+  [`ansi-${seg.color}`]: Boolean(seg.color),
+  'ansi-bold': Boolean(seg.bold),
+  'ansi-dim': Boolean(seg.dim),
+});
 </script>
 
 <template>
@@ -427,11 +436,11 @@ const backgroundStatusLabel = (status: string): string => {
       <div class="panel-header" data-tauri-drag-region>
         <div class="panel-title" data-tauri-drag-region>
           <span>{{ t('monitor.title') }}</span>
-          <span
+          <StatusIndicator
             v-if="panelLightState"
-            class="panel-status-dot state-light"
-            :class="`is-${panelLightState}`"
-          ></span>
+            :state="panelLightState"
+            :size="13"
+          />
           <span v-if="session.isCurrentSessionRunning" class="elapsed-time">{{ formatTime(runElapsedSeconds) }}</span>
         </div>
         <button class="close-btn" type="button" :aria-label="t('monitor.close')" @click="closePanel">
@@ -509,9 +518,8 @@ const backgroundStatusLabel = (status: string): string => {
                 class="subagent-card"
                 :class="[itemStatusClass(run.status), { expanded: expandedSubAgents.has(run.runId) }]"
               >
-                <!-- 卡片头部（始终可见） -->
+                <!-- 卡片头部（始终可见，状态由右侧阶段/状态词表达，不再堆砌左侧彩灯） -->
                 <div class="subagent-header" @click="openSubAgentChat(run)" :title="t('monitor.subAgentChat.open')">
-                  <span class="monitor-state state-light state-static" :class="lightForStatus(run.status)"></span>
                   <strong>{{ run.label || run.runId }}</strong>
                   <span class="agent-type-badge" :title="`Agent: ${run.agentRole}`">{{ agentRoleLabel(run.agentRole) }}</span>
                   <span v-if="run.readOnly" class="readonly-badge" :title="t('monitor.readOnly')">R</span>
@@ -627,34 +635,78 @@ const backgroundStatusLabel = (status: string): string => {
               <div
                 v-for="task in recentBackgroundTasks"
                 :key="task.id"
-                class="monitor-item"
-                :class="itemStatusClass(task.status)"
+                class="monitor-item bg-task-card"
+                :class="[itemStatusClass(task.status), { 'is-expanded': isTaskExpanded(task.id) }]"
               >
-                <div class="monitor-item-main">
-                  <span class="monitor-state state-light state-static" :class="lightForStatus(task.status)"></span>
-                  <strong>{{ backgroundTaskTitle(task) }}</strong>
-                  <span>{{ backgroundStatusLabel(task.status) }}</span>
+                <div
+                  class="bg-task-header"
+                  role="button"
+                  tabindex="0"
+                  :aria-expanded="isTaskExpanded(task.id)"
+                  :title="isTaskExpanded(task.id) ? t('monitor.collapseOutput') : t('monitor.expandOutput')"
+                  @click="toggleTaskExpand(task.id)"
+                  @keydown.enter.prevent="toggleTaskExpand(task.id)"
+                  @keydown.space.prevent="toggleTaskExpand(task.id)"
+                >
+                  <span class="bg-task-chevron" :class="{ open: isTaskExpanded(task.id) }" aria-hidden="true">
+                    <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <polyline points="6 4 10 8 6 12" />
+                    </svg>
+                  </span>
+                  <strong class="bg-task-cmd" :title="task.command">{{ backgroundTaskTitle(task) }}</strong>
+                  <span v-if="task.port" class="bg-task-badge">:{{ task.port }}</span>
+                  <span v-else-if="task.task_type" class="bg-task-badge">{{ task.task_type }}</span>
+                  <span v-if="backgroundTaskElapsed(task)" class="bg-task-elapsed">{{ backgroundTaskElapsed(task) }}</span>
+                  <span class="bg-task-status">
+                    <span v-if="task.status === 'running'" class="bg-task-spinner" aria-hidden="true"></span>
+                    {{ backgroundStatusLabel(task.status) }}
+                  </span>
                   <button
                     v-if="task.status === 'running'"
+                    type="button"
                     class="kill-task-btn"
                     :disabled="dismissingTasks.has(task.id)"
-                    @click="killTask(task.id)"
+                    @click.stop="killTask(task.id)"
                     :title="t('monitor.killTask')"
                   >&#9209;</button>
                   <button
+                    type="button"
                     class="dismiss-task-btn"
                     :disabled="dismissingTasks.has(task.id)"
-                    @click="dismissTask(task.id)"
+                    @click.stop="dismissTask(task.id)"
                     :title="t('monitor.dismissTask')"
                   >&times;</button>
                 </div>
-                <div class="monitor-item-meta">
-                  <span v-if="task.task_type">{{ task.task_type }}</span>
-                  <span v-if="task.port">:{{ task.port }}</span>
-                  <span v-if="task.result">{{ task.result }}</span>
+
+                <!-- 展开态：深色终端命令行风格窗格（含 ANSI 彩色还原与一键复制） -->
+                <div v-if="isTaskExpanded(task.id)" class="bg-terminal">
+                  <div class="bg-terminal-bar">
+                    <div class="bg-terminal-cmd-line">
+                      <span class="bg-terminal-prompt">$</span>
+                      <code class="bg-terminal-cmd-full">{{ task.command }}</code>
+                    </div>
+                    <div class="bg-terminal-actions">
+                      <span class="bg-terminal-id">#{{ task.id }}</span>
+                      <button
+                        v-if="task.result"
+                        type="button"
+                        class="bg-terminal-copy-btn"
+                        @click.stop="copyTaskOutput(task)"
+                      >
+                        {{ copiedTaskId === task.id ? t('monitor.copied') : t('monitor.copyOutput') }}
+                      </button>
+                    </div>
+                  </div>
+                  <pre class="bg-terminal-body"><template v-if="backgroundTerminalSegments(task).length"><span
+                    v-for="(seg, idx) in backgroundTerminalSegments(task)"
+                    :key="idx"
+                    :class="ansiSegmentClasses(seg)"
+                  >{{ seg.text }}</span></template><span v-else class="bg-terminal-placeholder">{{ task.status === 'running' ? t('monitor.noOutputYet') : t('monitor.emptyOutput') }}</span></pre>
                 </div>
               </div>
               <button
+                v-if="hasDoneBackgroundTasks"
+                type="button"
                 class="clear-all-tasks-btn"
                 @click="clearAllDoneTasks"
               >{{ t('monitor.clearDoneTasks') }}</button>
@@ -717,11 +769,6 @@ const backgroundStatusLabel = (status: string): string => {
   color: var(--text-main);
   font-size: 0.82rem;
   font-weight: var(--fw-heavy);
-}
-
-/* 标题旁的状态灯：尺寸与配色走全局 .state-light，这里不重复定义 */
-.panel-status-dot {
-  --light-size: 7px;
 }
 
 .elapsed-time {
@@ -1134,6 +1181,227 @@ const backgroundStatusLabel = (status: string): string => {
   white-space: pre-wrap;
 }
 
+/* ── 后台任务可折叠卡片 + 深色终端风格展开窗格 ── */
+.bg-task-card {
+  padding: 0;
+  overflow: hidden;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.bg-task-card.is-expanded {
+  border-color: color-mix(in srgb, var(--border-color) 100%, transparent);
+}
+
+.bg-task-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px 9px;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.15s ease;
+}
+
+.bg-task-header:hover {
+  background: color-mix(in srgb, var(--surface-strong) 45%, transparent);
+}
+
+.bg-task-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--text-muted);
+  transition: transform 0.16s ease, color 0.15s ease;
+}
+
+.bg-task-chevron.open {
+  transform: rotate(90deg);
+  color: var(--text-main);
+}
+
+.bg-task-cmd {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--text-main);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: var(--fw-bold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bg-task-badge {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--text-muted) 12%, transparent);
+  color: var(--text-soft);
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+}
+
+.bg-task-elapsed {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-size: 0.68rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.bg-task-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  font-weight: var(--fw-bold);
+}
+
+/* 仅运行中状态显示极克制的 10px 细环旋转指示器，终态完全静止不点灯 */
+.bg-task-spinner {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--accent-blue) 26%, transparent);
+  border-top-color: var(--accent-blue);
+  animation: bg-task-spin 0.9s linear infinite;
+}
+
+@keyframes bg-task-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.bg-task-card.status-failed .bg-task-status,
+.bg-task-card.status-error .bg-task-status {
+  color: var(--accent-red);
+}
+
+.bg-task-card.status-running .bg-task-status {
+  color: var(--accent-blue);
+}
+
+.bg-task-card .dismiss-task-btn {
+  margin-left: 0;
+}
+
+/* 深色终端窗格：在浅色/深色主题下都保持清晰、克制的 IDE 终端观感 */
+.bg-terminal {
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  background: #11141b;
+  color: #d8dee9;
+  font-family: var(--font-mono);
+}
+
+.bg-terminal-bar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  background: #171b24;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.bg-terminal-cmd-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.bg-terminal-prompt {
+  flex-shrink: 0;
+  color: #6ee7b7;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.45;
+  user-select: none;
+}
+
+.bg-terminal-cmd-full {
+  color: #f1f5f9;
+  font-family: inherit;
+  font-size: 0.71rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.bg-terminal-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.bg-terminal-id {
+  color: #64748b;
+  font-size: 0.66rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.bg-terminal-copy-btn {
+  padding: 2px 7px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.05);
+  color: #cbd5e1;
+  font-family: inherit;
+  font-size: 0.66rem;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.bg-terminal-copy-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.bg-terminal-body {
+  margin: 0;
+  padding: 9px 10px;
+  max-height: 280px;
+  overflow: auto;
+  font-family: inherit;
+  font-size: 0.7rem;
+  line-height: 1.52;
+  white-space: pre-wrap;
+  word-break: break-word;
+  tab-size: 2;
+}
+
+.bg-terminal-placeholder {
+  color: #64748b;
+  font-style: italic;
+}
+
+/* 终端 ANSI 16 色语义调色板（柔和护眼、高可读） */
+.bg-terminal-body .ansi-bold { font-weight: 700; }
+.bg-terminal-body .ansi-dim { opacity: 0.65; }
+.bg-terminal-body .ansi-black { color: #64748b; }
+.bg-terminal-body .ansi-red,
+.bg-terminal-body .ansi-bright-red { color: #f87171; }
+.bg-terminal-body .ansi-green,
+.bg-terminal-body .ansi-bright-green { color: #4ade80; }
+.bg-terminal-body .ansi-yellow,
+.bg-terminal-body .ansi-bright-yellow { color: #fbbf24; }
+.bg-terminal-body .ansi-blue,
+.bg-terminal-body .ansi-bright-blue { color: #60a5fa; }
+.bg-terminal-body .ansi-magenta,
+.bg-terminal-body .ansi-bright-magenta { color: #c084fc; }
+.bg-terminal-body .ansi-cyan,
+.bg-terminal-body .ansi-bright-cyan { color: #22d3ee; }
+.bg-terminal-body .ansi-white,
+.bg-terminal-body .ansi-bright-white { color: #f8fafc; }
+.bg-terminal-body .ansi-gray { color: #94a3b8; }
+
 /* 子 Agent 列表不再设 max-height / 内部滚动（2026-09-19）：
    - 列表本来只显示前 12 张卡（currentSubAgents = slice(0, 12)），收起态全长 ~430px，
      与旧上限 480px 几乎相同 —— 内滚在现实中极少触发，却让面板常驻"滚动套滚动"
@@ -1491,13 +1759,6 @@ const backgroundStatusLabel = (status: string): string => {
   color: var(--text-muted);
   font-size: 0.72rem;
   line-height: 1.45;
-}
-
-/* 列表行的状态灯：配色与静态节制走全局 .state-light，这里只定尺寸。
-   行内一律加 state-static —— 一行里已经有阶段 / 轮次 / 倒计时三个动态信号，
-   再让每颗灯一起呼吸，反而看不出哪一条真的在跑。 */
-.monitor-state {
-  --light-size: 7px;
 }
 
 /* 空态与 section 标题之间不再留一整行空白：标题带的 margin-bottom 已经够了 */

@@ -673,7 +673,6 @@ const copySectionContent = async (section: ContextSectionSnapshot) => {
         >
           <span class="context-section-head">
             <span class="context-chevron" :class="{ expanded: isExpanded(section.key) }" aria-hidden="true"></span>
-            <span class="context-dot" :style="{ background: section.color }"></span>
             <span class="context-section-title">{{ section.label }}</span>
             <span class="context-section-count">{{ section.itemCount }}</span>
             <!-- 图片块数只挂在 messages 行：图片块本来就是 messages 内容的一部分，
@@ -1250,14 +1249,6 @@ const copySectionContent = async (section: ContextSectionSnapshot) => {
   align-items: center;
   gap: 6px;
   min-width: 0;
-}
-
-.context-dot {
-  width: 7px;
-  height: 7px;
-  flex-shrink: 0;
-  border-radius: 999px;
-  box-shadow: 0 0 12px currentColor;
 }
 
 .context-section-title {

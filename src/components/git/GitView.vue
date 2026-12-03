@@ -971,6 +971,9 @@ async function confirmAbortMerge() {
   padding: 12px 16px 14px;
   gap: 12px;
   overflow: hidden;
+  /* 启用容器查询，按 Git 视图实际可用宽度自适应，无论侧边栏是否展开都准确响应 */
+  container-type: inline-size;
+  container-name: git-view;
 }
 
 .git-view-header {
@@ -1011,7 +1014,8 @@ async function confirmAbortMerge() {
 .project-switcher-wrap {
   position: relative;
   min-width: 0;
-  flex-shrink: 1;
+  max-width: 170px;
+  flex: 0 1 auto;
 }
 
 .project-switcher-btn {
@@ -1019,7 +1023,8 @@ async function confirmAbortMerge() {
   align-items: center;
   gap: 5px;
   height: 28px;
-  max-width: 170px;
+  max-width: 100%;
+  min-width: 0;
   padding: 0 9px;
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
@@ -1178,10 +1183,15 @@ async function confirmAbortMerge() {
   font-family: var(--font-mono);
   font-size: 0.74rem;
   font-weight: 600;
-  max-width: 140px;
+  min-width: 68px;
+  max-width: 148px;
   overflow: hidden;
   white-space: nowrap;
-  flex-shrink: 1;
+  flex: 0 1 auto;
+}
+
+.current-branch-chip svg {
+  flex-shrink: 0;
 }
 
 .current-branch-chip.unborn {
@@ -1297,6 +1307,8 @@ async function confirmAbortMerge() {
   color: var(--text-muted);
   font-size: 0.82rem;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
 }
 
@@ -1321,6 +1333,8 @@ async function confirmAbortMerge() {
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
+  min-width: 0;
+  flex-shrink: 0;
 }
 
 .sync-btn {
@@ -1335,6 +1349,8 @@ async function confirmAbortMerge() {
   color: var(--text-main);
   font-size: 0.78rem;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
 }
 
@@ -1393,6 +1409,7 @@ async function confirmAbortMerge() {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
   cursor: pointer;
 }
 
@@ -1569,5 +1586,57 @@ async function confirmAbortMerge() {
 .empty-init-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+/* 中等宽度容器（< 1040px）：放弃对称 1fr auto 1fr 留白，释放右侧多余空白给左侧和分页栏 */
+@container git-view (max-width: 1039px) {
+  .git-view-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .header-left {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .header-center {
+    flex: 0 0 auto;
+  }
+
+  .tab-btn {
+    padding: 0 11px;
+  }
+}
+
+/* 窄容器（< 860px）：顶栏平滑折为两行，第一行放左/右操作区，第二行独立放分页胶囊，彻底杜绝按钮挤压 */
+@container git-view (max-width: 860px) {
+  .git-view-header {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .header-left {
+    order: 1;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .header-right {
+    order: 2;
+    flex: 0 0 auto;
+  }
+
+  .header-center {
+    order: 3;
+    flex: 1 0 100%;
+    justify-content: flex-start;
+  }
+
+  .tab-btn {
+    padding: 0 12px;
+  }
 }
 </style>

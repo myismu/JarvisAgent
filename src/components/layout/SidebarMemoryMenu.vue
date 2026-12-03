@@ -252,7 +252,21 @@ onBeforeUnmount(() => {
       aria-haspopup="dialog"
       @click="togglePopover"
     >
-      <span class="memory-dot" aria-hidden="true"></span>
+      <svg
+        class="memory-icon"
+        viewBox="0 0 16 16"
+        width="12"
+        height="12"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.5"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <rect x="4" y="4" width="8" height="8" rx="1.5"></rect>
+        <path d="M6.5 1.5v2.5M9.5 1.5v2.5M6.5 12v2.5M9.5 12v2.5M1.5 6.5H4M1.5 9.5H4M12 6.5h2.5M12 9.5h2.5"></path>
+      </svg>
       <span class="memory-pill-text">{{ pillLabel }}</span>
     </button>
 
@@ -319,11 +333,16 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="memory-breakdown-list">
-            <div v-for="cat in snapshot.categories" :key="cat.kind" class="memory-breakdown-row">
+            <div
+              v-for="cat in snapshot.categories"
+              :key="cat.kind"
+              class="memory-breakdown-row"
+              :class="{ 'is-zero': cat.bytes === 0 }"
+            >
               <div class="memory-row-left">
                 <span
-                  class="memory-row-dot"
-                  :style="{ backgroundColor: categoryColor(cat.kind) }"
+                  class="memory-row-swatch"
+                  :style="cat.bytes > 0 ? { backgroundColor: categoryColor(cat.kind) } : undefined"
                   aria-hidden="true"
                 ></span>
                 <span class="memory-row-name">{{ categoryName(cat.kind) }}</span>
@@ -424,12 +443,15 @@ onBeforeUnmount(() => {
   color: var(--text-main);
 }
 
-.memory-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
+.memory-icon {
   flex-shrink: 0;
-  background: var(--accent-green);
+  color: var(--text-muted);
+  transition: color var(--transition-fast);
+}
+
+.memory-pill:hover .memory-icon,
+.memory-pill.active .memory-icon {
+  color: var(--text-main);
 }
 
 .memory-pill.is-warn {
@@ -437,8 +459,8 @@ onBeforeUnmount(() => {
   color: var(--text-warning);
 }
 
-.memory-pill.is-warn .memory-dot {
-  background: var(--text-warning);
+.memory-pill.is-warn .memory-icon {
+  color: var(--text-warning);
 }
 
 .memory-pill.is-high {
@@ -446,8 +468,8 @@ onBeforeUnmount(() => {
   color: var(--accent-red);
 }
 
-.memory-pill.is-high .memory-dot {
-  background: var(--accent-red);
+.memory-pill.is-high .memory-icon {
+  color: var(--accent-red);
 }
 
 .memory-pill-text {
@@ -577,7 +599,7 @@ onBeforeUnmount(() => {
   border-radius: 999px;
   border: 1px solid var(--glass-border-subtle);
   background: var(--surface-1);
-  color: var(--accent-green);
+  color: var(--text-soft);
   white-space: nowrap;
 }
 
@@ -629,11 +651,17 @@ onBeforeUnmount(() => {
   flex: 1;
 }
 
-.memory-row-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
+/* 图表图例竖条：与圆形状态灯形态明确区隔；0 MB 未运行项自动退为淡灰 */
+.memory-row-swatch {
+  width: 3px;
+  height: 10px;
+  border-radius: 2px;
   flex-shrink: 0;
+  background: color-mix(in srgb, var(--text-muted) 24%, transparent);
+}
+
+.memory-breakdown-row.is-zero .memory-row-name {
+  color: var(--text-muted);
 }
 
 .memory-row-name {

@@ -494,7 +494,7 @@ const emit = defineEmits<{
 
 const { t, locale } = useI18n()
 const uiPrefs = usePreferences()
-const { notifyMonitorLocaleChanged } = useWindow()
+const { notifyMonitorLocaleChanged, repositionMonitorWindowIfOpen } = useWindow()
 
 /**
  * 各折叠分组的展开状态映射表（reactive 相当于带变更通知的状态对象）：
@@ -598,7 +598,11 @@ const handlePreviewSound = (kind: NotificationSoundKind) => {
 const crashProtection = computed(() => uiPrefs.crashProtection)
 const setCrashProtection = (val: boolean) => uiPrefs.setCrashProtection(val)
 const agentPanelPosition = computed(() => uiPrefs.agentPanelPosition)
-const setAgentPanelPosition = (val: AgentPanelPosition) => uiPrefs.setAgentPanelPosition(val)
+const setAgentPanelPosition = (val: AgentPanelPosition) => {
+  uiPrefs.setAgentPanelPosition(val)
+  // 若独立监控窗口当前已打开，切换左/右偏好后立即重新定位到对应一侧
+  void repositionMonitorWindowIfOpen(val)
+}
 const reflectionMode = computed(() => uiPrefs.reflectionMode)
 const setReflectionMode = (val: 'always' | 'smart' | 'off') => uiPrefs.setReflectionMode(val)
 
