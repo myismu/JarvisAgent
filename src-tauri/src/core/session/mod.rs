@@ -1213,8 +1213,10 @@ pub fn save_session(
         .cloned()
         .zip(filtered_memory.messages.iter().cloned())
         .unzip();
-    // 同步前清理 session_messages 中已被压缩覆盖的孤儿行
-    let _ = repository::hide_orphan_session_messages(id, &filtered_memory.message_ids);
+    // 注意：此处**不**隐藏 `session_messages` 中未出现在 `filtered_memory.message_ids` 里的行。
+    // `session_memory` 保存的是发给大模型的存活上下文（压缩后会把旧消息替换为 compact 摘要），
+    // 而 `session_messages` 保存主对话界面的完整历史；压缩只裁剪前者，不得隐藏后者。
+    // 真正的撤回/回滚截断由调用方显式调用 `delete_session_messages_from_seq` 完成。
     repository::append_or_upsert_session_messages(
         id,
         &visible_messages,
@@ -1281,13 +1283,6 @@ pub fn delete_session_messages_from_seq(session_id: &str, seq: usize) -> Result<
 
 pub fn reset_non_manual_title(session_id: &str) -> Result<(), String> {
     repository::reset_non_manual_title(session_id)
-}
-
-pub fn hide_orphan_session_messages(
-    session_id: &str,
-    alive_message_ids: &[String],
-) -> Result<usize, String> {
-    repository::hide_orphan_session_messages(session_id, alive_message_ids)
 }
 
 pub fn session_messages_count(session_id: &str) -> Result<usize, String> {

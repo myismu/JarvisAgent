@@ -596,7 +596,7 @@ pub(super) fn delete_session_messages_from_seq_in(
     Ok(())
 }
 
-/// 删除 session_messages 中指定 source 的消息（压缩时清理 internal/background）
+/// 删除 session_messages 中指定 source 的消息（压缩时清理内部填充消息）
 pub fn delete_session_messages_by_source(
     session_id: &str,
     sources: &[MessageSource],
@@ -613,65 +613,6 @@ pub fn delete_session_messages_by_source(
         }
         Ok(deleted)
     })
-}
-
-/// 隐藏 session_messages 中已不在 memory.message_ids 里的孤儿行（仅限当前活跃分支）
-/// 压缩后 message_ids 被替换为新ID，旧行需要标记 hidden 以保持两表一致；
-/// 仅作用于当前分支，避免误隐藏父分支或兄弟分支的历史消息。
-pub fn hide_orphan_session_messages(
-    session_id: &str,
-    alive_message_ids: &[String],
-) -> Result<usize, String> {
-    crate::infra::db::with_connection(|conn| {
-        hide_orphan_session_messages_in(conn, session_id, alive_message_ids)
-    })
-}
-
-pub(super) fn hide_orphan_session_messages_in(
-    conn: &rusqlite::Connection,
-    session_id: &str,
-    alive_message_ids: &[String],
-) -> Result<usize, String> {
-    let current_branch = get_current_branch_in(conn, session_id)?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as i64;
-    // 将当前分支中不在 alive_message_ids 中且未被隐藏的行标记 hidden_at
-    let placeholders: Vec<String> = alive_message_ids
-        .iter()
-        .enumerate()
-        .map(|(i, _)| format!("?{}", i + 5))
-        .collect();
-    let sql = if alive_message_ids.is_empty() {
-        "UPDATE session_messages
-         SET hidden_at = COALESCE(hidden_at, ?1), updated_at = ?2
-         WHERE session_id = ?3 AND branch_name = ?4 AND hidden_at IS NULL"
-            .to_string()
-    } else {
-        format!(
-            "UPDATE session_messages
-             SET hidden_at = COALESCE(hidden_at, ?1), updated_at = ?2
-             WHERE session_id = ?3 AND branch_name = ?4 AND hidden_at IS NULL AND message_id NOT IN ({})",
-            placeholders.join(",")
-        )
-    };
-    let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![
-        Box::new(now),
-        Box::new(now),
-        Box::new(session_id.to_string()),
-        Box::new(current_branch),
-    ];
-    for id in alive_message_ids {
-        params.push(Box::new(id.clone()));
-    }
-    let affected = conn
-        .execute(
-            &sql,
-            rusqlite::params_from_iter(params.iter().map(|p| p.as_ref())),
-        )
-        .map_err(|e| e.to_string())?;
-    Ok(affected)
 }
 
 pub fn session_messages_count(session_id: &str) -> Result<usize, String> {
@@ -695,7 +636,7 @@ pub fn session_messages_count(session_id: &str) -> Result<usize, String> {
 ///
 /// 可见性条件与 [`list_visible_session_messages`] /
 /// [`list_visible_session_messages_paged`] **完全一致**，不额外造过滤：
-/// - `hidden_at IS NULL`：被隐藏的（回滚/压缩孤儿行）不算；
+/// - `hidden_at IS NULL`：被显式隐藏的历史行不算；
 /// - `recalled_at IS NULL`：被撤回的不算；
 /// - `source != Compact`：压缩摘要不进界面窗口，也不算可见消息。
 ///

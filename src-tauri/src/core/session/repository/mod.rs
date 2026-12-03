@@ -31,7 +31,7 @@ pub use branches::{
 pub use messages::{
     append_or_upsert_session_messages, delete_session_messages_by_source,
     delete_session_messages_from_seq, find_session_message_by_id, get_context_snapshot,
-    hide_orphan_session_messages, hide_session_messages_from_seq, list_visible_session_messages,
+    hide_session_messages_from_seq, list_visible_session_messages,
     list_visible_session_messages_paged, load_session, load_visible_turns_page,
     session_message_stats, session_messages_count, update_context_snapshot_usage,
     upsert_context_snapshot, ContextSnapshotUsageUpdate, StoredSessionMessage,
@@ -70,8 +70,7 @@ use branches::{
 #[cfg(test)]
 use messages::{
     append_or_upsert_session_messages_in, delete_session_messages_from_seq_in,
-    find_session_message_by_id_in, hide_orphan_session_messages_in,
-    hide_session_messages_from_seq_in, is_turn_start_message,
+    find_session_message_by_id_in, hide_session_messages_from_seq_in, is_turn_start_message,
     list_visible_session_messages_for_branch_in, list_visible_session_messages_in,
     list_visible_session_messages_paged_in, load_session_for_branch_in, load_session_in,
     session_message_stats_in, stored_session_message_from_row, SESSION_MESSAGE_COLUMNS,

@@ -729,6 +729,7 @@ pub async fn rollback_to_checkpoint(
     };
 
     let ctx = session_manager.get_or_create(session_id).await;
+    let mut truncate_target_message_id: Option<String> = None;
     let is_empty;
     {
         let mut session = ctx.memory.lock().await;
@@ -736,8 +737,11 @@ pub async fn rollback_to_checkpoint(
             if let Some((idx, _)) =
                 find_checkpoint_user_message(&session.messages, &snapshot_message)
             {
+                truncate_target_message_id = session.message_ids.get(idx).cloned();
                 session.messages.truncate(idx);
                 session.message_ids.truncate(idx);
+                session.sources.truncate(idx);
+                session.interrupt_kinds.truncate(idx);
             }
         }
         is_empty = session.messages.is_empty();
@@ -746,6 +750,22 @@ pub async fn rollback_to_checkpoint(
     if is_empty {
         switch_away_and_delete_session(session_id, app).await?;
     } else {
+        // 显式清理被回滚区间内的检查点关联与 session_messages，
+        // 不再依赖 save_session 隐式隐藏孤儿行（压缩与回滚语义彻底分离）。
+        if let Some(target_msg_id) = truncate_target_message_id.as_deref() {
+            if let Ok(Some(stored)) =
+                crate::core::session::find_session_message_by_id(session_id, target_msg_id)
+            {
+                let _ = patch_store::delete_checkpoint_user_message_links_from_seq(
+                    session_id,
+                    stored.seq,
+                );
+                let _ = crate::core::session::delete_session_messages_from_seq(
+                    session_id,
+                    stored.seq,
+                );
+            }
+        }
         let memory = ctx.memory.lock().await.clone();
         crate::core::session::save_session(session_id, &memory, None);
         let _ = app.emit("session-updated", ());

@@ -381,8 +381,7 @@ pub async fn auto_compact(
 
     // 从 DB 中删除刚才被剔除的消息行。
     // 名单与上一步的剔除判据**同源**（都来自 `!in_llm_context()`），
-    // 不允许各写一份 —— 之前这两处就是两份名单，`interrupted` 一处有一处无，
-    // 导致内存与 DB 不一致，要靠 `hide_orphan_session_messages` 兜底。
+    // 不允许各写一份 —— 避免数据库里残留不该给模型也不该给用户看的内部填充消息。
     if let Err(e) = crate::core::session::repository::delete_session_messages_by_source(
         session_id,
         &[MessageSource::Placeholder],

@@ -204,17 +204,24 @@ pub async fn recall_message_locked(
     let is_empty;
     {
         let mut session = ctx.memory.lock().await;
-        // 在内存里按 message_id 定位同一条消息。压缩摘要等非可见消息仍会留在内存中，
-        // 所以不能直接用"可见表下标"截断内存。
-        let memory_position = session
+        // 优先在当前大模型存活上下文（session.message_ids）中按 message_id 定位：
+        // - 命中：目标位于未压缩区间（或最近一次压缩之后），直接截断内存前缀即可；
+        // - 未命中：目标属于“压缩前”的历史消息（压缩只裁剪大模型上下文，主界面历史仍保留），
+        //   此时用目标之前的可见历史 `visible[..position]` 重建内存上下文，
+        //   下方的 `delete_session_messages_from_seq` 会一并删掉目标及之后的旧消息与失效压缩摘要。
+        if let Some(memory_position) = session
             .message_ids
             .iter()
             .position(|id| id == &stored_target.message_id)
-            .ok_or_else(|| "会话内存与消息表不一致，请刷新会话后重试".to_string())?;
-        session.messages.truncate(memory_position);
-        session.message_ids.truncate(memory_position);
-        session.sources.truncate(memory_position);
-        session.interrupt_kinds.truncate(memory_position);
+        {
+            session.messages.truncate(memory_position);
+            session.message_ids.truncate(memory_position);
+            session.sources.truncate(memory_position);
+            session.interrupt_kinds.truncate(memory_position);
+        } else {
+            let snapshot_seq = session.snapshot_seq;
+            *session = rebuild_memory_from_stored_prefix(&visible[..position], snapshot_seq);
+        }
         for message_id in &removed_ids {
             agent_runs::cleanup_by_message_id(message_id);
         }
@@ -257,6 +264,30 @@ pub async fn recall_message_locked(
     }
 
     Ok(recalled_text)
+}
+
+/// 撤回“压缩前”的历史消息时，根据目标之前的持久化可见消息重建大模型上下文内存。
+///
+/// 仅纳入 `in_llm_context()` 为真的消息（过滤内部填充等不进模型上下文的条目），
+/// 保持 `messages / message_ids / sources / interrupt_kinds` 四个平行数组严格对齐。
+fn rebuild_memory_from_stored_prefix(
+    prefix: &[session::repository::StoredSessionMessage],
+    snapshot_seq: u64,
+) -> SessionMemory {
+    let mut rebuilt = SessionMemory {
+        snapshot_seq,
+        ..SessionMemory::default()
+    };
+    for stored in prefix {
+        if !stored.source.in_llm_context() {
+            continue;
+        }
+        rebuilt.messages.push(stored.content.clone());
+        rebuilt.message_ids.push(stored.message_id.clone());
+        rebuilt.sources.push(stored.source);
+        rebuilt.interrupt_kinds.push(stored.interrupt_kind.clone());
+    }
+    rebuilt
 }
 
 fn message_text_content(content: &Content) -> String {
@@ -442,7 +473,86 @@ pub async fn compact_session_memory(
     drop(ctx);
 
     let _ = session::save_session(session_id, &cloned, None);
-    // 压缩会隐藏被摘要的旧消息：可见条数变化，广播一次让其它视图标脏
+    // 压缩只裁剪大模型上下文，不隐藏主界面历史；仍广播一次让前端同步上下文统计状态
     session::notify_messages_changed(app, session_id, "compaction");
     Ok("上下文已压缩。".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rebuild_memory_from_stored_prefix;
+    use crate::core::session::repository::StoredSessionMessage;
+    use crate::infra::types::models::{Content, Message, MessageSource};
+
+    fn stored_msg(
+        id: &str,
+        seq: usize,
+        msg: Message,
+        source: MessageSource,
+        interrupt_kind: Option<&str>,
+    ) -> StoredSessionMessage {
+        let role = match &msg {
+            Message::User { .. } => "user",
+            Message::Assistant { .. } => "assistant",
+        }
+        .to_string();
+        StoredSessionMessage {
+            message_id: id.to_string(),
+            seq,
+            role,
+            content: msg,
+            created_at: 1000,
+            updated_at: Some(1000),
+            recalled_at: None,
+            hidden_at: None,
+            source,
+            interrupt_kind: interrupt_kind.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn rebuild_memory_from_stored_prefix_filters_non_llm_entries_and_preserves_order() {
+        let prefix = vec![
+            stored_msg(
+                "m0",
+                0,
+                Message::User {
+                    content: Content::Single("first".to_string()),
+                },
+                MessageSource::Chat,
+                None,
+            ),
+            stored_msg(
+                "m1",
+                1,
+                Message::Assistant {
+                    content: Content::Single("Context compressed.".to_string()),
+                },
+                MessageSource::Placeholder,
+                None,
+            ),
+            stored_msg(
+                "m2",
+                2,
+                Message::Assistant {
+                    content: Content::Single("partial".to_string()),
+                },
+                MessageSource::Interrupted,
+                Some("user_abort"),
+            ),
+        ];
+
+        let rebuilt = rebuild_memory_from_stored_prefix(&prefix, 7);
+        assert_eq!(rebuilt.snapshot_seq, 7);
+        assert_eq!(rebuilt.message_ids, vec!["m0", "m2"]);
+        assert_eq!(rebuilt.messages.len(), 2);
+        assert_eq!(
+            rebuilt.sources,
+            vec![MessageSource::Chat, MessageSource::Interrupted]
+        );
+        assert_eq!(
+            rebuilt.interrupt_kinds,
+            vec![None, Some("user_abort".to_string())]
+        );
+    }
 }

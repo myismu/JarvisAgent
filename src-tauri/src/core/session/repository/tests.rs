@@ -1358,8 +1358,7 @@ mod branch_repository_tests {
             .collect();
         assert_eq!(main_ids, vec!["m0", "m1", "m4", "m5"]);
 
-        // 切回 feat-a 写入新消息 a6，再调用 hide_orphan_session_messages_in 仅保留 a6：
-        // 不应误隐藏 main 分支的 m0/m1/m4/m5
+        // 切回 feat-a 写入新消息 a6，再删除 feat-a 上 seq >= 6 的消息，同样不影响 main
         set_current_branch_in(&conn, "s1", "feat-a").unwrap();
         append_or_upsert_session_messages_in(
             &conn,
@@ -1371,17 +1370,6 @@ mod branch_repository_tests {
             4000,
         )
         .unwrap();
-        hide_orphan_session_messages_in(&conn, "s1", &["a6".to_string()]).unwrap();
-
-        let main_ids_after_orphan: Vec<String> =
-            list_visible_session_messages_for_branch_in(&conn, "s1", "main")
-                .unwrap()
-                .into_iter()
-                .map(|m| m.message_id)
-                .collect();
-        assert_eq!(main_ids_after_orphan, vec!["m0", "m1", "m4", "m5"]);
-
-        // 删除 feat-a 上 seq >= 6 的消息，同样不影响 main
         delete_session_messages_from_seq_in(&conn, "s1", 6).unwrap();
         let feat_a_after_delete: Vec<String> = list_visible_session_messages_in(&conn, "s1")
             .unwrap()
@@ -1389,6 +1377,14 @@ mod branch_repository_tests {
             .map(|m| m.message_id)
             .collect();
         assert_eq!(feat_a_after_delete, vec!["m0", "m1"]);
+
+        let main_ids_after_delete: Vec<String> =
+            list_visible_session_messages_for_branch_in(&conn, "s1", "main")
+                .unwrap()
+                .into_iter()
+                .map(|m| m.message_id)
+                .collect();
+        assert_eq!(main_ids_after_delete, vec!["m0", "m1", "m4", "m5"]);
     }
 
     #[test]
@@ -1462,5 +1458,89 @@ mod branch_repository_tests {
             .is_none());
         assert!(load_session_for_branch_in(&conn, "s1", "feat-a").is_err());
         assert_eq!(list_session_branches_in(&conn, "s1").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn compaction_preserves_visible_history_while_shrinking_llm_context() {
+        let conn = init_conn();
+        insert_session(&conn, "s1");
+
+        let assistant = |text: &str| Message::Assistant {
+            content: crate::infra::types::models::Content::Single(text.to_string()),
+        };
+
+        // 1. 压缩前的正常多轮对话（m0..m3）写入 session_messages 与分支记忆
+        append_or_upsert_session_messages_in(
+            &conn,
+            "s1",
+            &[
+                user_msg("q1"),
+                assistant("a1"),
+                user_msg("q2"),
+                assistant("a2"),
+            ],
+            &[
+                "m0".to_string(),
+                "m1".to_string(),
+                "m2".to_string(),
+                "m3".to_string(),
+            ],
+            &[
+                MessageSource::Chat,
+                MessageSource::Chat,
+                MessageSource::Chat,
+                MessageSource::Chat,
+            ],
+            &[None, None, None, None],
+            1000,
+        )
+        .unwrap();
+
+        // 2. 触发上下文压缩：大模型上下文仅保留 compact:0/1 与压缩后的新消息 m4
+        let compacted_memory = SessionMemory {
+            messages: vec![
+                user_msg("[用户请求压缩上下文]"),
+                assistant("[上下文压缩摘要]"),
+                user_msg("q3"),
+            ],
+            message_ids: vec![
+                "compact:0:abc".to_string(),
+                "compact:1:def".to_string(),
+                "m4".to_string(),
+            ],
+            sources: vec![
+                MessageSource::Compact,
+                MessageSource::Compact,
+                MessageSource::Chat,
+            ],
+            interrupt_kinds: vec![None, None, None],
+            snapshot_seq: 1,
+        };
+        upsert_branch_memory_in(&conn, "s1", "main", &compacted_memory, 2000).unwrap();
+        append_or_upsert_session_messages_in(
+            &conn,
+            "s1",
+            &compacted_memory.messages,
+            &compacted_memory.message_ids,
+            &compacted_memory.sources,
+            &compacted_memory.interrupt_kinds,
+            2000,
+        )
+        .unwrap();
+
+        // 3. 验证：主界面可见历史必须完整保留压缩前的 m0..m3 与压缩后的 m4（不含 compact 摘要）
+        let visible_ids: Vec<String> = list_visible_session_messages_in(&conn, "s1")
+            .unwrap()
+            .into_iter()
+            .map(|m| m.message_id)
+            .collect();
+        assert_eq!(visible_ids, vec!["m0", "m1", "m2", "m3", "m4"]);
+
+        // 4. 验证：发给大模型的上下文（load_session_in）只包含 compact 摘要 + 压缩后的 m4
+        let loaded_llm_ctx = load_session_in(&conn, "s1").unwrap();
+        assert_eq!(
+            loaded_llm_ctx.message_ids,
+            vec!["compact:0:abc", "compact:1:def", "m4"]
+        );
     }
 }
