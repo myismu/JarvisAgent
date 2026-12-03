@@ -1,26 +1,25 @@
 <!--
-  # GeneralTab.vue — 常规设置页签
+# GeneralTab.vue — 常规设置页签
 
-  从 SettingsPanel.vue 拆出的独立页签组件（与 PromptsTab / ToolsPanel / AboutTab 对齐）。
-  负责外观、Agent 交互默认档位、Shell 执行环境、对话与消息、可靠性、窗口布局六组即时生效设置。
+从 SettingsPanel.vue 拆出的独立页签组件（与 AppearanceTab / PromptsTab / ToolsPanel 对齐）。
+顶部常驻语言切换，其余设置按使用频率收敛为 6 个可折叠分组卡片（默认仅展开「Agent 交互」），
+折叠态在标题右侧展示当前配置摘要，各配置项保持即时生效（Shell 配置需点击保存并重启生效）。
+
+## Key Exports
+- `GeneralTab`: 常规设置页签组件（props: `visible`, `actionLoading`; emits: `reset-windows`）
+
+## Dependencies
+- Internal: `./SettingSectionCard.vue`, `../../composables/usePreferences`, `../../composables/useNotificationSound`, `../../api`
+- External: `vue-i18n`
 -->
 <template>
   <div class="general-tab-content">
-    <!--
-      分区原则：卡片顺序 = 使用频率（外观最常动 → 窗口低频兜底）；
-      每张卡回答用户找设置时的一个心理提问：
-      「界面长什么样 / Agent 怎么干活 / 消息怎么处理 / 数据安不安全 / 窗口怎么摆」。
-    -->
-    <div class="setting-card">
-      <!-- 语言偏好（颜色模式、字体、字号、主题色与消息气泡透明度已独立迁至「外观」页签） -->
-      <div class="card-header">
-        <svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M12,18V6L5,12L12,18M11,14.14L11,9.86L8.5,12L11,14.14M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M12,20A8,8 0 0,1 4,12A8,8 0 0,1 12,4A8,8 0 0,1 20,12A8,8 0 0,1 12,20Z"/></svg>
-        <h4>{{ t('settings.general.language') }}</h4>
-      </div>
+    <!-- 顶部基础项：语言切换高频且仅 1 项，保留为紧凑单行卡片，无需折叠 -->
+    <div class="setting-card setting-card-compact">
       <div class="setting-item">
         <label>{{ t('settings.general.language') }}</label>
         <div class="custom-select" :class="{ open: langMenuOpen }">
-          <button class="custom-select-trigger" @click="langMenuOpen = !langMenuOpen">
+          <button type="button" class="custom-select-trigger" @click="langMenuOpen = !langMenuOpen">
             <span>{{ localeOptions[appLocale] }}</span>
             <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
           </button>
@@ -34,25 +33,27 @@
             >{{ label }}</div>
           </div>
         </div>
-        <div class="setting-desc">{{ t('settings.general.languageDesc') }}</div>
       </div>
     </div>
 
-    <div class="setting-card">
-      <!-- Agent 交互：视图模式、工作模式、审批、思考、反思——Agent 怎么干活、怎么呈现过程 -->
-      <div class="card-header">
-        <svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M12,4A8,8 0 0,1 20,12A8,8 0 0,1 12,20A8,8 0 0,1 4,12A8,8 0 0,1 12,4M12,17A5,5 0 0,1 7,12A5,5 0 0,1 12,7A5,5 0 0,1 17,12A5,5 0 0,1 12,17Z"/></svg>
-        <h4>{{ t('settings.general.agentInteraction') }}</h4>
-      </div>
+    <!-- 分组 1：Agent 交互（默认展开） -->
+    <SettingSectionCard
+      v-model:expanded="expandedSections.agent"
+      section-id="agent"
+      :title="t('settings.general.agentInteraction')"
+      :summary="agentSummary"
+    >
       <div class="setting-item">
         <label>{{ t('settings.general.audience') }}</label>
         <div class="display-mode-toggle">
           <button
+            type="button"
             class="display-mode-btn"
             :class="{ active: agentAudience === 'user' }"
             @click="setAgentAudience('user')"
           >{{ t('settings.general.normal') }}</button>
           <button
+            type="button"
             class="display-mode-btn"
             :class="{ active: agentAudience === 'developer' }"
             @click="setAgentAudience('developer')"
@@ -60,57 +61,71 @@
         </div>
         <div class="setting-desc">{{ t('settings.general.audienceDesc') }}</div>
       </div>
+
       <div class="setting-item">
         <label>{{ t('settings.general.workMode') }}</label>
         <div class="display-mode-toggle">
           <button
+            type="button"
             class="display-mode-btn"
             :class="{ active: agentWorkMode === 'edit' }"
+            :title="t('settings.general.editDescShort')"
             @click="setAgentWorkMode('edit')"
           >{{ t('settings.general.edit') }}</button>
           <button
+            type="button"
             class="display-mode-btn"
             :class="{ active: agentWorkMode === 'plan' }"
+            :title="t('settings.general.planDescShort')"
             @click="setAgentWorkMode('plan')"
           >{{ t('settings.general.plan') }}</button>
         </div>
         <div class="setting-desc">{{ t('settings.general.workModeDesc') }}</div>
       </div>
+
       <div class="setting-item">
         <label>{{ t('settings.general.approvalMode') }}</label>
         <div class="display-mode-toggle">
           <button
+            type="button"
             class="display-mode-btn"
             :class="{ active: agentApprovalMode === 'request_approval' }"
+            :title="t('settings.general.request_approvalDescShort')"
             @click="setAgentApprovalMode('request_approval')"
           >{{ t('settings.general.request_approval') }}</button>
           <button
+            type="button"
             class="display-mode-btn"
             :class="{ active: agentApprovalMode === 'auto_approve' }"
+            :title="t('settings.general.auto_approveDescShort')"
             @click="setAgentApprovalMode('auto_approve')"
           >{{ t('settings.general.auto_approve') }}</button>
         </div>
         <div class="setting-desc">{{ t('settings.general.approvalModeDesc') }}</div>
       </div>
+
       <!--
-        深度思考默认档位：与工作模式/权限档位并列的**设置默认值**（UiPreferences）。
-        注意它只管「新建会话首次发消息时固化的值」，改它**不会**回溯影响已有会话
-        （正因如此它必须与预设解耦——挂在预设上会导致改一个预设倒灌所有会话）。
+        深度思考默认档位：与工作模式/权限档位并列的设置默认值（UiPreferences）。
+        只决定新建会话首次发消息时固化的初始值，不会回溯影响已有会话。
       -->
       <div class="setting-item">
         <label>{{ t('settings.general.thinkingDefault') }}</label>
         <div class="display-mode-toggle">
           <button
+            type="button"
             class="display-mode-btn"
             :class="{ active: thinkingDefault === 'follow_global' }"
+            :title="t('settings.general.thinkingFollowGlobalTooltip')"
             @click="setThinkingDefault('follow_global')"
           >{{ t('settings.general.thinkingFollowGlobal') }}</button>
           <button
+            type="button"
             class="display-mode-btn"
             :class="{ active: thinkingDefault === 'on' }"
             @click="setThinkingDefault('on')"
           >{{ t('settings.general.thinkingOn') }}</button>
           <button
+            type="button"
             class="display-mode-btn"
             :class="{ active: thinkingDefault === 'off' }"
             @click="setThinkingDefault('off')"
@@ -118,15 +133,17 @@
         </div>
         <div class="setting-desc">{{ t('settings.general.thinkingDefaultDesc') }}</div>
       </div>
+
       <div class="setting-item">
         <label>{{ t('settings.general.reflectionMode') }}</label>
         <div class="custom-select" :class="{ open: reflectionMenuOpen }">
           <button
+            type="button"
             class="custom-select-trigger"
             :title="t('settings.general.reflectionModeTooltip')"
             @click="reflectionMenuOpen = !reflectionMenuOpen"
           >
-            <span>{{ t(reflectionMode === 'always' ? 'settings.general.reflectionAlways' : reflectionMode === 'off' ? 'settings.general.reflectionOff' : 'settings.general.reflectionSmart') }}</span>
+            <span>{{ reflectionModeLabel }}</span>
             <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
           </button>
           <div v-if="reflectionMenuOpen" class="custom-select-menu">
@@ -149,80 +166,48 @@
         </div>
         <div class="setting-desc">{{ t(`settings.general.reflection${reflectionMode === 'always' ? 'Always' : reflectionMode === 'off' ? 'Off' : 'Smart'}Desc`) }}</div>
       </div>
+
       <div class="setting-item">
         <label>{{ t('settings.general.expandExecutionWhileRunning') }}</label>
         <label class="toggle-switch">
-          <input type="checkbox" :checked="expandExecutionWhileRunning" @change="setExpandExecutionWhileRunning(($event.target as HTMLInputElement).checked)" />
+          <input
+            type="checkbox"
+            :checked="expandExecutionWhileRunning"
+            @change="setExpandExecutionWhileRunning(($event.target as HTMLInputElement).checked)"
+          />
           <span class="toggle-slider"></span>
         </label>
         <div class="setting-desc">{{ t('settings.general.expandExecutionWhileRunningDesc') }}</div>
       </div>
-    </div>
+    </SettingSectionCard>
 
-    <div class="setting-card">
-      <!-- Shell 执行环境：解释器选择。探测只在应用启动时做一次，
-           这里读的是启动期缓存，不再每次打开设置页都跑 git。 -->
-      <div class="card-header">
-        <h4>{{ t('settings.general.shellTitle') }}</h4>
-      </div>
-      <template v-if="shell">
-        <div v-if="!shell.platformSupported" class="setting-item">
-          <div class="setting-desc">{{ t('settings.general.shellUnsupported') }}</div>
-        </div>
-        <template v-else>
-          <div class="setting-item">
-            <label>{{ t('settings.general.shellMode') }}</label>
-            <select v-model="shellMode">
-              <option value="auto">{{ t('settings.general.shellAuto') }}</option>
-              <option value="powershell">{{ t('settings.general.shellPowerShell') }}</option>
-            </select>
-            <button type="button" class="shell-save-btn" :disabled="shellSaving" @click="saveShell">
-              {{ t('settings.general.shellSave') }}
-            </button>
-            <div class="setting-desc">
-              {{ t('settings.general.shellHint') }}
-              <span class="shell-restart-note">{{ t('settings.general.shellRestartHint') }}</span>
-            </div>
-          </div>
-          <div v-if="shellMode === 'auto'" class="setting-item">
-            <label>{{ t('settings.general.shellPath') }}</label>
-            <input v-model="shellPath" type="text" :placeholder="t('settings.general.shellPathPlaceholder')" />
-            <div class="setting-desc">
-              <template v-if="shell.detectedBashPath">
-                {{ t('settings.general.shellDetected', { path: shell.detectedBashPath }) }}
-              </template>
-              <template v-else>{{ t('settings.general.shellAutoFallback') }}</template>
-            </div>
-            <p v-if="shell.error" class="shell-error">{{ shell.error }}</p>
-          </div>
-        </template>
-      </template>
-    </div>
-
-    <div class="setting-card">
-      <!-- 对话与消息：消息流的表现方式与发消息时的处理 -->
-      <div class="card-header">
-        <svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M20,2H4A2,2 0 0,0 2,4V22L6,18H20A2,2 0 0,0 22,16V4A2,2 0 0,0 20,2Z"/></svg>
-        <h4>{{ t('settings.general.conversation') }}</h4>
-      </div>
+    <!-- 分组 2：对话与消息（默认折叠） -->
+    <SettingSectionCard
+      v-model:expanded="expandedSections.conversation"
+      section-id="conversation"
+      :title="t('settings.general.conversation')"
+      :summary="conversationSummary"
+    >
       <div class="setting-item">
         <label>{{ t('settings.general.autoScroll') }}</label>
         <label class="toggle-switch">
-          <input type="checkbox" :checked="autoScroll" @change="setAutoScroll(($event.target as HTMLInputElement).checked)" />
+          <input
+            type="checkbox"
+            :checked="autoScroll"
+            @change="setAutoScroll(($event.target as HTMLInputElement).checked)"
+          />
           <span class="toggle-slider"></span>
         </label>
-        <div class="setting-desc">{{ t('settings.general.autoScrollDesc') }}</div>
       </div>
-      <!--
-        图片压缩档位：全局偏好（UiPreferences），**所有预设共用**、不随预设切换而变。
-        因此放在常规设置里，而不是模型预设页；改档位立刻生效，无需点保存。
-      -->
+
+      <!-- 图片压缩档位：全局偏好（UiPreferences），所有模型预设共用 -->
       <div class="setting-item">
         <label>{{ t('settings.general.imageCompressTier') }}</label>
         <div class="display-mode-toggle">
           <button
             v-for="tier in imageCompressTiers"
             :key="tier.value"
+            type="button"
             class="display-mode-btn"
             :class="{ active: imageCompressTier === tier.value }"
             :title="t(tier.tooltip)"
@@ -231,17 +216,15 @@
         </div>
         <div class="setting-desc">{{ t(`settings.general.imageCompressTier${imageCompressTier === 'eco' ? 'Eco' : imageCompressTier === 'hd' ? 'Hd' : 'Standard'}Desc`) }}</div>
       </div>
-    </div>
+    </SettingSectionCard>
 
-    <div class="setting-card">
-      <!-- 通知与提示音：离开软件界面收到完成/等待/异常态时的声音与任务栏提醒 -->
-      <div class="card-header">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
-          <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
-        </svg>
-        <h4>{{ t('settings.general.notificationTitle') }}</h4>
-      </div>
+    <!-- 分组 3：通知与提示音（默认折叠） -->
+    <SettingSectionCard
+      v-model:expanded="expandedSections.notification"
+      section-id="notification"
+      :title="t('settings.general.notificationTitle')"
+      :summary="notificationSummary"
+    >
       <div class="setting-item">
         <label>{{ t('settings.general.notificationSoundMode') }}</label>
         <div class="display-mode-toggle">
@@ -266,6 +249,7 @@
         </div>
         <div class="setting-desc">{{ t('settings.general.notificationSoundModeDesc') }}</div>
       </div>
+
       <div v-if="notificationSoundMode !== 'off'" class="setting-item">
         <label>{{ t('settings.general.notificationSoundPreset') }}</label>
         <div class="display-mode-toggle">
@@ -288,8 +272,8 @@
             @click="selectNotificationSoundPreset('drop')"
           >{{ t('settings.general.notificationPresetDrop') }}</button>
         </div>
-        <div class="setting-desc">{{ t('settings.general.notificationSoundPresetDesc') }}</div>
       </div>
+
       <div v-if="notificationSoundMode !== 'off'" class="setting-item">
         <label>{{ t('settings.general.notificationSoundVolume') }}</label>
         <div class="sound-volume-row">
@@ -315,8 +299,8 @@
             @click="handlePreviewSound('attention')"
           >{{ t('settings.general.notificationTestAttention') }}</button>
         </div>
-        <div class="setting-desc">{{ t('settings.general.notificationSoundVolumeDesc') }}</div>
       </div>
+
       <div class="setting-item">
         <label>{{ t('settings.general.notificationTaskbarFlash') }}</label>
         <label class="toggle-switch">
@@ -329,35 +313,72 @@
         </label>
         <div class="setting-desc">{{ t('settings.general.notificationTaskbarFlashDesc') }}</div>
       </div>
-    </div>
+    </SettingSectionCard>
 
-    <div class="setting-card">
-      <!-- 可靠性与数据：崩溃/断电场景下的会话数据保全 -->
-      <div class="card-header">
-        <svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M12,2L4,5V11C4,16.25 7.4,21.15 12,22C16.6,21.15 20,16.25 20,11V5L12,2Z"/></svg>
-        <h4>{{ t('settings.general.reliability') }}</h4>
-      </div>
+    <!-- 分组 4：运行环境与数据（合并 Shell 执行环境与崩溃保护，默认折叠） -->
+    <SettingSectionCard
+      v-model:expanded="expandedSections.runtime"
+      section-id="runtime"
+      :title="t('settings.general.runtimeAndData')"
+      :summary="runtimeSummary"
+    >
+      <!-- Shell 探测仅在应用启动时做一次，此处读取启动期缓存 -->
+      <template v-if="shell">
+        <div v-if="!shell.platformSupported" class="setting-item">
+          <label>{{ t('settings.general.shellMode') }}</label>
+          <div class="setting-desc">{{ t('settings.general.shellUnsupported') }}</div>
+        </div>
+        <template v-else>
+          <div class="setting-item">
+            <label>{{ t('settings.general.shellMode') }}</label>
+            <select v-model="shellMode">
+              <option value="auto">{{ t('settings.general.shellAuto') }}</option>
+              <option value="powershell">{{ t('settings.general.shellPowerShell') }}</option>
+            </select>
+            <button type="button" class="shell-save-btn" :disabled="shellSaving" @click="saveShell">
+              {{ t('settings.general.shellSave') }}
+            </button>
+            <div class="setting-desc">
+              {{ t('settings.general.shellHint') }}
+              <span class="shell-restart-note">{{ t('settings.general.shellRestartHint') }}</span>
+            </div>
+          </div>
+
+          <div v-if="shellMode === 'auto'" class="setting-item">
+            <label>{{ t('settings.general.shellPath') }}</label>
+            <input v-model="shellPath" type="text" :placeholder="t('settings.general.shellPathPlaceholder')" />
+            <div class="setting-desc">
+              <template v-if="shell.detectedBashPath">
+                {{ t('settings.general.shellDetected', { path: shell.detectedBashPath }) }}
+              </template>
+              <template v-else>{{ t('settings.general.shellAutoFallback') }}</template>
+            </div>
+            <p v-if="shell.error" class="shell-error">{{ shell.error }}</p>
+          </div>
+        </template>
+      </template>
+
       <div class="setting-item">
         <label>{{ t('settings.general.crashProtection') }}</label>
         <label class="toggle-switch">
-          <input type="checkbox" :checked="crashProtection" @change="setCrashProtection(($event.target as HTMLInputElement).checked)" />
+          <input
+            type="checkbox"
+            :checked="crashProtection"
+            @change="setCrashProtection(($event.target as HTMLInputElement).checked)"
+          />
           <span class="toggle-slider"></span>
         </label>
         <div class="setting-desc">{{ t('settings.general.crashProtectionDesc') }}</div>
       </div>
-    </div>
+    </SettingSectionCard>
 
-    <div class="setting-card">
-      <!-- Git 与大仓库加载：统一控制各列表单批拉取上限，列表滚到底自动无限续载 -->
-      <div class="card-header">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-          <line x1="6" y1="3" x2="6" y2="15"></line>
-          <circle cx="18" cy="6" r="3"></circle>
-          <circle cx="6" cy="18" r="3"></circle>
-          <path d="M18 9a9 9 0 0 1-9 9"></path>
-        </svg>
-        <h4>{{ t('settings.general.gitPerformance') }}</h4>
-      </div>
+    <!-- 分组 5：Git 与大仓库加载（默认折叠） -->
+    <SettingSectionCard
+      v-model:expanded="expandedSections.git"
+      section-id="git"
+      :title="t('settings.general.gitPerformance')"
+      :summary="gitSummary"
+    >
       <div class="setting-item">
         <label>{{ t('settings.general.gitStatusLimit') }}</label>
         <div class="display-mode-toggle">
@@ -372,6 +393,7 @@
         </div>
         <div class="setting-desc">{{ t('settings.general.gitStatusLimitDesc') }}</div>
       </div>
+
       <div class="setting-item">
         <label>{{ t('settings.general.gitLogPageSize') }}</label>
         <div class="display-mode-toggle">
@@ -386,6 +408,7 @@
         </div>
         <div class="setting-desc">{{ t('settings.general.gitLogPageSizeDesc') }}</div>
       </div>
+
       <div class="setting-item">
         <label>{{ t('settings.general.githubPageSize') }}</label>
         <div class="display-mode-toggle">
@@ -400,44 +423,48 @@
         </div>
         <div class="setting-desc">{{ t('settings.general.githubPageSizeDesc') }}</div>
       </div>
-    </div>
+    </SettingSectionCard>
 
-    <div class="setting-card">
-      <!-- 窗口与布局：监控窗口摆放与布局兜底 -->
-      <div class="card-header">
-        <svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M21,16.5C21,16.88 20.79,17.21 20.47,17.38L12.57,21.82C12.41,21.94 12.21,22 12,22C11.79,22 11.59,21.94 11.43,21.82L3.53,17.38C3.21,17.21 3,16.88 3,16.5V7.5C3,7.12 3.21,6.79 3.53,6.62L11.43,2.18C11.59,2.06 11.79,2 12,2C12.21,2 12.41,2.06 12.57,2.18L20.47,6.62C20.79,6.79 21,7.12 21,7.5V16.5Z"/></svg>
-        <h4>{{ t('settings.general.windowLayout') }}</h4>
-      </div>
+    <!-- 分组 6：窗口与布局（默认折叠） -->
+    <SettingSectionCard
+      v-model:expanded="expandedSections.window"
+      section-id="window"
+      :title="t('settings.general.windowLayout')"
+      :summary="windowSummary"
+    >
       <div class="setting-item">
         <label>{{ t('settings.general.agentPanelPosition') }}</label>
         <div class="display-mode-toggle">
           <button
+            type="button"
             class="display-mode-btn"
             :class="{ active: agentPanelPosition === 'right' }"
             @click="setAgentPanelPosition('right')"
           >{{ t('settings.general.positionRight') }}</button>
           <button
+            type="button"
             class="display-mode-btn"
             :class="{ active: agentPanelPosition === 'left' }"
             @click="setAgentPanelPosition('left')"
           >{{ t('settings.general.positionLeft') }}</button>
         </div>
-        <div class="setting-desc">{{ t('settings.general.agentPanelPositionDesc') }}</div>
       </div>
+
       <div class="setting-item">
         <label>{{ t('settings.general.layoutManagement') }}</label>
-        <button class="window-reset-btn" :disabled="actionLoading" @click="emit('reset-windows')">
+        <button type="button" class="window-reset-btn" :disabled="actionLoading" @click="emit('reset-windows')">
           {{ t('settings.general.restoreLayout') }}
         </button>
         <div class="setting-desc">{{ t('settings.general.restoreLayoutDesc') }}</div>
       </div>
-    </div>
+    </SettingSectionCard>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
+import SettingSectionCard from './SettingSectionCard.vue'
 import { getShellSettings, saveShellSettings } from '../../api'
 import {
   GIT_LOG_PAGE_SIZE_PRESETS,
@@ -469,21 +496,32 @@ const { t, locale } = useI18n()
 const uiPrefs = usePreferences()
 const { notifyMonitorLocaleChanged } = useWindow()
 
+/**
+ * 各折叠分组的展开状态映射表（reactive 相当于带变更通知的状态对象）：
+ * 默认仅展开高频的「Agent 交互」，其余低频分组收起，首屏即可浏览全貌。
+ */
+const expandedSections = reactive({
+  agent: true,
+  conversation: false,
+  notification: false,
+  runtime: false,
+  git: false,
+  window: false,
+})
+
 const agentAudience = uiPrefs.agentAudience
 const setAgentAudience = (val: 'user' | 'developer') => uiPrefs.setAgentAudience(val)
 const agentWorkMode = uiPrefs.agentWorkMode
 const agentApprovalMode = uiPrefs.agentApprovalMode
 
-// 深度思考的**设置默认档位**（三值）。与其他设置默认值同理：只喂新建会话，
+// 深度思考的设置默认档位（三值）。只影响新建会话，
 // 「跟随全局」的解析在后端按模型能力完成，前端不做推导。
 const thinkingDefault = uiPrefs.thinkingDefault
 const setThinkingDefault = (val: ThinkingDefault) => uiPrefs.setThinkingDefault(val)
 
 /**
- * Shell 执行环境设置（原在「工具」页，已移到常规设置）。
- *
- * 探测只在应用启动时做一次，后端返回的是启动期缓存；本组件打开设置页时
- * 只做一次廉价的配置读取，不会再卡几秒。
+ * Shell 执行环境设置：
+ * 探测只在应用启动时做一次，后端返回的是启动期缓存；打开设置页时只读一次配置。
  */
 const shell = ref<ShellResolution | null>(null)
 const shellMode = ref<ShellMode>('auto')
@@ -519,33 +557,27 @@ const saveShell = async () => {
 }
 
 /**
- * 设置页只写**默认值**，刻意不碰任何会话。
- *
- * 这三个值是三条独立通道：设置默认值 / 会话界面值 / session 表值。设置页改的是
- * "以后新会话用什么"，若顺手把当前会话也改了（旧行为），用户就丧失了"只改默认"的
- * 能力——而且当前会话本应由用户在该会话界面里自己拨。会话值的写入时机统一在
- * 发送消息时（`chat.ts ensureActiveSessionForSend` 消费 pending 落库）。
+ * 设置页只写默认值，不直接修改已有会话。
+ * 会话实际值的落库时机统一在新建会话发消息时处理。
  */
 const setAgentWorkMode = (val: AgentUserMode) => {
   uiPrefs.setAgentWorkMode(val)
 }
 
 /**
- * 权限档位**默认值**：请求审批（改动一律问）/ 帮我批准（只问风险操作）。
- *
- * 设置页刻意只给两档：更松的「完全批准」（full_approve）跳过删除/改名/命令的确认，
- * 依靠项目回滚快照与回收站兜底，只能由用户在**绑定项目的会话**里用输入栏选择器临时开启，
- * 不能作为全局默认（否则新建的独立会话会落在没有回滚依据的档位上）。
+ * 权限档位默认值：请求审批（改动一律问）/ 帮我批准（只问风险操作）。
+ * 更松的「完全批准」只能在绑定项目的会话输入栏中临时开启，不作为全局默认。
  */
 const setAgentApprovalMode = (val: 'request_approval' | 'auto_approve') => {
   uiPrefs.setAgentApprovalMode(val)
 }
 
-// 「运行中展开执行过程」：只管轮次运行期间的表现，本轮结束后一律收起
+// 运行中展开执行过程：只管轮次运行期间的表现，本轮结束后一律收起
 const expandExecutionWhileRunning = computed(() => uiPrefs.expandExecutionWhileRunning)
 const setExpandExecutionWhileRunning = (val: boolean) => uiPrefs.setExpandExecutionWhileRunning(val)
 const autoScroll = computed(() => uiPrefs.autoScroll)
 const setAutoScroll = (val: boolean) => uiPrefs.setAutoScroll(val)
+
 // 通知与提示音（默认仅离开 Jarvis 软件界面时发声并同步闪烁任务栏）
 const notificationSoundMode = computed(() => uiPrefs.notificationSoundMode)
 const setNotificationSoundMode = (val: NotificationSoundMode) => uiPrefs.setNotificationSoundMode(val)
@@ -570,9 +602,18 @@ const setAgentPanelPosition = (val: AgentPanelPosition) => uiPrefs.setAgentPanel
 const reflectionMode = computed(() => uiPrefs.reflectionMode)
 const setReflectionMode = (val: 'always' | 'smart' | 'off') => uiPrefs.setReflectionMode(val)
 
+const reflectionModeLabel = computed(() =>
+  t(
+    reflectionMode.value === 'always'
+      ? 'settings.general.reflectionAlways'
+      : reflectionMode.value === 'off'
+        ? 'settings.general.reflectionOff'
+        : 'settings.general.reflectionSmart',
+  ),
+)
+
 /**
- * 图片压缩三档。`title` 是**悬停用**的一句话说明（什么时候该选这一档），
- * 下方的 setting-desc 则是当前档位的展开描述 —— 两者分工不同，不要合并。
+ * 图片压缩三档：title 为悬停提示（说明适用场景），下方 setting-desc 展示分辨率与 token 估算。
  */
 const imageCompressTiers: {
   value: ImageCompressTier
@@ -586,7 +627,7 @@ const imageCompressTiers: {
 const imageCompressTier = computed(() => uiPrefs.imageCompressTier)
 const setImageCompressTier = (val: ImageCompressTier) => uiPrefs.setImageCompressTier(val)
 
-// Git 与大仓库单批拉取上限（即时落盘，滚动到底由无限加载自动续载下一批）
+// Git 与大仓库单批拉取上限（即时落盘，滚动到底自动续载下一批）
 const gitStatusLimitPresets = GIT_STATUS_LIMIT_PRESETS
 const gitLogPageSizePresets = GIT_LOG_PAGE_SIZE_PRESETS
 const githubPageSizePresets = GITHUB_PAGE_SIZE_PRESETS
@@ -596,6 +637,95 @@ const gitLogPageSize = computed(() => uiPrefs.gitLogPageSize)
 const setGitLogPageSize = (val: number) => uiPrefs.setGitLogPageSize(val)
 const githubPageSize = computed(() => uiPrefs.githubPageSize)
 const setGithubPageSize = (val: number) => uiPrefs.setGithubPageSize(val)
+
+// 各折叠分组的当前值摘要（computed 会随偏好与语言切换自动重算）
+const boolStateLabel = (enabled: boolean) =>
+  t(enabled ? 'settings.general.summaryOn' : 'settings.general.summaryOff')
+
+const agentSummary = computed(() => {
+  const audienceLabel = t(
+    agentAudience.value === 'developer' ? 'settings.general.developer' : 'settings.general.normal',
+  )
+  const workModeLabel = t(
+    agentWorkMode.value === 'plan' ? 'settings.general.plan' : 'settings.general.edit',
+  )
+  const approvalLabel = t(
+    agentApprovalMode.value === 'auto_approve'
+      ? 'settings.general.auto_approve'
+      : 'settings.general.request_approval',
+  )
+  return `${audienceLabel} · ${workModeLabel} · ${approvalLabel}`
+})
+
+const conversationSummary = computed(() => {
+  const scrollText = t('settings.general.summaryAutoScroll', {
+    state: boolStateLabel(autoScroll.value),
+  })
+  const tierKey =
+    imageCompressTier.value === 'eco'
+      ? 'settings.general.imageCompressTierEco'
+      : imageCompressTier.value === 'hd'
+        ? 'settings.general.imageCompressTierHd'
+        : 'settings.general.imageCompressTierStandard'
+  const tierText = t('settings.general.summaryImageTier', { tier: t(tierKey) })
+  return `${scrollText} · ${tierText}`
+})
+
+const notificationSummary = computed(() => {
+  const modeKey =
+    notificationSoundMode.value === 'always'
+      ? 'settings.general.notificationModeAlways'
+      : notificationSoundMode.value === 'off'
+        ? 'settings.general.notificationModeOff'
+        : 'settings.general.notificationModeUnfocused'
+  const modeLabel = t(modeKey)
+  if (notificationSoundMode.value === 'off') {
+    return modeLabel
+  }
+  const presetKey =
+    notificationSoundPreset.value === 'marimba'
+      ? 'settings.general.notificationPresetMarimba'
+      : notificationSoundPreset.value === 'drop'
+        ? 'settings.general.notificationPresetDrop'
+        : 'settings.general.notificationPresetChime'
+  return `${modeLabel} · ${t(presetKey)}`
+})
+
+const runtimeSummary = computed(() => {
+  const parts: string[] = []
+  if (shell.value?.platformSupported) {
+    const modeLabel = t(
+      shellMode.value === 'powershell'
+        ? 'settings.general.shellPowerShell'
+        : 'settings.general.shellAuto',
+    )
+    parts.push(t('settings.general.summaryShell', { mode: modeLabel }))
+  }
+  parts.push(
+    t('settings.general.summaryCrashProtection', {
+      state: boolStateLabel(crashProtection.value),
+    }),
+  )
+  return parts.join(' · ')
+})
+
+const gitSummary = computed(() =>
+  [
+    t('settings.general.summaryGitStatus', { count: gitStatusLimit.value }),
+    t('settings.general.summaryGitLog', { count: gitLogPageSize.value }),
+    t('settings.general.summaryGithub', { count: githubPageSize.value }),
+  ].join(' · '),
+)
+
+const windowSummary = computed(() =>
+  t('settings.general.summaryMonitorPosition', {
+    position: t(
+      agentPanelPosition.value === 'left'
+        ? 'settings.general.positionLeft'
+        : 'settings.general.positionRight',
+    ),
+  }),
+)
 
 const langMenuOpen = ref(false)
 const reflectionMenuOpen = ref(false)
@@ -609,6 +739,14 @@ const setAppLocale = async (value: string) => {
   await notifyMonitorLocaleChanged(appLocale.value)
   await nextTick()
 }
+
+// 收起 Agent 交互分组时顺手关闭内部下拉，避免再次展开时菜单仍停留在打开态
+watch(
+  () => expandedSections.agent,
+  (isOpen) => {
+    if (!isOpen) reflectionMenuOpen.value = false
+  },
+)
 
 // 点击自定义下拉外部时自动收起菜单
 const onWindowMouseUp = (e: MouseEvent) => {
@@ -635,7 +773,7 @@ watch(
 .general-tab-content {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 12px;
 }
 
 .setting-card {
@@ -646,27 +784,8 @@ watch(
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.02);
 }
 
-.card-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 0;
-  padding: 10px 2px 6px;
-  color: var(--text-faint);
-  border-bottom: none;
-}
-
-.card-header svg {
-  display: none;
-}
-
-.card-header h4 {
-  margin: 0;
-  font-size: 0.75rem;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--text-faint);
+.setting-card-compact {
+  padding: 2px 16px;
 }
 
 .setting-item {
@@ -675,9 +794,9 @@ watch(
   flex-wrap: wrap;
   align-items: center;
   column-gap: 20px;
-  row-gap: 6px;
+  row-gap: 4px;
   margin-bottom: 0;
-  padding: 13px 2px;
+  padding: 11px 2px;
   border-bottom: 1px solid var(--glass-border-subtle);
 }
 
@@ -700,9 +819,9 @@ watch(
 }
 
 .setting-desc {
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   color: var(--text-muted);
-  line-height: 1.5;
+  line-height: 1.45;
 }
 
 /* Shell 执行环境：保存按钮与缓存提示 */
@@ -726,7 +845,7 @@ watch(
   cursor: default;
 }
 .shell-restart-note {
-  margin-left: 6px;
+  margin-left: 4px;
   color: var(--text-faint);
 }
 .shell-error {
@@ -756,18 +875,12 @@ watch(
 
 .setting-item > .custom-select,
 .setting-item > .display-mode-toggle,
-.setting-item > .toggle-switch,
-.setting-item > .theme-toggle-btn,
-.setting-item > .font-size-control {
+.setting-item > .toggle-switch {
   flex: 0 0 auto;
 }
 
 .setting-item > .custom-select {
   min-width: 200px;
-}
-
-.setting-item > .font-size-control {
-  width: 220px;
 }
 
 .setting-item select {
@@ -883,103 +996,6 @@ watch(
   font-weight: 600;
 }
 
-/* 透明度滑杆 */
-.font-size-control {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.slider-track-wrap {
-  flex: 1;
-  max-width: 180px;
-  display: flex;
-  align-items: center;
-}
-
-.font-size-slider {
-  width: 100%;
-  height: 16px;
-  -webkit-appearance: none;
-  appearance: none;
-  background: transparent;
-  outline: none;
-  cursor: pointer;
-  margin: 0;
-}
-
-.font-size-slider::-webkit-slider-runnable-track {
-  height: 4px;
-  border-radius: 2px;
-  background: linear-gradient(
-    to right,
-    var(--sel-fill) 0%,
-    var(--sel-fill) var(--fill-pct, 50%),
-    var(--glass-bg-light) var(--fill-pct, 50%),
-    var(--glass-bg-light) 100%
-  );
-  border: 0.5px solid var(--glass-border-subtle);
-}
-
-.font-size-slider::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: var(--surface-strong);
-  border: 2px solid var(--sel-fill);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
-  margin-top: -5px;
-  cursor: pointer;
-  transition: box-shadow 0.2s ease, transform 0.15s ease;
-}
-
-.font-size-slider::-webkit-slider-thumb:hover {
-  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.2);
-}
-
-.font-size-slider::-webkit-slider-thumb:active {
-  transform: scale(0.92);
-}
-
-.font-size-slider::-moz-range-track {
-  height: 4px;
-  border-radius: 2px;
-  background: var(--glass-bg-light);
-  border: 0.5px solid var(--glass-border-subtle);
-}
-
-.font-size-slider::-moz-range-progress {
-  height: 4px;
-  border-radius: 2px;
-  background: var(--sel-fill);
-}
-
-.font-size-slider::-moz-range-thumb {
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: var(--surface-strong);
-  border: 2px solid var(--sel-fill);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
-  cursor: pointer;
-}
-
-.font-size-value {
-  font-size: 0.8rem;
-  font-weight: var(--fw-semibold);
-  color: var(--text-main);
-  background: var(--glass-bg);
-  border: 1px solid var(--glass-border-subtle);
-  border-radius: 6px;
-  padding: 4px 10px;
-  min-width: 44px;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-  flex-shrink: 0;
-}
-
 /* 开关切换 */
 .toggle-switch {
   position: relative;
@@ -1063,20 +1079,6 @@ watch(
   color: var(--text-main);
   font-weight: 600;
   box-shadow: var(--shadow-sm);
-}
-
-.theme-toggle-btn {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: fit-content;
-  padding: 8px 16px;
-  background: var(--glass-bg-light);
-  border: 1px solid var(--glass-border);
-  border-radius: 8px;
-  color: var(--text-main);
-  font-size: 0.8667rem;
-  cursor: pointer;
 }
 
 .window-reset-btn {
