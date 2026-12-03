@@ -720,16 +720,6 @@ fn is_default_title_source(title_source: &str) -> bool {
     title_source == DEFAULT_TITLE_SOURCE
 }
 
-fn set_auto_title_source(meta: &mut SessionMeta) {
-    meta.is_smart_named = true;
-    meta.title_source = AUTO_TITLE_SOURCE.to_string();
-}
-
-fn set_manual_title_source(meta: &mut SessionMeta) {
-    meta.is_smart_named = false;
-    meta.title_source = MANUAL_TITLE_SOURCE.to_string();
-}
-
 /// 从消息列表中提取标题（取第一条用户消息的前 30 个字符）
 /// 从消息列表中提取第一条真实用户发言作为默认标题。
 /// 仅检查 `MessageSource::Chat` 消息，跳过上下文压缩占位（`Placeholder`）、摘要（`Compact`）与系统注入（`Inject`）。
@@ -1598,19 +1588,52 @@ pub fn purge_rollback_artifacts(session_id: &str) {
     crate::core::rollback::trash::purge_session(session_id);
 }
 
-/// 重命名会话
+/// 判断会话重命名是否真正需要落库，并返回更新后的标题与来源标记（None 表示无变更，可直接短路返回原元数据）
+fn plan_session_rename(
+    meta: &SessionMeta,
+    new_title: &str,
+    is_auto_generated: bool,
+) -> Result<Option<(String, bool, String)>, String> {
+    let trimmed = new_title.trim();
+    if trimmed.is_empty() {
+        return Err("会话名称不能为空".to_string());
+    }
+    if is_auto_generated {
+        // AI 智能命名若与当前标题相同且已经标记为 auto，则无需重复写库；
+        // 若此前仍为 default，仍需写库以落盘 auto 标记，防止后续回合反复触发自动命名。
+        if trimmed == meta.title && meta.is_smart_named && meta.title_source == AUTO_TITLE_SOURCE {
+            return Ok(None);
+        }
+        return Ok(Some((
+            trimmed.to_string(),
+            true,
+            AUTO_TITLE_SOURCE.to_string(),
+        )));
+    }
+    // 用户手工重命名：内容无实质变化时直接短路，既不执行 SQL 写入，也不篡改原本的标题来源
+    if trimmed == meta.title {
+        return Ok(None);
+    }
+    Ok(Some((
+        trimmed.to_string(),
+        false,
+        MANUAL_TITLE_SOURCE.to_string(),
+    )))
+}
+
+/// 重命名会话（无变更时短路返回原元数据，不执行多余写库与标题来源篡改）
 pub fn rename_session(
     id: &str,
     new_title: &str,
     is_auto_generated: bool,
 ) -> Result<SessionMeta, String> {
-    let mut meta = repository::get_session_meta(id)?;
-    if is_auto_generated {
-        set_auto_title_source(&mut meta);
-    } else {
-        set_manual_title_source(&mut meta);
-    }
-    repository::rename_session(id, new_title, meta.is_smart_named, &meta.title_source)
+    let meta = repository::get_session_meta(id)?;
+    let Some((clean_title, is_smart_named, title_source)) =
+        plan_session_rename(&meta, new_title, is_auto_generated)?
+    else {
+        return Ok(meta);
+    };
+    repository::rename_session(id, &clean_title, is_smart_named, &title_source)
 }
 
 /// 更新会话的模型预设
@@ -1707,6 +1730,66 @@ mod tests {
         assert_eq!(
             strip_extended_path_prefix(r"\?\C:\not_extended"),
             r"\?\C:\not_extended"
+        );
+    }
+
+    fn sample_meta(title: &str, is_smart_named: bool, title_source: &str) -> SessionMeta {
+        SessionMeta {
+            id: "s-1".to_string(),
+            title: title.to_string(),
+            created_at: 1,
+            updated_at: 2,
+            message_count: 1,
+            is_smart_named,
+            profile_id: None,
+            total_input_tokens: 0,
+            total_output_tokens: 0,
+            total_cache_hit_tokens: 0,
+            total_cache_miss_tokens: 0,
+            title_source: title_source.to_string(),
+            project_id: None,
+            working_directory: None,
+            thinking_mode: false,
+            deleted_at: None,
+            project_name: None,
+        }
+    }
+
+    #[test]
+    fn manual_rename_with_unchanged_title_short_circuits_without_changing_source() {
+        let meta = sample_meta("默认标题", false, DEFAULT_TITLE_SOURCE);
+        assert_eq!(plan_session_rename(&meta, "默认标题", false).unwrap(), None);
+        assert_eq!(
+            plan_session_rename(&meta, "  默认标题  ", false).unwrap(),
+            None
+        );
+
+        let changed = plan_session_rename(&meta, "新标题", false)
+            .unwrap()
+            .expect("修改内容后应触发写库");
+        assert_eq!(
+            changed,
+            ("新标题".to_string(), false, MANUAL_TITLE_SOURCE.to_string())
+        );
+
+        assert!(plan_session_rename(&meta, "   ", false).is_err());
+    }
+
+    #[test]
+    fn auto_rename_still_persists_auto_marker_from_default_and_skips_when_already_auto() {
+        let default_meta = sample_meta("相同标题", false, DEFAULT_TITLE_SOURCE);
+        let plan = plan_session_rename(&default_meta, "相同标题", true)
+            .unwrap()
+            .expect("默认来源首次自动命名需落库 auto 标记");
+        assert_eq!(
+            plan,
+            ("相同标题".to_string(), true, AUTO_TITLE_SOURCE.to_string())
+        );
+
+        let auto_meta = sample_meta("相同标题", true, AUTO_TITLE_SOURCE);
+        assert_eq!(
+            plan_session_rename(&auto_meta, "相同标题", true).unwrap(),
+            None
         );
     }
 }

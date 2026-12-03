@@ -121,8 +121,9 @@ export function useSessionSidebar() {
   const editingTitle = ref("");
   const archivedCount = ref(0);
   const archiving = ref(false);
-  const confirmingDeleteProjectId = ref<string | null>(null);
-  let deleteProjectConfirmTimer: ReturnType<typeof setTimeout> | null = null;
+  /** 待确认关闭（归档）的目标项目与提交中状态，交由 ConfirmModal 统一做防误触确认 */
+  const pendingCloseProject = ref<ProjectMeta | null>(null);
+  const closingProject = ref(false);
 
   // 按项目分组会话
   const standaloneSessions = computed(() =>
@@ -319,14 +320,19 @@ export function useSessionSidebar() {
   };
 
   const submitRenameSession = async (sessionId: string) => {
+    // 去重守卫：按 Enter 提交后输入框卸载/失焦会紧接触发 blur，按 Esc 取消也会触发 blur，须防重入
+    if (editingSessionId.value !== sessionId) return;
     const title = editingTitle.value.trim();
     if (!title) {
       showSessionActionMessage(t("sidebar.renameRequired"), "error");
       return;
     }
+    const current = sessions.value.find((s) => s.id === sessionId);
+    cancelRenameSession();
+    // 无变更短路：内容未作实质修改时直接退出编辑态，不发请求、不刷列表、不弹“已重命名”
+    if (current && title === current.title) return;
     try {
       await renameSession(sessionId, title);
-      cancelRenameSession();
       await loadSessions();
       showSessionActionMessage(t("sidebar.renamed"));
     } catch (err) {
@@ -335,8 +341,8 @@ export function useSessionSidebar() {
     }
   };
 
-  const startRenameProject = (project: ProjectMeta, event: Event) => {
-    event.stopPropagation();
+  const startRenameProject = (project: ProjectMeta, event?: Event) => {
+    event?.stopPropagation();
     editingProjectId.value = project.id;
     editingProjectName.value = project.name;
   };
@@ -351,10 +357,13 @@ export function useSessionSidebar() {
     if (editingProjectId.value !== projectId) return;
     const name = editingProjectName.value.trim();
     if (!name) {
-      showSessionActionMessage(t("sidebar.renameRequired"), "error");
+      showSessionActionMessage(t("sidebar.renameProjectRequired"), "error");
       return;
     }
+    const current = projects.value.find((p) => p.id === projectId);
     cancelRenameProject();
+    // 无变更短路：项目名未变化时静默收起输入框，避免多余写库与误提示
+    if (current && name === current.name) return;
     try {
       await renameProject(projectId, name);
       await loadProjects();
@@ -425,36 +434,32 @@ export function useSessionSidebar() {
     if (project) sessionStore.workingDirectory = project.path;
   };
 
-  const performDeleteProject = async (projectId: string) => {
-    confirmingDeleteProjectId.value = null;
-    if (deleteProjectConfirmTimer !== null) {
-      clearTimeout(deleteProjectConfirmTimer);
-      deleteProjectConfirmTimer = null;
-    }
+  /** 唤起关闭项目二次确认弹窗（由项目行「···」浮层菜单触发） */
+  const requestCloseProject = (project: ProjectMeta, event?: Event) => {
+    event?.stopPropagation();
+    pendingCloseProject.value = project;
+  };
+
+  /** 取消关闭项目弹窗（提交中不允许中途关闭，防止状态错乱） */
+  const cancelCloseProject = () => {
+    if (closingProject.value) return;
+    pendingCloseProject.value = null;
+  };
+
+  /** 确认关闭项目：归档该项目及其名下会话并刷新侧边栏列表 */
+  const confirmCloseProject = async () => {
+    const target = pendingCloseProject.value;
+    if (!target || closingProject.value) return;
+    closingProject.value = true;
     try {
-      await archiveProject(projectId);
+      await archiveProject(target.id);
+      pendingCloseProject.value = null;
       await loadAll();
     } catch (err) {
       console.error("归档项目失败:", err);
       showSessionActionMessage(formatErrorMessage(err), "error");
-    }
-  };
-
-  const deleteProject = (projectId: string, event: Event) => {
-    event.stopPropagation();
-    if (confirmingDeleteProjectId.value === projectId) {
-      void performDeleteProject(projectId);
-    } else {
-      confirmingDeleteProjectId.value = projectId;
-      if (deleteProjectConfirmTimer !== null) {
-        clearTimeout(deleteProjectConfirmTimer);
-      }
-      deleteProjectConfirmTimer = setTimeout(() => {
-        if (confirmingDeleteProjectId.value === projectId) {
-          confirmingDeleteProjectId.value = null;
-        }
-        deleteProjectConfirmTimer = null;
-      }, 4000);
+    } finally {
+      closingProject.value = false;
     }
   };
 
@@ -643,10 +648,6 @@ export function useSessionSidebar() {
 
   onUnmounted(() => {
     disposed = true;
-    if (deleteProjectConfirmTimer !== null) {
-      clearTimeout(deleteProjectConfirmTimer);
-      deleteProjectConfirmTimer = null;
-    }
     if (unlistenRenamed) {
       unlistenRenamed();
       unlistenRenamed = null;
@@ -673,7 +674,8 @@ export function useSessionSidebar() {
     standaloneSessions,
     projectSessions,
     sessionLightStates,
-    confirmingDeleteProjectId,
+    pendingCloseProject,
+    closingProject,
     toggleProject,
     formatSessionTime,
     formatSessionTokens,
@@ -692,7 +694,9 @@ export function useSessionSidebar() {
     openProject,
     openProjectByMeta,
     createProjectSession,
-    deleteProject,
+    requestCloseProject,
+    cancelCloseProject,
+    confirmCloseProject,
     switchToSession,
     deleteSession,
   };

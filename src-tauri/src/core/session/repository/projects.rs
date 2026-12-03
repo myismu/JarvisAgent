@@ -156,9 +156,12 @@ pub fn is_project_archived(project_id: &str) -> Result<bool, String> {
 ///   变成悬空指针，且没有迁移机制能把它们重新对上；
 /// - 用户改名的真实诉求只是「列表里看着顺眼」，与磁盘上的目录名无关。
 ///
-/// 同理这里**不更新 `updated_at`**：重命名不是实际工作进展，不该让项目在
-/// 「按最近活跃排序」的列表里跳到最前面。只动 `name` 一列。
-pub fn rename_project(id: &str, name: &str) -> Result<crate::core::session::ProjectMeta, String> {
+/// 在给定数据库连接上执行项目重命名（名称无变化时跳过 `UPDATE`，直接返回原元数据）
+pub(super) fn rename_project_in(
+    conn: &rusqlite::Connection,
+    id: &str,
+    name: &str,
+) -> Result<crate::core::session::ProjectMeta, String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return Err("项目名不能为空".into());
@@ -166,21 +169,41 @@ pub fn rename_project(id: &str, name: &str) -> Result<crate::core::session::Proj
     if trimmed.chars().count() > 40 {
         return Err("项目名不能超过 40 个字符".into());
     }
-    crate::infra::db::with_connection(|conn| {
-        let changed = conn
-            .execute(
-                "UPDATE projects SET name = ?2 WHERE id = ?1",
-                rusqlite::params![id, trimmed],
-            )
-            .map_err(|e| e.to_string())?;
-        if changed == 0 {
-            return Err("项目不存在".into());
-        }
-        Ok(())
-    })?;
-    // 读回首元数据（含 session_count），口径与列表页一致；get_project 自己再拿一次连接，
-    // 所以必须等上面的 with_connection 闭包结束之后再调，避免重入。
-    get_project(id)?.ok_or_else(|| "项目不存在".into())
+    let existing = conn
+        .query_row(
+            &format!(
+                "SELECT {} FROM projects p WHERE p.id = ?1",
+                PROJECT_META_COLUMNS
+            ),
+            [id],
+            project_meta_from_row,
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "项目不存在".to_string())?;
+
+    // 无变更幂等短路：名称未改变时不执行任何数据库写操作
+    if existing.name == trimmed {
+        return Ok(existing);
+    }
+
+    conn.execute(
+        "UPDATE projects SET name = ?2 WHERE id = ?1",
+        rusqlite::params![id, trimmed],
+    )
+    .map_err(|e| e.to_string())?;
+
+    let mut updated = existing;
+    updated.name = trimmed.to_string();
+    Ok(updated)
+}
+
+/// 修改项目在侧边栏显示的逻辑名称（不改磁盘目录，也不更新 `updated_at`）。
+///
+/// 同理这里**不更新 `updated_at`**：重命名不是实际工作进展，不该让项目在
+/// 「按最近活跃排序」的列表里跳到最前面。只动 `name` 一列；名称无变化时短路不写库。
+pub fn rename_project(id: &str, name: &str) -> Result<crate::core::session::ProjectMeta, String> {
+    crate::infra::db::with_connection(|conn| rename_project_in(conn, id, name))
 }
 
 /// 从 `projects` 的一行还原项目元数据（**按列名取值**，口径同上）。
@@ -195,4 +218,50 @@ pub(super) fn project_meta_from_row(
         updated_at: row.get::<_, i64>("updated_at")? as u64,
         session_count: row.get::<_, i64>("session_count")? as usize,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::Connection;
+
+    fn setup_projects_db() -> Connection {
+        let conn = Connection::open_in_memory().expect("打开内存库");
+        conn.execute_batch(
+            "CREATE TABLE projects (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                path TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                project_id TEXT,
+                deleted_at INTEGER
+            );
+            INSERT INTO projects(id, name, path, created_at, updated_at)
+            VALUES ('p1', 'JarvisAgent', 'E:/demo/JarvisAgent', 100, 200);",
+        )
+        .expect("初始化测试表");
+        conn
+    }
+
+    #[test]
+    fn rename_project_in_skips_update_when_name_unchanged() {
+        let conn = setup_projects_db();
+        let before = conn.total_changes();
+
+        let meta = rename_project_in(&conn, "p1", "  JarvisAgent  ").unwrap();
+        assert_eq!(meta.name, "JarvisAgent");
+        assert_eq!(
+            conn.total_changes(),
+            before,
+            "名称未变化时不得执行 SQL UPDATE"
+        );
+
+        let renamed = rename_project_in(&conn, "p1", "JarvisDesktop").unwrap();
+        assert_eq!(renamed.name, "JarvisDesktop");
+        assert_eq!(conn.total_changes(), before + 1);
+    }
 }

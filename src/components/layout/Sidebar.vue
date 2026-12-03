@@ -2,20 +2,23 @@
 # Sidebar.vue — 应用侧边栏与会话列表
 
 展示项目/会话分组导航、状态灯、归档计数与行内重命名交互；业务逻辑已下沉至 `useSessionSidebar`。
+项目行悬停仅保留高频「+ 新建对话」与「··· 更多操作」（支持右键呼出），其余低频与危险操作统一收口至 Teleport 定位浮层菜单。
 
 ## Key Exports
 - `Sidebar`: 左侧导航与会话管理组件
 
 ## Dependencies
-- Internal: `@/composables/sidebar/useSessionSidebar`
+- Internal: `@/composables/sidebar/useSessionSidebar`, `@/components/common/ConfirmModal`, `@/components/git/GitHubCloneModal`
 -->
 <script setup lang="ts">
-import { ref } from 'vue';
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useSessionSidebar } from '../../composables/sidebar/useSessionSidebar';
+import type { ProjectMeta, SessionMeta } from '../../types';
+import ConfirmModal from '../common/ConfirmModal.vue';
 import GitHubCloneModal from '../git/GitHubCloneModal.vue';
 
-defineProps<{
+const props = defineProps<{
   collapsed: boolean;
 }>();
 
@@ -42,7 +45,8 @@ const {
   standaloneSessions,
   projectSessions,
   sessionLightStates,
-  confirmingDeleteProjectId,
+  pendingCloseProject,
+  closingProject,
   toggleProject,
   formatSessionTime,
   formatSessionTokens,
@@ -61,10 +65,151 @@ const {
   openProject,
   openProjectByMeta,
   createProjectSession,
-  deleteProject,
+  requestCloseProject,
+  cancelCloseProject,
+  confirmCloseProject,
   switchToSession,
   deleteSession,
 } = useSessionSidebar();
+
+/** 项目行「···」上下文浮动菜单状态（经 Teleport 渲染到 body，避免被侧栏滚动与双层吸顶裁切） */
+interface ProjectMenuState {
+  project: ProjectMeta;
+  top: number;
+  left: number;
+  /** 点击「···」按钮呼出时记录触发节点，防止 window mousedown 抢先关闭后又被 click 重新打开 */
+  triggerEl: HTMLElement | null;
+}
+
+const PROJECT_MENU_WIDTH = 172;
+const PROJECT_MENU_ESTIMATED_HEIGHT = 122;
+
+const activeProjectMenu = ref<ProjectMenuState | null>(null);
+const projectMenuEl = ref<HTMLElement | null>(null);
+/** v-for 内的项目/会话重命名输入框引用，进入编辑态后自动聚焦并全选方便直接改名或 Esc 取消 */
+const projectRenameInputRef = ref<HTMLInputElement | HTMLInputElement[] | null>(null);
+const sessionRenameInputRef = ref<HTMLInputElement | HTMLInputElement[] | null>(null);
+
+function isProjectMenuOpen(projectId: string): boolean {
+  return activeProjectMenu.value?.project.id === projectId;
+}
+
+function closeProjectMenu() {
+  activeProjectMenu.value = null;
+}
+
+/** 计算浮层菜单在视口内的安全固定坐标，靠近右缘或底缘时自动钳位/向上翻转 */
+function computeMenuCoords(
+  rawLeft: number,
+  belowTop: number,
+  aboveAnchorTop: number,
+): { top: number; left: number } {
+  const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const viewportH = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const left = Math.max(8, Math.min(rawLeft, viewportW - PROJECT_MENU_WIDTH - 8));
+  const openAbove = belowTop + PROJECT_MENU_ESTIMATED_HEIGHT > viewportH - 8;
+  const top = openAbove
+    ? Math.max(8, aboveAnchorTop - PROJECT_MENU_ESTIMATED_HEIGHT - 4)
+    : Math.max(8, belowTop);
+  return { top, left };
+}
+
+/** 点击项目行右侧「···」按钮切换浮层菜单 */
+function toggleProjectMenu(project: ProjectMeta, event: MouseEvent) {
+  event.stopPropagation();
+  if (isProjectMenuOpen(project.id)) {
+    closeProjectMenu();
+    return;
+  }
+  const trigger = event.currentTarget as HTMLElement | null;
+  if (!trigger) return;
+  const rect = trigger.getBoundingClientRect();
+  const { top, left } = computeMenuCoords(
+    rect.right - PROJECT_MENU_WIDTH,
+    rect.bottom + 4,
+    rect.top,
+  );
+  activeProjectMenu.value = { project, top, left, triggerEl: trigger };
+}
+
+/** 右键点击项目行时在鼠标位置直接呼出同一个浮层菜单 */
+function openProjectMenuAtCursor(project: ProjectMeta, event: MouseEvent) {
+  if (editingProjectId.value === project.id) return;
+  const { top, left } = computeMenuCoords(event.clientX + 2, event.clientY + 2, event.clientY);
+  activeProjectMenu.value = { project, top, left, triggerEl: null };
+}
+
+async function focusInputRef(targetRef: typeof projectRenameInputRef) {
+  await nextTick();
+  const raw = targetRef.value;
+  const input = Array.isArray(raw) ? raw[0] : raw;
+  if (input) {
+    input.focus();
+    input.select();
+  }
+}
+
+function handleStartRenameSession(session: SessionMeta, event: Event) {
+  startRenameSession(session, event);
+  void focusInputRef(sessionRenameInputRef);
+}
+
+function triggerMenuOpenGit() {
+  const target = activeProjectMenu.value?.project;
+  closeProjectMenu();
+  if (!target) return;
+  void openProjectGit(target);
+}
+
+function triggerMenuRenameProject() {
+  const target = activeProjectMenu.value?.project;
+  closeProjectMenu();
+  if (!target) return;
+  startRenameProject(target);
+  void focusInputRef(projectRenameInputRef);
+}
+
+function triggerMenuCloseProject() {
+  const target = activeProjectMenu.value?.project;
+  closeProjectMenu();
+  if (!target) return;
+  requestCloseProject(target);
+}
+
+function handleDocumentPointerDown(event: MouseEvent) {
+  const menu = activeProjectMenu.value;
+  if (!menu) return;
+  const target = event.target as Node;
+  if (projectMenuEl.value?.contains(target)) return;
+  // 点在当前触发按钮上时交由按钮自身 click 切换关闭，避免 mousedown 关完又被 click 立刻打开
+  if (menu.triggerEl?.contains(target)) return;
+  closeProjectMenu();
+}
+
+function handleDocumentKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && activeProjectMenu.value) {
+    closeProjectMenu();
+  }
+}
+
+watch(
+  () => props.collapsed,
+  (isCollapsed) => {
+    if (isCollapsed) closeProjectMenu();
+  },
+);
+
+onMounted(() => {
+  window.addEventListener('mousedown', handleDocumentPointerDown);
+  window.addEventListener('keydown', handleDocumentKeydown);
+  window.addEventListener('resize', closeProjectMenu);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('mousedown', handleDocumentPointerDown);
+  window.removeEventListener('keydown', handleDocumentKeydown);
+  window.removeEventListener('resize', closeProjectMenu);
+});
 
 defineExpose({
   openProjectByMeta,
@@ -134,7 +279,7 @@ defineExpose({
       </div>
 
       <!-- 2. 中间独立滚动区：支持一级分区眉标与二级展开项目行双层吸顶 -->
-      <div class="sidebar-main">
+      <div class="sidebar-main" @scroll.passive="closeProjectMenu">
       <div class="sidebar-section">
         <div v-if="sessions.length === 0 && projects.length === 0" class="session-empty-state">
           {{ t('sidebar.noSessions') }}
@@ -167,8 +312,11 @@ defineExpose({
                   :class="{
                     'is-git-active': isGitActiveProject(group.project),
                     'is-chat-active': isChatActiveProject(group.project),
+                    'is-menu-open': isProjectMenuOpen(group.project.id),
+                    'is-editing': editingProjectId === group.project.id,
                   }"
                   @click="toggleProject(group.project.id)"
+                  @contextmenu.prevent="openProjectMenuAtCursor(group.project, $event)"
                 >
                   <svg
                     viewBox="0 0 24 24" width="8" height="8" stroke="currentColor" stroke-width="2.5" fill="none"
@@ -180,46 +328,46 @@ defineExpose({
                   <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="1.9" fill="none" stroke-linecap="round" stroke-linejoin="round" class="project-icon">
                     <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
                   </svg>
-                  <input v-if="editingProjectId === group.project.id" v-model="editingProjectName" class="session-title-input" maxlength="40" @click.stop @keydown.enter.prevent="submitRenameProject(group.project.id)" @keydown.esc.prevent="cancelRenameProject" @blur="submitRenameProject(group.project.id)" />
+                  <input
+                    v-if="editingProjectId === group.project.id"
+                    ref="projectRenameInputRef"
+                    v-model="editingProjectName"
+                    class="session-title-input"
+                    maxlength="40"
+                    @click.stop
+                    @keydown.enter.prevent="submitRenameProject(group.project.id)"
+                    @keydown.esc.prevent="cancelRenameProject"
+                    @blur="submitRenameProject(group.project.id)"
+                  />
                   <span v-else class="project-name" :title="group.project.path">{{ group.project.name }}</span>
                   <span class="project-count">{{ group.sessions.length }}</span>
                   <button
                     type="button"
-                    class="project-git-btn"
-                    :class="{ active: isGitActiveProject(group.project) }"
-                    @click.stop="openProjectGit(group.project, $event)"
-                    :title="t('sidebar.openProjectGit')"
+                    class="project-new-btn"
+                    :title="t('sidebar.newProjectSession')"
+                    :aria-label="t('sidebar.newProjectSession')"
+                    @click.stop="createProjectSession(group.project.id)"
                   >
-                    <svg viewBox="0 0 24 24" width="11" height="11" stroke="currentColor" stroke-width="2.1" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <line x1="6" y1="3" x2="6" y2="15"></line>
-                      <circle cx="18" cy="6" r="3"></circle>
-                      <circle cx="6" cy="18" r="3"></circle>
-                      <path d="M18 9a9 9 0 0 1-9 9"></path>
-                    </svg>
-                  </button>
-                  <button class="project-rename-btn" @click.stop="startRenameProject(group.project, $event)" :title="t('sidebar.renameProject')">
-                    <svg viewBox="0 0 24 24" width="11" height="11" stroke="currentColor" stroke-width="2" fill="none">
-                      <path d="M12 20h9"></path>
-                      <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z"></path>
-                    </svg>
-                  </button>
-                  <button class="project-new-btn" @click.stop="createProjectSession(group.project.id)" :title="t('sidebar.newProjectSession')">
-                    <svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2" fill="none">
+                    <svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2" fill="none" aria-hidden="true">
                       <line x1="12" y1="5" x2="12" y2="19"></line>
                       <line x1="5" y1="12" x2="19" y2="12"></line>
                     </svg>
                   </button>
                   <button
-                    class="project-delete-btn"
-                    :class="{ confirming: confirmingDeleteProjectId === group.project.id }"
-                    @click="deleteProject(group.project.id, $event)"
-                    :title="confirmingDeleteProjectId === group.project.id ? t('common.confirm') : t('sidebar.deleteProjectHint')"
+                    type="button"
+                    class="project-more-btn"
+                    :class="{ open: isProjectMenuOpen(group.project.id) }"
+                    :title="t('sidebar.projectMoreActions')"
+                    :aria-label="t('sidebar.projectMoreActions')"
+                    aria-haspopup="menu"
+                    :aria-expanded="isProjectMenuOpen(group.project.id)"
+                    @click="toggleProjectMenu(group.project, $event)"
                   >
-                    <svg viewBox="0 0 24 24" width="11" height="11" stroke="currentColor" stroke-width="2" fill="none">
-                      <line x1="18" y1="6" x2="6" y2="18"></line>
-                      <line x1="6" y1="6" x2="18" y2="18"></line>
+                    <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true">
+                      <circle cx="5" cy="12" r="1.75"></circle>
+                      <circle cx="12" cy="12" r="1.75"></circle>
+                      <circle cx="19" cy="12" r="1.75"></circle>
                     </svg>
-                    <span v-if="confirmingDeleteProjectId === group.project.id" class="confirm-label">{{ t('common.confirm') }}</span>
                   </button>
                 </div>
               </div>
@@ -239,6 +387,7 @@ defineExpose({
                   ></span>
                     <input
                       v-if="editingSessionId === session.id"
+                      ref="sessionRenameInputRef"
                       v-model="editingTitle"
                       class="session-title-input"
                       maxlength="30"
@@ -248,7 +397,7 @@ defineExpose({
                       @blur="submitRenameSession(session.id)"
                     />
                     <span v-else class="session-title">{{ session.title }}</span>
-                                    <button class="rename-btn" @click="startRenameSession(session, $event)" :title="t('sidebar.rename')">
+                                    <button class="rename-btn" @click="handleStartRenameSession(session, $event)" :title="t('sidebar.rename')">
                       <svg viewBox="0 0 24 24" width="11" height="11" stroke="currentColor" stroke-width="2" fill="none">
                         <path d="M12 20h9"></path>
                         <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z"></path>
@@ -304,6 +453,7 @@ defineExpose({
                 ></span>
                 <input
                   v-if="editingSessionId === session.id"
+                  ref="sessionRenameInputRef"
                   v-model="editingTitle"
                   class="session-title-input"
                   maxlength="30"
@@ -313,7 +463,7 @@ defineExpose({
                   @blur="submitRenameSession(session.id)"
                 />
                 <span v-else class="session-title">{{ session.title }}</span>
-                              <button class="rename-btn" @click="startRenameSession(session, $event)" :title="t('sidebar.rename')">
+                              <button class="rename-btn" @click="handleStartRenameSession(session, $event)" :title="t('sidebar.rename')">
                   <svg viewBox="0 0 24 24" width="11" height="11" stroke="currentColor" stroke-width="2" fill="none">
                     <path d="M12 20h9"></path>
                     <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z"></path>
@@ -355,6 +505,73 @@ defineExpose({
     <GitHubCloneModal
       :open="showCloneModal"
       @close="showCloneModal = false"
+    />
+
+    <!-- 项目行「···」上下文浮动菜单：经 Teleport 挂载到 body，避免被侧栏滚动容器与双层吸顶裁切 -->
+    <Teleport to="body">
+      <div
+        v-if="activeProjectMenu"
+        ref="projectMenuEl"
+        class="project-context-menu"
+        role="menu"
+        :style="{ top: `${activeProjectMenu.top}px`, left: `${activeProjectMenu.left}px` }"
+      >
+        <button
+          type="button"
+          class="project-menu-item"
+          :class="{ active: isGitActiveProject(activeProjectMenu.project) }"
+          role="menuitem"
+          :title="t('sidebar.openProjectGit')"
+          @click="triggerMenuOpenGit"
+        >
+          <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="6" y1="3" x2="6" y2="15"></line>
+            <circle cx="18" cy="6" r="3"></circle>
+            <circle cx="6" cy="18" r="3"></circle>
+            <path d="M18 9a9 9 0 0 1-9 9"></path>
+          </svg>
+          <span>{{ t('sidebar.openProjectGitShort') }}</span>
+        </button>
+        <button
+          type="button"
+          class="project-menu-item"
+          role="menuitem"
+          @click="triggerMenuRenameProject"
+        >
+          <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 20h9"></path>
+            <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z"></path>
+          </svg>
+          <span>{{ t('sidebar.renameProject') }}</span>
+        </button>
+        <div class="project-menu-divider" role="separator"></div>
+        <button
+          type="button"
+          class="project-menu-item danger"
+          role="menuitem"
+          :title="t('sidebar.deleteProjectHint')"
+          @click="triggerMenuCloseProject"
+        >
+          <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect width="20" height="5" x="2" y="3" rx="1"></rect>
+            <path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"></path>
+            <path d="M10 12h4"></path>
+          </svg>
+          <span>{{ t('sidebar.deleteProject') }}</span>
+        </button>
+      </div>
+    </Teleport>
+
+    <!-- 关闭项目二次确认弹窗：避免危险操作在窄侧栏内直接触发误删或撑爆行宽 -->
+    <ConfirmModal
+      :open="!!pendingCloseProject"
+      :title="t('sidebar.deleteProject')"
+      :message="t('sidebar.closeProjectConfirm', { name: pendingCloseProject?.name ?? '' })"
+      :confirm-text="t('sidebar.deleteProject')"
+      confirm-kind="danger"
+      :loading="closingProject"
+      @confirm="confirmCloseProject"
+      @cancel="cancelCloseProject"
     />
   </div>
 
@@ -576,7 +793,8 @@ body.dark-mode .project-header {
   cursor: pointer;
 }
 
-.project-header:not(.standalone-header):hover {
+.project-header:not(.standalone-header):hover,
+.project-header:not(.standalone-header).is-menu-open {
   background: var(--glass-bg-light);
   border-color: var(--glass-border-subtle);
   color: var(--text-main);
@@ -602,13 +820,17 @@ body.dark-mode .project-header {
 
 .project-name {
   flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .project-count {
+  flex-shrink: 0;
   font-size: 0.65rem;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   background: var(--glass-bg-light);
   color: var(--text-muted);
   padding: 1px 6px;
@@ -616,73 +838,111 @@ body.dark-mode .project-header {
   border: 1px solid var(--glass-border-subtle);
 }
 
-.project-git-btn,
-.project-rename-btn,
-.project-new-btn,
-.project-delete-btn {
+/* 悬停、菜单展开或重命名编辑态下隐藏数量徽标，将横向空间让给操作按钮或输入框 */
+.project-header:not(.standalone-header):hover .project-count,
+.project-header:not(.standalone-header).is-menu-open .project-count,
+.project-header:not(.standalone-header).is-editing .project-count {
   display: none;
+}
+
+.project-new-btn,
+.project-more-btn {
+  display: none;
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  padding: 0;
   background: var(--glass-bg-light);
   border: 1px solid var(--glass-border-subtle);
   color: var(--text-muted);
   cursor: pointer;
-  padding: 2px;
   border-radius: var(--radius-md);
   align-items: center;
   justify-content: center;
+  -webkit-app-region: no-drag;
   transition: all var(--transition-fast);
 }
 
-.project-header:not(.standalone-header):hover .project-git-btn,
-.project-header:not(.standalone-header):hover .project-rename-btn,
-.project-header:not(.standalone-header):hover .project-new-btn,
-.project-header:not(.standalone-header):hover .project-delete-btn {
+.project-header:not(.standalone-header):not(.is-editing):hover .project-new-btn,
+.project-header:not(.standalone-header):not(.is-editing):hover .project-more-btn,
+.project-header:not(.standalone-header):not(.is-editing).is-menu-open .project-new-btn,
+.project-header:not(.standalone-header):not(.is-editing).is-menu-open .project-more-btn {
   display: inline-flex;
-}
-
-/* 当前正在 Git 工作台查看该项目时，保持 Git 入口常显高亮以便左右视觉呼应 */
-.project-git-btn.active {
-  display: inline-flex;
-  color: var(--accent-blue);
-  background: color-mix(in srgb, var(--accent-blue) 12%, transparent);
-  border-color: color-mix(in srgb, var(--accent-blue) 35%, transparent);
-}
-
-.project-git-btn:hover {
-  color: var(--accent-blue);
-  background: color-mix(in srgb, var(--accent-blue) 12%, transparent);
-  border-color: color-mix(in srgb, var(--accent-blue) 35%, transparent);
-}
-
-.project-delete-btn.confirming {
-  display: inline-flex;
-  color: var(--accent-red);
-  background: color-mix(in srgb, var(--accent-red) 12%, transparent);
-  border-color: color-mix(in srgb, var(--accent-red) 25%, transparent);
-  gap: 3px;
-  padding: 1px 6px;
-  border-radius: var(--radius-md);
-  font-size: 0.65rem;
-  font-weight: 600;
-  line-height: 1;
-  height: 17px;
-  box-sizing: border-box;
-}
-
-.project-delete-btn.confirming:hover {
-  background: color-mix(in srgb, var(--accent-red) 20%, transparent);
-  border-color: color-mix(in srgb, var(--accent-red) 35%, transparent);
-}
-
-.confirm-label {
-  white-space: nowrap;
-  line-height: 1;
 }
 
 .project-new-btn:hover,
-.project-delete-btn:not(.confirming):hover {
+.project-more-btn:hover,
+.project-more-btn.open {
   color: var(--text-main);
   background: color-mix(in srgb, var(--text-muted) 14%, transparent);
-  border-color: color-mix(in srgb, var(--text-muted) 22%, transparent);
+  border-color: color-mix(in srgb, var(--text-muted) 24%, transparent);
+}
+
+/* 项目行「···」定位浮层菜单：视觉与 GitLogTab 分支上下文菜单保持一致 */
+.project-context-menu {
+  position: fixed;
+  z-index: 1200;
+  width: 172px;
+  padding: 5px;
+  border-radius: 9px;
+  background: var(--surface-overlay);
+  border: 1px solid var(--border-color);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.project-menu-item {
+  width: 100%;
+  padding: 6px 9px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 0.77rem;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.project-menu-item svg {
+  flex-shrink: 0;
+  opacity: 0.82;
+}
+
+.project-menu-item span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.project-menu-item:hover {
+  background: var(--surface-1);
+}
+
+.project-menu-item.active {
+  color: var(--accent-blue);
+}
+
+.project-menu-item.danger {
+  color: var(--accent-red);
+}
+
+.project-menu-item.danger:hover {
+  background: color-mix(in srgb, var(--accent-red) 10%, transparent);
+}
+
+.project-menu-divider {
+  height: 1px;
+  margin: 3px 4px;
+  background: var(--glass-border-subtle);
 }
 
 .project-session-list {
