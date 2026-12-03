@@ -195,14 +195,12 @@ impl PipelineState {
                 let initial_guide = current_project_id
                     .as_deref()
                     .and_then(crate::core::session::project_knowledge::read_project_guide);
-                *cache = Some(
-                    crate::core::agent::prompts::get_system_prompt_with_project(
-                        &current_audience,
-                        &current_work_mode,
-                        request_workspace.as_deref(),
-                        initial_guide.as_deref(),
-                    ),
-                );
+                *cache = Some(crate::core::agent::prompts::get_system_prompt_with_project(
+                    &current_audience,
+                    &current_work_mode,
+                    request_workspace.as_deref(),
+                    initial_guide.as_deref(),
+                ));
                 drop(cache);
                 *ctx.injected_project_guide.lock().await = initial_guide;
                 ctx.system_prompt_cache
@@ -352,8 +350,7 @@ impl PipelineState {
         let project_guide_notice = {
             let project_id = self.ctx.project_id.lock().await.clone();
             if let Some(pid) = project_id.as_deref() {
-                let latest_guide =
-                    crate::core::session::project_knowledge::read_project_guide(pid);
+                let latest_guide = crate::core::session::project_knowledge::read_project_guide(pid);
                 let mut baseline = self.ctx.injected_project_guide.lock().await;
                 if let Some(diff_block) =
                     crate::core::session::project_knowledge::build_project_guide_update_block(

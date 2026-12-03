@@ -82,7 +82,10 @@ pub fn upsert_task_group(groups: &mut Vec<TodoGroup>, tasks: &[Task]) {
         }
     }
 
-    match groups.iter_mut().find(|group| group.id == TASK_GRAPH_GROUP_ID) {
+    match groups
+        .iter_mut()
+        .find(|group| group.id == TASK_GRAPH_GROUP_ID)
+    {
         Some(group) => group.items = items,
         None => groups.push(TodoGroup {
             id: TASK_GRAPH_GROUP_ID.to_string(),

@@ -911,7 +911,9 @@ mod write_guard_tests {
             "规划模式的按需工具目录应暴露只读探索子代理 RunSubagent"
         );
         assert!(
-            !plan_list.iter().any(|(n, _)| n == "RunSubagentsSequentially"),
+            !plan_list
+                .iter()
+                .any(|(n, _)| n == "RunSubagentsSequentially"),
             "规划模式的按需工具目录不得出现批量写调度器 RunSubagentsSequentially"
         );
         let edit_list = framework::tool_search::get_deferred_tool_list(

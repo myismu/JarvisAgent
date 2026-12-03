@@ -32,6 +32,7 @@ use crate::infra::types::models::{Content, ContentBlock, Message};
 
 use super::context::{
     augment_initial_prompt, build_subagent_system_prompt, extract_subagent_context,
+    SubagentPromptInput,
 };
 use super::guards::{
     budget_touch, build_loop_limit_stop_message, cancel_requested, check_subagent_budget,
@@ -150,16 +151,16 @@ pub async fn run_subagent(params: SubagentRunParams) -> (String, u64, u64) {
     for name in project_skill_names {
         activations.insert(name, true);
     }
-    let system_prompt = build_subagent_system_prompt(
-        &cwd,
-        ws_str.as_deref(),
-        project_guide.as_deref(),
+    let system_prompt = build_subagent_system_prompt(&SubagentPromptInput {
+        cwd: &cwd,
+        ws_str: ws_str.as_deref(),
+        project_guide: project_guide.as_deref(),
         agent,
-        skills.as_deref(),
-        &all_skills,
-        &activations,
-        &filter,
-    );
+        requested_skills: skills.as_deref(),
+        all_skills: &all_skills,
+        activations: &activations,
+        filter: &filter,
+    });
 
     let subagent_context = extract_subagent_context(&app, &session_id, &ws).await;
     let augmented_prompt = augment_initial_prompt(&subagent_context, &prompt);

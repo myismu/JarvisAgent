@@ -22,7 +22,7 @@ use crate::infra::types::models::{Content, ContentBlock, Message, Skill};
 use super::context::{
     augment_initial_prompt, build_subagent_system_prompt, extract_latest_assistant_conclusion,
     extract_tool_entries_from_messages, is_dedup_target, summarize_tool_input,
-    summarize_tool_result,
+    summarize_tool_result, SubagentPromptInput,
 };
 use super::guards::{
     build_loop_limit_stop_message, extract_partial_tool_results, format_budget_timeout_message,
@@ -180,16 +180,16 @@ fn build_system_prompt_respects_skill_activations_and_load_skill_filter() {
 
     // LoadSkill 开启：只注入已激活技能，排除已停用技能，同时继承项目核心规范
     let allow_all = ToolFilter::allow_all();
-    let prompt = build_subagent_system_prompt(
-        "e:/repo",
-        Some("e:/repo"),
-        Some("## 开发硬规范\n- 前端样式统一写入 src/styles/tokens.css"),
+    let prompt = build_subagent_system_prompt(&SubagentPromptInput {
+        cwd: "e:/repo",
+        ws_str: Some("e:/repo"),
+        project_guide: Some("## 开发硬规范\n- 前端样式统一写入 src/styles/tokens.css"),
         agent,
-        Some(&requested),
-        &skills,
-        &activations,
-        &allow_all,
-    );
+        requested_skills: Some(&requested),
+        all_skills: &skills,
+        activations: &activations,
+        filter: &allow_all,
+    });
     assert!(prompt.contains("[Available skills]"));
     assert!(prompt.contains("rust-refactor"));
     assert!(!prompt.contains("disabled-skill"));
@@ -200,16 +200,16 @@ fn build_system_prompt_respects_skill_activations_and_load_skill_filter() {
     let mut disabled_tools = HashMap::new();
     disabled_tools.insert("LoadSkill".to_string(), false);
     let filter_without_load_skill = ToolFilter::from_states(&disabled_tools);
-    let prompt_no_skill = build_subagent_system_prompt(
-        "e:/repo",
-        Some("e:/repo"),
-        None,
+    let prompt_no_skill = build_subagent_system_prompt(&SubagentPromptInput {
+        cwd: "e:/repo",
+        ws_str: Some("e:/repo"),
+        project_guide: None,
         agent,
-        Some(&requested),
-        &skills,
-        &activations,
-        &filter_without_load_skill,
-    );
+        requested_skills: Some(&requested),
+        all_skills: &skills,
+        activations: &activations,
+        filter: &filter_without_load_skill,
+    });
     assert!(!prompt_no_skill.contains("[Available skills]"));
 }
 

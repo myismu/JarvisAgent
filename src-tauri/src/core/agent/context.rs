@@ -107,7 +107,10 @@ pub fn build_dynamic_context_with_project_notice(
         ctx.push_str("\n</user_profile>\n");
     }
 
-    if let Some(notice) = project_guide_notice.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(notice) = project_guide_notice
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         ctx.push_str(notice);
         ctx.push('\n');
     }

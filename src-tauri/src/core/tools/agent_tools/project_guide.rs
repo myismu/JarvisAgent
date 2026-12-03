@@ -13,9 +13,9 @@ use tauri::Manager;
 
 use crate::core::runtime::{effective_project_id, SessionManager};
 use crate::core::session::project_knowledge::{
-    delete_project_skill, extract_guide_section, load_project_skills, read_project_guide as load_guide,
-    save_project_skill as persist_skill, update_project_guide_section, write_project_guide,
-    PROJECT_GUIDE_MAX_CHARS,
+    delete_project_skill, extract_guide_section, load_project_skills,
+    read_project_guide as load_guide, save_project_skill as persist_skill,
+    update_project_guide_section, write_project_guide, PROJECT_GUIDE_MAX_CHARS,
 };
 use crate::core::tools::framework;
 
@@ -161,10 +161,9 @@ pub async fn save_project_skill(
             }
         }
         "delete" => match delete_project_skill(&project_id, name) {
-            Ok(true) => framework::ToolCallResult::ok(format!(
-                "已删除项目专属技能 '{}'。",
-                name.trim()
-            )),
+            Ok(true) => {
+                framework::ToolCallResult::ok(format!("已删除项目专属技能 '{}'。", name.trim()))
+            }
             Ok(false) => framework::ToolCallResult::ok(format!(
                 "项目专属技能 '{}' 不存在，无需删除。",
                 name.trim()

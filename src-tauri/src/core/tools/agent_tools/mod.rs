@@ -93,8 +93,7 @@ pub async fn get_tool_catalog(
 
     if load_skill_available {
         let project_id = crate::core::runtime::effective_project_id(app, session_id).await;
-        let (skills, project_skill_names) =
-            super::load_skills_for_project(project_id.as_deref());
+        let (skills, project_skill_names) = super::load_skills_for_project(project_id.as_deref());
         let activations = crate::infra::config::app_config::get_all_skill_activations();
         let mut project_active: Vec<String> = Vec::new();
         let mut global_active: Vec<String> = Vec::new();

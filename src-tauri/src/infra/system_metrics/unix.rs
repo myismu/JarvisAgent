@@ -45,7 +45,10 @@ fn read_linux_host_memory() -> Result<HostMemoryInfo, String> {
     }
 
     let total_bytes = total_kb.saturating_mul(1024);
-    let available_bytes = avail_kb.unwrap_or(free_kb).saturating_mul(1024).min(total_bytes);
+    let available_bytes = avail_kb
+        .unwrap_or(free_kb)
+        .saturating_mul(1024)
+        .min(total_bytes);
     let used_bytes = total_bytes.saturating_sub(available_bytes);
 
     Ok(HostMemoryInfo {
@@ -66,8 +69,7 @@ fn parse_meminfo_kb(rest: &str) -> u64 {
 #[cfg(target_os = "linux")]
 fn read_linux_processes() -> Result<(Vec<OsProcessMemory>, bool), String> {
     let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as u64;
-    let entries =
-        std::fs::read_dir("/proc").map_err(|e| format!("遍历 /proc 目录失败: {}", e))?;
+    let entries = std::fs::read_dir("/proc").map_err(|e| format!("遍历 /proc 目录失败: {}", e))?;
     let mut out = Vec::with_capacity(128);
     let mut any_pss = false;
 
@@ -122,7 +124,10 @@ fn parse_linux_proc_stat(stat: &str) -> Option<(String, u32, u64)> {
     let fields: Vec<&str> = after.split_whitespace().collect();
     // fields[0]=state, fields[1]=ppid, fields[21]=rss(第 24 列)
     let ppid = fields.get(1)?.parse::<u32>().ok()?;
-    let rss_pages = fields.get(21).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let rss_pages = fields
+        .get(21)
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
     Some((name, ppid, rss_pages))
 }
 

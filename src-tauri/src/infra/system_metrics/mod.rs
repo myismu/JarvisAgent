@@ -82,10 +82,7 @@ mod tests {
     #[test]
     fn capture_snapshot_includes_current_process_and_host_memory() {
         let snapshot = capture_os_memory_snapshot().expect("原生内存快照采集不应失败");
-        assert!(
-            snapshot.host.total_bytes > 0,
-            "宿主机总物理内存应大于 0"
-        );
+        assert!(snapshot.host.total_bytes > 0, "宿主机总物理内存应大于 0");
         assert!(
             snapshot.host.used_bytes <= snapshot.host.total_bytes,
             "已用内存不应超过总物理内存"

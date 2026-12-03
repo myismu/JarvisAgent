@@ -151,7 +151,8 @@ pub fn aggregate_memory_snapshot(
     input: &MemoryAggregationInput,
 ) -> AppMemorySnapshot {
     // 建索引：pid -> 进程快照，ppid -> 直接子进程列表
-    let mut proc_by_pid: HashMap<u32, &OsProcessMemory> = HashMap::with_capacity(os.processes.len());
+    let mut proc_by_pid: HashMap<u32, &OsProcessMemory> =
+        HashMap::with_capacity(os.processes.len());
     let mut children_by_ppid: HashMap<u32, Vec<u32>> = HashMap::with_capacity(os.processes.len());
     for p in &os.processes {
         proc_by_pid.insert(p.pid, p);
@@ -213,7 +214,8 @@ pub fn aggregate_memory_snapshot(
     let idle_mcp_count = input.mcp_seeds.iter().filter(|s| s.idle).count() as u32;
 
     // 4. 后台任务与 Git 克隆进程树
-    let mut bg_roots: Vec<u32> = Vec::with_capacity(input.background_pids.len() + input.clone_pids.len());
+    let mut bg_roots: Vec<u32> =
+        Vec::with_capacity(input.background_pids.len() + input.clone_pids.len());
     bg_roots.extend_from_slice(&input.background_pids);
     bg_roots.extend_from_slice(&input.clone_pids);
     let (mut bg_bytes, mut bg_count) =

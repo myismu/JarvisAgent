@@ -1186,7 +1186,11 @@ mod tests {
     #[test]
     fn rust_analyzer_init_options_applies_memory_tuning_for_standard_crate() {
         let tmp = tempfile::TempDir::new().unwrap();
-        std::fs::write(tmp.path().join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
+        std::fs::write(
+            tmp.path().join("Cargo.toml"),
+            "[package]\nname = \"demo\"\n",
+        )
+        .unwrap();
 
         let opts = build_rust_analyzer_init_options(tmp.path());
         assert_eq!(opts["cachePriming"]["enable"], json!(false));

@@ -168,7 +168,9 @@ pub async fn dismiss_todo_group(
     let sid = session_id.trim();
     let gid = group_id.trim();
     if sid.is_empty() || gid.is_empty() {
-        return Err(CommandError::invalid_input("会话 ID 与待办分组 ID 不能为空"));
+        return Err(CommandError::invalid_input(
+            "会话 ID 与待办分组 ID 不能为空",
+        ));
     }
 
     let ctx = session_manager.get_or_create(sid).await;

@@ -180,15 +180,17 @@ pub async fn reclaim_idle_memory(
         result.stopped_mcp_count = mcp_state.0.stop_idle_now().await as u32;
     }
 
-    if matches!(target, MemoryReclaimTarget::Cache | MemoryReclaimTarget::All) {
+    if matches!(
+        target,
+        MemoryReclaimTarget::Cache | MemoryReclaimTarget::All
+    ) {
         let active_session_id = tokio::task::spawn_blocking(session::get_last_active_session_id)
             .await
             .ok()
             .flatten();
         let protect_sid = active_session_id.as_deref();
-        result.evicted_session_count = session_manager
-            .evict_idle_sessions_now(protect_sid)
-            .await as u32;
+        result.evicted_session_count =
+            session_manager.evict_idle_sessions_now(protect_sid).await as u32;
         result.evicted_snapshot_count = {
             let guard = snapshot_registry.0.read().await;
             guard.evict_idle_now(protect_sid).await as u32

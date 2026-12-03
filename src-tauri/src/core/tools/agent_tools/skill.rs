@@ -51,7 +51,11 @@ pub async fn load_skill(
                     skill_name
                 ));
             }
-            let scope_attr = if is_project_skill { "project" } else { "global" };
+            let scope_attr = if is_project_skill {
+                "project"
+            } else {
+                "global"
+            };
             framework::ToolCallResult::ok(format!(
                 "<skill name=\"{}\" scope=\"{}\">\n{}\n</skill>",
                 skill.name, scope_attr, skill.body
