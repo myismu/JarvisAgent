@@ -183,20 +183,36 @@ impl PipelineState {
         // 设置里的默认现在只决定"新会话的初始值"这一个用途）。
         let current_work_mode = ctx.agent_work_mode.lock().await.clone();
         let current_audience = ctx.agent_audience.lock().await.clone();
+        let current_project_id = ctx.project_id.lock().await.clone();
         // system 提示词：**会话级缓存，get_or_assemble**。
-        // 提示词磁盘化后（data/prompts/ 用户可覆盖），如果不缓存，用户改了 md 文件
-        // 后同一会话的下一个 turn 会重组 system → 缓存前缀整体失效。
-        // 缓存住 = 会话内字节恒定从"约定"升级为"代码保证"，改动只对新会话生效。
+        // 提示词磁盘化后（data/prompts/ 与 data/projects/<id>/PROJECT.md），如果不缓存，
+        // 改动文件后同一会话的下一个 turn 会重组 system → 缓存前缀整体失效。
+        // 首次组装时同时把当前 PROJECT.md 快照记进 `ctx.injected_project_guide`，
+        // 后续轮次仅在磁盘规范实际变化时通过尾部 `<project_guide_update>` 追加 Diff。
         let system_prompt = {
             let mut cache = ctx.system_prompt_cache.lock().await;
             if cache.is_none() {
-                *cache = Some(crate::core::agent::prompts::get_system_prompt(
-                    &current_audience,
-                    &current_work_mode,
-                    request_workspace.as_deref(),
-                ));
+                let initial_guide = current_project_id
+                    .as_deref()
+                    .and_then(crate::core::session::project_knowledge::read_project_guide);
+                *cache = Some(
+                    crate::core::agent::prompts::get_system_prompt_with_project(
+                        &current_audience,
+                        &current_work_mode,
+                        request_workspace.as_deref(),
+                        initial_guide.as_deref(),
+                    ),
+                );
+                drop(cache);
+                *ctx.injected_project_guide.lock().await = initial_guide;
+                ctx.system_prompt_cache
+                    .lock()
+                    .await
+                    .clone()
+                    .expect("just populated")
+            } else {
+                cache.clone().expect("cache is Some")
             }
-            cache.clone().expect("just populated")
         };
 
         // 步骤 6.4：取本会话的工具开关快照
@@ -329,13 +345,46 @@ impl PipelineState {
                 &current_mode,
                 &self.tool_filter,
             );
-        self.dynamic_context_str = build_dynamic_context(
-            &self.detected_intent,
-            &self.request_workspace,
-            &self.capabilities,
-            &current_mode,
-            snapshot_seq,
-        );
+        // 项目规范动态同步（保缓存）：
+        // - 若项目已绑定且本会话中途 PROJECT.md 发生变动 → 追加 `<project_guide_update>` Diff 块并推进基线；
+        // - 若项目已绑定但尚无任何 PROJECT.md → 仅附一行轻量缺省标记，供模型在首次完成项目落地时提议沉淀；
+        // - 否则为 None（零额外 token）。
+        let project_guide_notice = {
+            let project_id = self.ctx.project_id.lock().await.clone();
+            if let Some(pid) = project_id.as_deref() {
+                let latest_guide =
+                    crate::core::session::project_knowledge::read_project_guide(pid);
+                let mut baseline = self.ctx.injected_project_guide.lock().await;
+                if let Some(diff_block) =
+                    crate::core::session::project_knowledge::build_project_guide_update_block(
+                        baseline.as_deref(),
+                        latest_guide.as_deref(),
+                    )
+                {
+                    *baseline = latest_guide;
+                    Some(diff_block)
+                } else if latest_guide.is_none() {
+                    Some(
+                        "<project_guide status=\"missing\" />\n本项目尚未沉淀核心开发规范文档（PROJECT.md）。"
+                            .to_string(),
+                    )
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
+        self.dynamic_context_str =
+            crate::core::agent::context::build_dynamic_context_with_project_notice(
+                &self.detected_intent,
+                &self.request_workspace,
+                &self.capabilities,
+                &current_mode,
+                snapshot_seq,
+                project_guide_notice.as_deref(),
+            );
 
         // 步骤 2：准备用户消息的短版预览（给 UI 展示）
         self.user_msg_preview = if self.msg.chars().count() > 50 {

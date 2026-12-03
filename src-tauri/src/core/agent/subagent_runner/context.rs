@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use tauri::Manager;
 
-use crate::core::agent::prompts::get_subagent_system_prompt;
+use crate::core::agent::prompts::get_subagent_system_prompt_with_project;
 use crate::core::runtime::SessionManager;
 use crate::core::tools::file_tools::generate_repo_map;
 use crate::core::tools::framework::agent_registry::AgentDefinition;
@@ -279,13 +279,14 @@ pub(super) fn extract_latest_assistant_conclusion(
 pub(super) fn build_subagent_system_prompt(
     cwd: &str,
     ws_str: Option<&str>,
+    project_guide: Option<&str>,
     agent: &AgentDefinition,
     requested_skills: Option<&[String]>,
     all_skills: &[Skill],
     activations: &HashMap<String, bool>,
     filter: &ToolFilter,
 ) -> String {
-    let mut system_prompt = get_subagent_system_prompt(cwd, ws_str);
+    let mut system_prompt = get_subagent_system_prompt_with_project(cwd, ws_str, project_guide);
     system_prompt.push_str(&format!(
         "\n\n[Subagent type]\n- type: {}\n- when to use: {}\n\n[Role instructions]\n{}\n\n[Tool boundary]\nOnly use the tools provided in this run. Do not attempt to call parent-control tools such as RunSubagent, RunSubagentsSequentially, UpdateTodos, CompactConversation, or ConsolidateMemory.",
         agent.agent_role, agent.when_to_use, agent.system_prompt

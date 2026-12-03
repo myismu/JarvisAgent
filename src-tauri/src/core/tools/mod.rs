@@ -58,33 +58,45 @@ pub use framework::tool_search::{
     DeferredToolSearchEntry,
 };
 
-/// 递归扫描 skills 目录，解析所有 SKILL.md 文件
+/// 递归扫描全局 skills 目录，解析所有 SKILL.md 文件
 ///
 /// 从项目根目录的 `skills/` 文件夹加载（与 `data/` 同级）。
 pub fn load_all_skills() -> Vec<Skill> {
-    let mut skills = Vec::new();
     let data_dir = get_agent_home();
     // skills 目录与 data 目录同级，位于项目根目录
     let skills_dir = data_dir.parent().unwrap_or(data_dir).join("skills");
+    crate::core::session::project_knowledge::scan_skills_in_dir(&skills_dir)
+}
 
-    fn scan_skills(dir: &Path, skills: &mut Vec<Skill>) {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    scan_skills(&path, skills);
-                } else if path.file_name().unwrap_or_default() == "SKILL.md" {
-                    if let Ok(content) = std::fs::read_to_string(&path) {
-                        if let Some(skill) = parse_skill(&content, &path) {
-                            skills.push(skill);
-                        }
-                    }
-                }
-            }
-        }
+/// 合并加载「全局技能 + 当前项目专属技能」（同名时项目级覆盖全局级）。
+///
+/// 返回 `(合并后的技能列表, 项目专属技能名集合)`：
+/// 调用方可据此区分哪些技能属于项目专属（项目专属技能默认激活，且在目录中可标出归属）。
+pub fn load_skills_for_project(
+    project_id: Option<&str>,
+) -> (Vec<Skill>, std::collections::HashSet<String>) {
+    let global_skills = load_all_skills();
+    let project_skills = project_id
+        .map(crate::core::session::project_knowledge::load_project_skills)
+        .unwrap_or_default();
+    merge_scoped_skills(global_skills, project_skills)
+}
+
+/// 纯函数：按作用域合并全局技能与项目专属技能（同名项目级覆盖全局级，按名称排序）。
+pub fn merge_scoped_skills(
+    global_skills: Vec<Skill>,
+    project_skills: Vec<Skill>,
+) -> (Vec<Skill>, std::collections::HashSet<String>) {
+    let mut project_names = std::collections::HashSet::new();
+    let mut by_name: std::collections::BTreeMap<String, Skill> = std::collections::BTreeMap::new();
+    for skill in global_skills {
+        by_name.insert(skill.name.clone(), skill);
     }
-    scan_skills(&skills_dir, &mut skills);
-    skills
+    for skill in project_skills {
+        project_names.insert(skill.name.clone());
+        by_name.insert(skill.name.clone(), skill);
+    }
+    (by_name.into_values().collect(), project_names)
 }
 
 /// 解析 SKILL.md 的 YAML frontmatter（name/description）和正文
@@ -547,6 +559,9 @@ pub async fn dispatch_core_tool(
         "ConsolidateMemory" => agent_tools::consolidate_memory(app, input, session_id).await,
         "ReadMemory" => agent_tools::read_memory(app, input, session_id).await,
         "UpdateMemory" => agent_tools::update_memory(app, input, session_id).await,
+        "ReadProjectGuide" => agent_tools::read_project_guide(app, input, session_id).await,
+        "SaveProjectGuide" => agent_tools::save_project_guide(app, input, session_id).await,
+        "SaveProjectSkill" => agent_tools::save_project_skill(app, input, session_id).await,
 
         // 任务调度器 — 同步等待所有任务完成，实时推送进度到前端
         "RunSubagentsSequentially" => {
@@ -908,5 +923,46 @@ mod write_guard_tests {
             edit_list.iter().any(|(n, _)| n == "RunSubagent"),
             "编辑模式的按需工具目录里必须有 RunSubagent"
         );
+    }
+
+    #[test]
+    fn merge_scoped_skills_prefers_project_skill_on_name_collision() {
+        let global = vec![
+            Skill {
+                name: "code-review".to_string(),
+                description: "全局审查".to_string(),
+                body: "global body".to_string(),
+                path: "/global/code-review/SKILL.md".to_string(),
+            },
+            Skill {
+                name: "pdf".to_string(),
+                description: "全局 PDF".to_string(),
+                body: "pdf body".to_string(),
+                path: "/global/pdf/SKILL.md".to_string(),
+            },
+        ];
+        let project = vec![
+            Skill {
+                name: "code-review".to_string(),
+                description: "本项目定制审查".to_string(),
+                body: "project body".to_string(),
+                path: "/project/code-review/SKILL.md".to_string(),
+            },
+            Skill {
+                name: "project-release-flow".to_string(),
+                description: "本项目发布流程".to_string(),
+                body: "release body".to_string(),
+                path: "/project/project-release-flow/SKILL.md".to_string(),
+            },
+        ];
+
+        let (merged, project_names) = merge_scoped_skills(global, project);
+        assert_eq!(merged.len(), 3);
+        assert!(project_names.contains("code-review"));
+        assert!(project_names.contains("project-release-flow"));
+        assert!(!project_names.contains("pdf"));
+
+        let review = merged.iter().find(|s| s.name == "code-review").unwrap();
+        assert_eq!(review.body, "project body", "同名技能应由项目级覆盖全局级");
     }
 }

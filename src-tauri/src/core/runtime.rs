@@ -251,6 +251,14 @@ pub struct SessionContext {
     /// 下一个 turn 会重组 system → 缓存前缀整体失效（约 1.5k token 全量重算）。
     /// 有了它，"改动只对新会话生效"从文档约定升级为代码保证。
     pub system_prompt_cache: Mutex<Option<String>>,
+    /// 当前会话绑定的项目标识（来自 `sessions.project_id`，非项目会话为 `None`）。
+    /// 用于定位 `<agent_home>/projects/<project_id>/` 下的项目核心规范与项目专属技能。
+    pub project_id: Mutex<Option<String>>,
+    /// 本会话最近一次注入给模型的项目核心规范（`PROJECT.md`）基线原文。
+    ///
+    /// 用于在后续轮次检测规范是否发生 A→B 变动：未变时零额外注入（100% 命中前缀缓存）；
+    /// 变动时基于本基线计算 Unified Diff，走尾部 `<project_guide_update>` 追加而不破坏旧前缀。
+    pub injected_project_guide: Mutex<Option<String>>,
     /// 本会话的**工具开关快照**（用户在设置里启停工具的结果）。
     ///
     /// `None` = 尚未快照；首次要用时从 `app-config.json` 读一次并固化，
@@ -308,9 +316,16 @@ impl SessionContext {
             session_allowances: Mutex::new(Vec::new()),
             agent_read_only: Mutex::new(false),
             system_prompt_cache: Mutex::new(None),
+            project_id: Mutex::new(None),
+            injected_project_guide: Mutex::new(None),
             tool_filter: Mutex::new(None),
             run_wait_intervals: StdMutex::new(Vec::new()),
         }
+    }
+
+    /// 清空会话级 system 提示词缓存（上下文压缩后调用，借前缀重建顺手收编最新项目规范）。
+    pub async fn invalidate_system_prompt_cache(&self) {
+        *self.system_prompt_cache.lock().await = None;
     }
 
     /// 读取会话级上下文窗口上限覆盖（None = 跟随模型注册表最大值）
@@ -615,6 +630,7 @@ struct SessionBootstrapData {
     work_mode: String,
     approval_mode: String,
     audience: String,
+    project_id: Option<String>,
     workspace: Option<std::path::PathBuf>,
     thinking_mode: bool,
     max_context_tokens_override: Option<u32>,
@@ -687,13 +703,13 @@ fn load_session_bootstrap(session_id: &str) -> SessionBootstrapData {
         thinking_effort_override = runtime_prefs.thinking_effort_override;
     }
 
-    let (workspace, thinking_mode) = if let Some(meta) = meta {
+    let (project_id, workspace, thinking_mode) = if let Some(meta) = meta {
         let ws = meta.working_directory.map(|ws| {
             std::path::PathBuf::from(crate::core::session::strip_extended_path_prefix(&ws))
         });
-        (ws, meta.thinking_mode)
+        (meta.project_id, ws, meta.thinking_mode)
     } else {
-        (None, false)
+        (None, None, false)
     };
 
     // 4. 会话待办清单：普通待办组从 `session_todo_groups` 回填；调度任务组不在库里，
@@ -718,6 +734,7 @@ fn load_session_bootstrap(session_id: &str) -> SessionBootstrapData {
         work_mode,
         approval_mode,
         audience,
+        project_id,
         workspace,
         thinking_mode,
         max_context_tokens_override,
@@ -1054,6 +1071,7 @@ impl SessionManager {
                             work_mode: "edit".to_string(),
                             approval_mode: "request_approval".to_string(),
                             audience: "developer".to_string(),
+                            project_id: None,
                             workspace: None,
                             thinking_mode: false,
                             max_context_tokens_override: None,
@@ -1070,6 +1088,7 @@ impl SessionManager {
             if let Some(memory) = bootstrap.memory {
                 *ctx.memory.lock().await = memory;
             }
+            *ctx.project_id.lock().await = bootstrap.project_id;
             *ctx.workspace.lock().await = bootstrap.workspace.clone();
             *ctx.thinking_mode.lock().await = bootstrap.thinking_mode;
             ctx.set_context_window_override(bootstrap.max_context_tokens_override);
@@ -1140,6 +1159,15 @@ pub async fn effective_workspace(
     if let Some(manager) = app.try_state::<SessionManager>() {
         let ctx = manager.get_or_create(session_id).await;
         return ctx.workspace.lock().await.clone();
+    }
+    None
+}
+
+/// 查询当前会话绑定的项目标识（`None` 表示非项目会话）。
+pub async fn effective_project_id(app: &tauri::AppHandle, session_id: &str) -> Option<String> {
+    if let Some(manager) = app.try_state::<SessionManager>() {
+        let ctx = manager.get_or_create(session_id).await;
+        return ctx.project_id.lock().await.clone();
     }
     None
 }

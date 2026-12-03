@@ -146,6 +146,7 @@ pub async fn create_session(
     let meta = session::create_session(project_id);
 
     let ctx = session_manager.get_or_create(&meta.id).await;
+    *ctx.project_id.lock().await = meta.project_id.clone();
     *ctx.workspace.lock().await = meta
         .working_directory
         .clone()

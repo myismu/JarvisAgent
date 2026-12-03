@@ -349,6 +349,9 @@ impl ToolRegistry {
                         | "GetTodos"
                         | "CompactConversation"
                         | "ConsolidateMemory"
+                        // 项目级规范与专属技能写入（仅主 Agent 可维护，子代理只读继承）
+                        | "SaveProjectGuide"
+                        | "SaveProjectSkill"
                         // 后台任务检查（启动入口已并入 RunCommand；子代理的后台禁令
                         // 由 tools::subagent_background_block_message 在分发层按入参拦截）
                         | "CheckBackgroundCommand"

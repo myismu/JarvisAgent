@@ -436,6 +436,9 @@ pub async fn compact_session_memory(
     memory.message_ids = ids;
     let cloned = memory.clone();
     drop(memory);
+    // 手动压缩清空前缀缓存后，顺手重置 system_prompt 缓存，下轮自动收编最新版项目规范
+    ctx.invalidate_system_prompt_cache().await;
+    *ctx.injected_project_guide.lock().await = None;
     drop(ctx);
 
     let _ = session::save_session(session_id, &cloned, None);

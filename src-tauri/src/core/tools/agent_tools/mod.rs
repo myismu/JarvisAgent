@@ -19,6 +19,7 @@ mod ask_user;
 mod compact;
 mod mcp_resource;
 mod memory;
+mod project_guide;
 mod session_image;
 mod skill;
 mod subagent;
@@ -34,6 +35,7 @@ pub use memory::{
     consolidate_memory, extract_profile, read_memory, update_memory, MEMORY_BUDGET_CHARS,
     MEMORY_CONSOLIDATE_THRESHOLD_CHARS, MEMORY_SECTIONS, PROFILE_SECTIONS,
 };
+pub use project_guide::{read_project_guide, save_project_guide, save_project_skill};
 pub use session_image::view_session_image;
 pub use skill::load_skill;
 pub use subagent::{run_subagent, SubagentRunParams};
@@ -90,17 +92,29 @@ pub async fn get_tool_catalog(
         .unwrap_or(false);
 
     if load_skill_available {
-        let skills = super::load_all_skills();
+        let project_id = crate::core::runtime::effective_project_id(app, session_id).await;
+        let (skills, project_skill_names) =
+            super::load_skills_for_project(project_id.as_deref());
         let activations = crate::infra::config::app_config::get_all_skill_activations();
-        let active_skills: Vec<String> = skills
-            .iter()
-            .filter(|s| activations.get(&s.name).copied().unwrap_or(true))
-            .map(|s| s.name.to_string())
-            .collect();
-        if !active_skills.is_empty() {
+        let mut project_active: Vec<String> = Vec::new();
+        let mut global_active: Vec<String> = Vec::new();
+        for s in skills {
+            if project_skill_names.contains(&s.name) {
+                project_active.push(s.name);
+            } else if activations.get(&s.name).copied().unwrap_or(true) {
+                global_active.push(s.name);
+            }
+        }
+        if !project_active.is_empty() {
             out.push_str(&format!(
-                "\n【可用技能】（通过 LoadSkill 加载）:\n- {}\n",
-                active_skills.join(", ")
+                "\n【本项目专属技能】（通过 LoadSkill 加载）:\n- {}\n",
+                project_active.join(", ")
+            ));
+        }
+        if !global_active.is_empty() {
+            out.push_str(&format!(
+                "\n【全局可用技能】（通过 LoadSkill 加载）:\n- {}\n",
+                global_active.join(", ")
             ));
         }
     }
@@ -257,6 +271,48 @@ crate::define_tools! {
             hint: "memory organize consolidate compact remember",
             schema_desc: "主动触发全局记忆整理：把当前记忆全文交给记忆整理者重写——合并同类项、删除过期与不合格条目、压缩冗余表述，不新增没有依据的事实。适合记忆出现重复/冗余，或结构损坏需要重建时使用。",
             category: "系统",
+            defer: true,
+        ),
+        crate::tool_def!(
+            "ReadProjectGuide",
+            desc: "读取当前项目的核心开发规范文档与专属技能清单",
+            hint: "project guide convention rules standard skill list read",
+            schema_desc: "读取当前绑定项目的核心开发规范文档（PROJECT.md，支持按二级小节读取）以及本项目已沉淀的专属技能清单。当你需要修改前查看原文，或用户询问本项目已有哪些规范与技能时调用。",
+            props: {
+                section: string => "可选：只读取指定二级标题小节（如「开发硬规范」「前后端数据契约」「测试与构建命令」「已废弃约定」），省略则返回全文",
+            },
+            category: "项目规范",
+            defer: true,
+            read_only: true,
+            concurrency_safe: true,
+        ),
+        crate::tool_def!(
+            "SaveProjectGuide",
+            desc: "保存或按小节更新当前项目的核心开发规范（PROJECT.md）",
+            hint: "project guide save convention standard architecture rules update",
+            schema_desc: "保存或更新当前绑定项目的核心开发规范文档（存储在应用受管目录，不污染目标代码仓库）。该文档会在后续新会话和子 Agent 启动时自动注入系统提示词，因此必须精炼高密度（上限 4000 字符），只放每次改代码都必须遵守的硬约定与索引；长篇细则/发布 SOP 请拆到 SaveProjectSkill。推荐二级小节：技术栈与目录职责、开发硬规范、前后端数据契约、测试与构建命令、已废弃约定、项目专属技能索引。当 A 规范演进为 B 规范时，用 update_section 更新目标小节并在「已废弃约定」留痕防止模型被存量老代码带偏。",
+            props: {
+                mode: string enum expr ["replace", "update_section"] => "写入模式：replace（整篇写入，适合首次沉淀或大重构）；update_section（按二级标题精准更新或追加某个小节，适合日常局部演进）",
+                section: string => "小节标题（mode=update_section 时必填，如「开发硬规范」「前后端数据契约」「已废弃约定」）",
+                content: string => "Markdown 正文内容（mode=replace 时为全文，mode=update_section 时为该小节正文，不要重复带 ## 标题行）",
+            },
+            required: ["mode", "content"],
+            category: "项目规范",
+            defer: true,
+        ),
+        crate::tool_def!(
+            "SaveProjectSkill",
+            desc: "为当前项目保存、更新或删除专属技能（样式体系/测试规范/发布流程等）",
+            hint: "project skill save release flow testing style convention delete",
+            schema_desc: "为当前绑定项目创建、更新或删除专属技能（SKILL.md，按 project_id 隔离存储在应用受管目录，不污染目标代码仓库）。适合沉淀篇幅较长、按场景按需加载的专题文档，如前端样式与组件规范、后端数据库迁移与测试规范、项目完整发布流程等。保存后建议在 SaveProjectGuide 的「项目专属技能索引」中登记一行索引。",
+            props: {
+                action: string enum expr ["save", "delete"] => "操作类型：save（新建或覆盖保存）或 delete（删除指定项目技能）",
+                name: string => "技能名称（必填，kebab-case 小写字母/数字/连字符，如 project-frontend-style、project-release-flow）",
+                description: string => "一句话用途说明（action=save 时必填，用于目录检索与模型按需判断）",
+                body: string => "技能 Markdown 正文（action=save 时必填，包含具体规则、文件路径约定、命令与检查清单）",
+            },
+            required: ["action", "name"],
+            category: "项目规范",
             defer: true,
         ),
         crate::tool_def!(

@@ -15,6 +15,7 @@ pub mod history_view;
 pub mod lifecycle;
 pub mod memory;
 pub mod naming;
+pub mod project_knowledge;
 pub mod repository;
 pub mod resource_repository;
 pub mod thinking;

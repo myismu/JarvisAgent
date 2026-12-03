@@ -178,11 +178,12 @@ fn build_system_prompt_respects_skill_activations_and_load_skill_filter() {
     activations.insert("rust-refactor".to_string(), true);
     activations.insert("disabled-skill".to_string(), false);
 
-    // LoadSkill 开启：只注入已激活技能，排除已停用技能
+    // LoadSkill 开启：只注入已激活技能，排除已停用技能，同时继承项目核心规范
     let allow_all = ToolFilter::allow_all();
     let prompt = build_subagent_system_prompt(
         "e:/repo",
         Some("e:/repo"),
+        Some("## 开发硬规范\n- 前端样式统一写入 src/styles/tokens.css"),
         agent,
         Some(&requested),
         &skills,
@@ -192,6 +193,8 @@ fn build_system_prompt_respects_skill_activations_and_load_skill_filter() {
     assert!(prompt.contains("[Available skills]"));
     assert!(prompt.contains("rust-refactor"));
     assert!(!prompt.contains("disabled-skill"));
+    assert!(prompt.contains("项目开发规范"));
+    assert!(prompt.contains("src/styles/tokens.css"));
 
     // 用户关闭 LoadSkill：整段 [Available skills] 必须省略，防止给出必失败的死指引
     let mut disabled_tools = HashMap::new();
@@ -200,6 +203,7 @@ fn build_system_prompt_respects_skill_activations_and_load_skill_filter() {
     let prompt_no_skill = build_subagent_system_prompt(
         "e:/repo",
         Some("e:/repo"),
+        None,
         agent,
         Some(&requested),
         &skills,

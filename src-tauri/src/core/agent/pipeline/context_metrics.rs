@@ -164,6 +164,7 @@ impl PipelineState {
             };
 
             // 无论压缩成功与否，本轮区间都必须原样拼回
+            let mut compacted_ok = false;
             match compact_result {
                 Err(e) => {
                     println!("[JARVIS] 自动压缩失败: {}，继续使用原始上下文", e);
@@ -175,6 +176,7 @@ impl PipelineState {
                     self.initial_msg_index = prefix_len;
                 }
                 Ok(usage) => {
+                    compacted_ok = true;
                     // 压缩成功：前缀已被压成「压缩请求 + 摘要」两条，
                     // 本轮区间原样拼回，本轮起点 = 压缩后的前缀长度。
                     //
@@ -247,7 +249,33 @@ impl PipelineState {
                     self.initial_msg_index = session.messages.len().saturating_sub(1);
                 }
             }
+            drop(session);
+
+            // 上下文压缩后旧前缀本就要重算：顺手把最新磁盘版项目规范收编进 system_prompt，
+            // 零额外缓存损失，并重置基线避免重复下发旧 Diff。
+            if compacted_ok {
+                self.refresh_system_prompt_after_compaction().await;
+            }
         }
+    }
+
+    /// 压缩完成后刷新 `system_prompt` 与项目规范基线（在释放 `memory` 锁后调用，避免交叉持锁）。
+    pub(super) async fn refresh_system_prompt_after_compaction(&mut self) {
+        let audience = self.ctx.agent_audience.lock().await.clone();
+        let work_mode = self.ctx.agent_work_mode.lock().await.clone();
+        let project_id = self.ctx.project_id.lock().await.clone();
+        let latest_guide = project_id
+            .as_deref()
+            .and_then(crate::core::session::project_knowledge::read_project_guide);
+        let refreshed = crate::core::agent::prompts::get_system_prompt_with_project(
+            &audience,
+            &work_mode,
+            self.request_workspace.as_deref(),
+            latest_guide.as_deref(),
+        );
+        *self.ctx.system_prompt_cache.lock().await = Some(refreshed.clone());
+        *self.ctx.injected_project_guide.lock().await = latest_guide;
+        self.system_prompt = refreshed;
     }
 
     /// 获取当前会话可用的工具定义（核心工具集，再按本会话的工具开关过滤）。

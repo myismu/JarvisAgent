@@ -653,6 +653,25 @@ fn personal_rule_from(body: &str) -> Option<PromptRule> {
     ))
 }
 
+/// 组装项目核心开发规范（P1 级别：与个人开发规范同级，低于 P0 安全纪律，高于默认风格建议）。
+///
+/// 供主 Agent 与子 Agent 共用，确保多代理协作遵守同一套项目硬约定；
+/// 同时声明增量更新优先级，配合 Append-Only 的 `<project_guide_update>` 实现零缓存雪崩热更新。
+fn project_guide_rule(body: Option<&str>) -> Option<PromptRule> {
+    let body = body?.trim();
+    if body.is_empty() {
+        return None;
+    }
+    Some(PromptRule::new(
+        PromptLevel::P1Important,
+        "项目开发规范",
+        format!(
+            "以下为当前绑定项目的核心开发规范（存储在应用受管目录的 PROJECT.md）。在不违反 P0 安全纪律的前提下，编码、样式、前后端契约、测试与发布均须遵循本节约定；若后续对话中出现 `<project_guide_update>` 更新块，以最新变更内容为准（其中 `-` 表示已废止的旧规范，`+` 表示新生效的规范）。\n\n{}",
+            body
+        ),
+    ))
+}
+
 // ── 组装入口 ──
 
 pub fn get_system_prompt(
@@ -660,12 +679,25 @@ pub fn get_system_prompt(
     work_mode: &str,
     workspace: Option<&std::path::Path>,
 ) -> String {
+    get_system_prompt_with_project(audience, work_mode, workspace, None)
+}
+
+pub fn get_system_prompt_with_project(
+    audience: &str,
+    work_mode: &str,
+    workspace: Option<&std::path::Path>,
+    project_guide: Option<&str>,
+) -> String {
     let mut rules: Vec<PromptRule> = Vec::new();
     rules.extend(base_rules(work_mode));
     rules.extend(audience_rules(audience));
     // 个人开发规范：用户显式指定的跨项目规则；没有配置时整段不注入。
     // P1（核心规范）——高于产品默认的风格建议与用户画像，低于 P0 安全纪律。
     if let Some(rule) = personal_rules_rule() {
+        rules.push(rule);
+    }
+    // 项目核心开发规范：按 project_id 隔离，会话内锁进 system_prompt_cache 保持前缀恒定。
+    if let Some(rule) = project_guide_rule(project_guide) {
         rules.push(rule);
     }
     // 模式规则不进入 system：system 必须字节恒定才能最大化前缀缓存命中。
@@ -694,6 +726,14 @@ pub fn get_system_prompt(
 // ── 子代理系统提示词 ──
 
 pub fn get_subagent_system_prompt(cwd: &str, workspace: Option<&str>) -> String {
+    get_subagent_system_prompt_with_project(cwd, workspace, None)
+}
+
+pub fn get_subagent_system_prompt_with_project(
+    cwd: &str,
+    workspace: Option<&str>,
+    project_guide: Option<&str>,
+) -> String {
     let mut rules: Vec<PromptRule> = Vec::new();
 
     rules.push(PromptRule::new(
@@ -727,8 +767,11 @@ pub fn get_subagent_system_prompt(cwd: &str, workspace: Option<&str>) -> String 
     }
     rules.extend(os_rules());
 
-    // 子 Agent 会实际读写代码，个人开发规范同样适用；同样只在文件非空时注入。
+    // 子 Agent 会实际读写代码，个人开发规范与项目核心开发规范同样适用；仅非空时注入。
     if let Some(rule) = personal_rules_rule() {
+        rules.push(rule);
+    }
+    if let Some(rule) = project_guide_rule(project_guide) {
         rules.push(rule);
     }
 
@@ -876,6 +919,29 @@ mod tests {
         assert!(without.contains("非沙箱会话"));
         // SetWorkspace 已退役，提示词不得再教模型调用它
         assert!(!without.contains("SetWorkspace"));
+    }
+
+    #[test]
+    fn project_guide_injects_at_p1_for_both_main_and_subagent() {
+        let guide = "## 开发硬规范\n- 前端样式统一写入 src/styles/tokens.css\n## 前后端数据契约\n- 统一使用 ts-rs 自动生成";
+        let main_prompt = get_system_prompt_with_project(
+            "developer",
+            "edit",
+            Some(std::path::Path::new("E:\\proj")),
+            Some(guide),
+        );
+        assert!(main_prompt.contains("项目开发规范"));
+        assert!(main_prompt.contains("src/styles/tokens.css"));
+        assert!(main_prompt.contains("<project_guide_update>"));
+
+        let sub_prompt =
+            get_subagent_system_prompt_with_project("E:\\proj", Some("E:\\proj"), Some(guide));
+        assert!(sub_prompt.contains("项目开发规范"));
+        assert!(sub_prompt.contains("src/styles/tokens.css"));
+
+        // 空规范不注入整节
+        let empty = get_system_prompt_with_project("developer", "edit", None, Some("   "));
+        assert!(!empty.contains("以下为当前绑定项目的核心开发规范"));
     }
 
     // ── 文件存在性 ──

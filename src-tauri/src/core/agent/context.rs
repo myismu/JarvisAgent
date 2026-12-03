@@ -49,6 +49,26 @@ pub fn build_dynamic_context(
     work_mode: &str,
     snapshot_seq: u64,
 ) -> String {
+    build_dynamic_context_with_project_notice(
+        intent,
+        workspace,
+        capabilities,
+        work_mode,
+        snapshot_seq,
+        None,
+    )
+}
+
+/// 构建动态上下文，并按需附加项目规范状态标记（`<project_guide status="missing" />`）
+/// 或中途 A→B 规范变更的尾部增量 Diff 块（`<project_guide_update>`）。
+pub fn build_dynamic_context_with_project_notice(
+    intent: &str,
+    workspace: &Option<std::path::PathBuf>,
+    capabilities: &crate::core::tools::framework::capabilities::Capabilities,
+    work_mode: &str,
+    snapshot_seq: u64,
+    project_guide_notice: Option<&str>,
+) -> String {
     let mode = if work_mode == "plan" { "plan" } else { "edit" };
     let mut ctx = format!(
         "<context_snapshot seq=\"{}\" mode=\"{}\" />\n本回合工作模式：{}\n",
@@ -85,6 +105,11 @@ pub fn build_dynamic_context(
         ctx.push_str("<user_profile>\n");
         ctx.push_str(&profile);
         ctx.push_str("\n</user_profile>\n");
+    }
+
+    if let Some(notice) = project_guide_notice.map(str::trim).filter(|s| !s.is_empty()) {
+        ctx.push_str(notice);
+        ctx.push('\n');
     }
 
     ctx

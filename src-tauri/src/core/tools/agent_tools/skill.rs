@@ -5,11 +5,11 @@
 //! ## 关键导出
 //! - `load_skill()`: 按名称加载技能知识
 
-use super::super::load_all_skills;
+use super::super::load_skills_for_project;
 use crate::core::tools::framework;
 use tauri::Manager;
 
-/// 加载技能
+/// 加载技能（支持全局技能与当前项目专属技能，同名时项目级优先）
 pub async fn load_skill(
     app: &tauri::AppHandle,
     input: &serde_json::Value,
@@ -38,26 +38,32 @@ pub async fn load_skill(
             },
         );
     }
-    let skills = load_all_skills();
+    let project_id = crate::core::runtime::effective_project_id(app, session_id).await;
+    let (skills, project_skill_names) = load_skills_for_project(project_id.as_deref());
     let activations = crate::infra::config::app_config::get_all_skill_activations();
     match skills.iter().find(|s| s.name == skill_name) {
         Some(skill) => {
-            let active = activations.get(&skill.name).copied().unwrap_or(true);
+            let is_project_skill = project_skill_names.contains(&skill.name);
+            let active = is_project_skill || activations.get(&skill.name).copied().unwrap_or(true);
             if !active {
                 return framework::ToolCallResult::error(format!(
                     "技能 '{}' 未激活，请在技能管理中启用后再使用。",
                     skill_name
                 ));
             }
+            let scope_attr = if is_project_skill { "project" } else { "global" };
             framework::ToolCallResult::ok(format!(
-                "<skill name=\"{}\">\n{}\n</skill>",
-                skill.name, skill.body
+                "<skill name=\"{}\" scope=\"{}\">\n{}\n</skill>",
+                skill.name, scope_attr, skill.body
             ))
         }
         None => {
             let available: Vec<String> = skills
                 .iter()
-                .filter(|s| activations.get(&s.name).copied().unwrap_or(true))
+                .filter(|s| {
+                    project_skill_names.contains(&s.name)
+                        || activations.get(&s.name).copied().unwrap_or(true)
+                })
                 .map(|s| s.name.clone())
                 .collect();
             framework::ToolCallResult::error(format!(

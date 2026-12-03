@@ -125,6 +125,10 @@ pub async fn run_subagent(params: SubagentRunParams) -> (String, u64, u64) {
 
     let client = crate::infra::llm::api_client::build_streaming_client();
     let ws = crate::core::runtime::effective_workspace(&app, &session_id).await;
+    let project_id = crate::core::runtime::effective_project_id(&app, &session_id).await;
+    let project_guide = project_id
+        .as_deref()
+        .and_then(crate::core::session::project_knowledge::read_project_guide);
     let cwd = ws
         .as_ref()
         .map(|p| p.to_string_lossy().to_string())
@@ -132,19 +136,24 @@ pub async fn run_subagent(params: SubagentRunParams) -> (String, u64, u64) {
     let ws_str = ws.as_ref().map(|p| p.to_string_lossy().to_string());
 
     let filter = crate::core::tools::tool_filter_for(&app, &session_id).await;
-    let all_skills = if skills.as_ref().is_some_and(|s| !s.is_empty()) {
-        crate::core::tools::load_all_skills()
+    let (all_skills, project_skill_names) = if skills.as_ref().is_some_and(|s| !s.is_empty()) {
+        crate::core::tools::load_skills_for_project(project_id.as_deref())
     } else {
-        Vec::new()
+        (Vec::new(), std::collections::HashSet::new())
     };
-    let activations = if all_skills.is_empty() {
+    let mut activations = if all_skills.is_empty() {
         HashMap::new()
     } else {
         crate::infra::config::app_config::get_all_skill_activations()
     };
+    // 项目专属技能默认激活，不受全局技能停用表误伤
+    for name in project_skill_names {
+        activations.insert(name, true);
+    }
     let system_prompt = build_subagent_system_prompt(
         &cwd,
         ws_str.as_deref(),
+        project_guide.as_deref(),
         agent,
         skills.as_deref(),
         &all_skills,
@@ -574,6 +583,7 @@ pub async fn run_subagent(params: SubagentRunParams) -> (String, u64, u64) {
             run_id: &run_id,
             agent_role: &agent_role,
             model_id: &model_id,
+            read_only,
             loop_count,
             parent_cancel: parent_cancel.as_ref(),
             budget: &budget,

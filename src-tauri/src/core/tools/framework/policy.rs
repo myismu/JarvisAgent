@@ -364,6 +364,15 @@ pub const TOOL_POLICIES: &[(&str, ToolPolicy)] = &[
         },
     ),
     (
+        "ReadProjectGuide",
+        ToolPolicy {
+            class: READ_ONLY,
+            path_fields: &[],
+            command_field: None,
+            patch_field: None,
+        },
+    ),
+    (
         "GetToolCatalog",
         ToolPolicy {
             class: READ_ONLY,
@@ -531,6 +540,24 @@ pub const TOOL_POLICIES: &[(&str, ToolPolicy)] = &[
     ),
     (
         "UpdateMemory",
+        ToolPolicy {
+            class: ToolClass::SessionMgmt,
+            path_fields: &[],
+            command_field: None,
+            patch_field: None,
+        },
+    ),
+    (
+        "SaveProjectGuide",
+        ToolPolicy {
+            class: ToolClass::SessionMgmt,
+            path_fields: &[],
+            command_field: None,
+            patch_field: None,
+        },
+    ),
+    (
+        "SaveProjectSkill",
         ToolPolicy {
             class: ToolClass::SessionMgmt,
             path_fields: &[],

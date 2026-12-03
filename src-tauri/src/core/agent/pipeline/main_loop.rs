@@ -774,9 +774,10 @@ impl PipelineState {
 
                 // 执行后续操作
                 let mut session = self.ctx.memory.lock().await;
+                let mut manual_compacted_ok = false;
                 // LLM 请求了 CompactConversation：工具结果写回后立即执行压缩
                 if manual_compact {
-                    let _ = auto_compact(
+                    manual_compacted_ok = auto_compact(
                         &self.sid,
                         &mut session,
                         &self.client,
@@ -785,7 +786,8 @@ impl PipelineState {
                         &self.model_id,
                         self.api_format,
                     )
-                    .await;
+                    .await
+                    .is_ok();
                 }
                 agent_runs::upsert_loop_event(agent_runs::LoopEventUpsert {
                     run_id: &self.run_id,
@@ -800,6 +802,10 @@ impl PipelineState {
                     model: Some(self.model_id.clone()),
                 });
                 drop(session);
+
+                if manual_compacted_ok {
+                    self.refresh_system_prompt_after_compaction().await;
+                }
 
                 // 反思判定落库（独立 UPDATE，且刻意不进 upsert_loop_event 的覆盖集合——
                 // 否则帧级通道/收尾的任何一次重写都会把它抹掉）
