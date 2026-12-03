@@ -23,9 +23,10 @@ use crate::core::git::runner::is_github_https_url;
 use crate::core::github::{
     self, AiPrReviewResult, CloneTaskManagerState, GitHubAuthState, GitHubCloneTask,
     GitHubDeviceFlowView, GitHubFailedJobLog, GitHubInlineReviewComment, GitHubIssueDetail,
-    GitHubIssueDraft, GitHubIssueLabel, GitHubIssuePage, GitHubIssueSummary, GitHubPrDetail,
-    GitHubPrDraft, GitHubPrPage, GitHubPrSummary, GitHubPublishResult, GitHubReleaseNotesDraft,
-    GitHubReleaseResult, GitHubRepoItem, GitHubRepoRef, GitHubWorkflowJob, GitHubWorkflowRun,
+    GitHubIssueDraft, GitHubIssueLabel, GitHubIssuePage, GitHubIssueSummary, GitHubJobLog,
+    GitHubPrDetail, GitHubPrDraft, GitHubPrPage, GitHubPrSummary, GitHubPublishResult,
+    GitHubReleaseNotesDraft, GitHubReleaseResult, GitHubRepoItem, GitHubRepoRef, GitHubWorkflowJob,
+    GitHubWorkflowRun,
 };
 use crate::infra::types::error::CommandError;
 
@@ -378,6 +379,18 @@ pub async fn github_get_failed_job_logs(
     run_id: u64,
 ) -> Result<GitHubFailedJobLog, CommandError> {
     github::automation::get_failed_job_logs(&owner, &repo, run_id)
+        .await
+        .map_err(CommandError::from)
+}
+
+/// 按指定作业 ID 拉取 GitHub Actions 原始文本日志（供 Git 界面原位终端展示）
+#[tauri::command]
+pub async fn github_get_job_logs(
+    owner: String,
+    repo: String,
+    job_id: u64,
+) -> Result<GitHubJobLog, CommandError> {
+    github::automation::get_job_logs(&owner, &repo, job_id)
         .await
         .map_err(CommandError::from)
 }

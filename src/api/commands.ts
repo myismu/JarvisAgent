@@ -41,6 +41,7 @@ import type {
   GitHubCloneTask,
   GitHubDeviceFlowView,
   GitHubFailedJobLog,
+  GitHubJobLog,
   GitHubInlineReviewComment,
   GitHubIssueDetail,
   GitHubIssueDraft,
@@ -792,6 +793,10 @@ export interface CommandMap {
   github_get_failed_job_logs: {
     args: { owner: string; repo: string; runId: number };
     result: GitHubFailedJobLog;
+  };
+  github_get_job_logs: {
+    args: { owner: string; repo: string; jobId: number };
+    result: GitHubJobLog;
   };
   github_generate_release_notes: {
     args: { workingDir: string; targetTag: string; previousTag?: string | null };

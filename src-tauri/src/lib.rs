@@ -362,6 +362,7 @@ pub fn run() {
             command::github::github_list_workflow_jobs,
             command::github::github_cancel_workflow_run,
             command::github::github_get_failed_job_logs,
+            command::github::github_get_job_logs,
             command::github::github_generate_release_notes,
             command::github::github_create_release,
             command::config::get_config,

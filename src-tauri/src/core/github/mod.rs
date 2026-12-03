@@ -42,9 +42,9 @@ pub use types::{
     GitHubAuthChangedEvent, GitHubAuthState, GitHubClonePhase, GitHubCloneStatus, GitHubCloneTask,
     GitHubDeviceFlowView, GitHubEmailItem, GitHubFailedJobLog, GitHubInlineReviewComment,
     GitHubIssueDetail, GitHubIssueDraft, GitHubIssueLabel, GitHubIssuePage, GitHubIssueSummary,
-    GitHubPrComment, GitHubPrDetail, GitHubPrDraft, GitHubPrFile, GitHubPrPage, GitHubPrSummary,
-    GitHubPublishResult, GitHubReleaseNotesDraft, GitHubReleaseResult, GitHubRepoItem,
-    GitHubRepoRef, GitHubWorkflowJob, GitHubWorkflowJobStep, GitHubWorkflowRun,
+    GitHubJobLog, GitHubPrComment, GitHubPrDetail, GitHubPrDraft, GitHubPrFile, GitHubPrPage,
+    GitHubPrSummary, GitHubPublishResult, GitHubReleaseNotesDraft, GitHubReleaseResult,
+    GitHubRepoItem, GitHubRepoRef, GitHubWorkflowJob, GitHubWorkflowJobStep, GitHubWorkflowRun,
 };
 
 /// Tauri 事件名：GitHub 登录/轮询/登出状态变更通知
@@ -1297,5 +1297,16 @@ mod tests {
         )
         .unwrap_err();
         assert!(forbidden.contains("权限不足"), "实际: {}", forbidden);
+
+        // 作业原始日志截断校验：不超限原样返回，超限时按 UTF-8 字符边界与换行对齐保留尾部
+        let (full, full_trunc) = super::automation::slice_job_log_tail("line1\r\nline2\r\n", 1024);
+        assert!(!full_trunc);
+        assert_eq!(full, "line1\nline2");
+
+        let long_raw = "2026-12-03T06:00:01Z 第一行中文输出\n2026-12-03T06:00:02Z 第二行编译日志\n2026-12-03T06:00:03Z failures:\n2026-12-03T06:00:04Z ##[error]Process completed with exit code 1.\n";
+        let (tail, tail_trunc) = super::automation::slice_job_log_tail(long_raw, 90);
+        assert!(tail_trunc);
+        assert!(tail.contains("##[error]Process completed with exit code 1."));
+        assert!(!tail.contains("第一行中文输出"));
     }
 }

@@ -204,6 +204,10 @@ export const githubCancelWorkflowRun = (
 export const githubGetFailedJobLogs = (owner: string, repo: string, runId: number) =>
   invokeTyped("github_get_failed_job_logs", { owner, repo, runId });
 
+/** 按指定作业 ID 拉取 GitHub Actions 原始文本日志（供 Git 界面原位终端展示） */
+export const githubGetJobLogs = (owner: string, repo: string, jobId: number) =>
+  invokeTyped("github_get_job_logs", { owner, repo, jobId });
+
 export const githubGenerateReleaseNotes = (
   workingDir: string,
   targetTag: string,

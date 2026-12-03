@@ -30,6 +30,7 @@ import {
   githubGenerateReleaseNotes,
   githubGetAuthState,
   githubGetFailedJobLogs,
+  githubGetJobLogs,
   githubGetIssueDetail,
   githubGetPrDetail,
   githubListCloneTasks,
@@ -61,6 +62,7 @@ import type {
   GitHubCloneTask,
   GitHubDeviceFlowView,
   GitHubFailedJobLog,
+  GitHubJobLog,
   GitHubInlineReviewComment,
   GitHubIssueDetail,
   GitHubIssueDraft,
@@ -139,6 +141,9 @@ export const useGitHubStore = defineStore("github", () => {
   /** 按运行 ID 缓存已展开查询的作业（Jobs）与步骤明细（切换仓库时自动清空防串台） */
   const workflowJobsByRun = ref<Record<number, GitHubWorkflowJob[]>>({});
   const loadingWorkflowJobsByRun = ref<Record<number, boolean>>({});
+  /** 按作业 ID 缓存已拉取的 Actions 原始日志（供原位终端查看，切换仓库时自动清空） */
+  const jobLogsById = ref<Record<number, GitHubJobLog>>({});
+  const loadingJobLogsById = ref<Record<number, boolean>>({});
   /** 正在向 GitHub 提交取消请求的运行 ID 集合（防止同一运行重复点击触发并发 POST） */
   const cancellingRunIds = ref<Record<number, boolean>>({});
   const loadingFailedJobLog = ref(false);
@@ -166,6 +171,7 @@ export const useGitHubStore = defineStore("github", () => {
   let runsSeq = 0;
   let jobsEpoch = 0;
   const jobsSeqByRun = new Map<number, number>();
+  const jobLogsSeqByJob = new Map<number, number>();
 
   /** 清空所有与当前项目/仓库强绑定的云端视图状态，并作废在途旧请求，防止切项目串台 */
   function resetRepoScopedState() {
@@ -178,6 +184,7 @@ export const useGitHubStore = defineStore("github", () => {
     runsSeq += 1;
     jobsEpoch += 1;
     jobsSeqByRun.clear();
+    jobLogsSeqByJob.clear();
 
     prs.value = [];
     prsPage.value = 0;
@@ -201,6 +208,8 @@ export const useGitHubStore = defineStore("github", () => {
     loadingWorkflowRuns.value = false;
     workflowJobsByRun.value = {};
     loadingWorkflowJobsByRun.value = {};
+    jobLogsById.value = {};
+    loadingJobLogsById.value = {};
     cancellingRunIds.value = {};
   }
 
@@ -956,6 +965,41 @@ export const useGitHubStore = defineStore("github", () => {
     }
   }
 
+  /** 按作业 ID 拉取并缓存 GitHub Actions 原始文本日志（供 Git 界面原位终端查看） */
+  async function loadJobLogs(
+    owner: string,
+    repo: string,
+    jobId: number,
+    force = false,
+  ): Promise<GitHubJobLog> {
+    if (!force && jobLogsById.value[jobId]) {
+      return jobLogsById.value[jobId];
+    }
+    const epoch = jobsEpoch;
+    const seq = (jobLogsSeqByJob.get(jobId) ?? 0) + 1;
+    jobLogsSeqByJob.set(jobId, seq);
+    loadingJobLogsById.value = {
+      ...loadingJobLogsById.value,
+      [jobId]: true,
+    };
+    try {
+      const log = await githubGetJobLogs(owner, repo, jobId);
+      if (epoch === jobsEpoch && jobLogsSeqByJob.get(jobId) === seq) {
+        jobLogsById.value = {
+          ...jobLogsById.value,
+          [jobId]: log,
+        };
+      }
+      return log;
+    } finally {
+      if (epoch === jobsEpoch && jobLogsSeqByJob.get(jobId) === seq) {
+        const nextLoading = { ...loadingJobLogsById.value };
+        delete nextLoading[jobId];
+        loadingJobLogsById.value = nextLoading;
+      }
+    }
+  }
+
   /** 调用辅助模型基于两个标签区间生成中文发版日志草稿 */
   async function generateReleaseNotes(
     workingDir: string,
@@ -1027,6 +1071,8 @@ export const useGitHubStore = defineStore("github", () => {
     loadingWorkflowRuns,
     workflowJobsByRun,
     loadingWorkflowJobsByRun,
+    jobLogsById,
+    loadingJobLogsById,
     cancellingRunIds,
     loadingFailedJobLog,
     draftingRelease,
@@ -1069,6 +1115,7 @@ export const useGitHubStore = defineStore("github", () => {
     loadWorkflowJobs,
     cancelWorkflowRun,
     fetchFailedJobLogs,
+    loadJobLogs,
     generateReleaseNotes,
     createRelease,
   };

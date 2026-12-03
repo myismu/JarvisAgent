@@ -536,6 +536,22 @@ pub struct GitHubFailedJobLog {
     pub html_url: String,
 }
 
+/// 指定 GitHub Actions 作业的原始文本日志（供前端原位终端查看与按步骤检索）
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitHubJobLog {
+    #[ts(type = "number")]
+    pub job_id: u64,
+    /// 原始日志文本（已统一 `\n` 换行；超出字节上限时保留末尾并标记 truncated）
+    pub content: String,
+    /// 是否因日志体积超出上限而仅保留末尾片段
+    pub truncated: bool,
+    /// 原始日志总字节数（便于界面提示完整规模）
+    #[ts(type = "number")]
+    pub total_bytes: u64,
+}
+
 /// AI 基于两个 Tag 之间提交历史起草的 Release 发版日志
 #[derive(Serialize, Deserialize, Debug, Clone, TS)]
 #[serde(rename_all = "camelCase")]

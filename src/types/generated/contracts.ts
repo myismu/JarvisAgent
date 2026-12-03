@@ -2180,6 +2180,20 @@ labels: Array<string>, steps: Array<GitHubWorkflowJobStep>, };
 
 export type GitHubFailedJobLog = { runId: number, jobId: number, jobName: string, failedSteps: Array<string>, logExcerpt: string, htmlUrl: string, };
 
+export type GitHubJobLog = { jobId: number,
+/**
+ * 原始日志文本（已统一 `\n` 换行；超出字节上限时保留末尾并标记 truncated）
+ */
+content: string,
+/**
+ * 是否因日志体积超出上限而仅保留末尾片段
+ */
+truncated: boolean,
+/**
+ * 原始日志总字节数（便于界面提示完整规模）
+ */
+totalBytes: number, };
+
 export type GitHubReleaseNotesDraft = { title: string, body: string, previousTag?: string | null, model: string, };
 
 export type GitHubReleaseResult = { id: number, tagName: string, name: string, htmlUrl: string, draft: boolean, prerelease: boolean, };

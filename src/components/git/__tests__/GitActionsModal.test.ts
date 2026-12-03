@@ -64,7 +64,11 @@ describe("GitActionsModal.vue 排版、耗时、作业展开与停止运行交�
     document.body.innerHTML = "";
   });
 
-  async function mountModal(runs: GitHubWorkflowRun[], jobsByRun: Record<number, GitHubWorkflowJob[]> = {}) {
+  async function mountModal(
+    runs: GitHubWorkflowRun[],
+    jobsByRun: Record<number, GitHubWorkflowJob[]> = {},
+    jobLogsById: Record<number, { jobId: number; content: string; truncated: boolean; totalBytes: number }> = {},
+  ) {
     const { plugins, pinia } = createTestPlugins();
     const git = useGitStore(pinia);
     const github = useGitHubStore(pinia);
@@ -109,6 +113,10 @@ describe("GitActionsModal.vue 排版、耗时、作业展开与停止运行交�
       }
       if (cmd === "github_cancel_workflow_run") {
         return undefined;
+      }
+      if (cmd === "github_get_job_logs") {
+        const jobId = Number(payload.jobId);
+        return jobLogsById[jobId] ?? { jobId, content: "", truncated: false, totalBytes: 0 };
       }
       return null;
     });
@@ -314,5 +322,102 @@ describe("GitActionsModal.vue 排版、耗时、作业展开与停止运行交�
     });
     const now = Date.parse("2026-12-03T07:35:10Z");
     expect(formatDurationCompact(computeWorkflowRunDurationMs(running, now))).toBe("1h 5m");
+  });
+
+  it("支持在 Git 界面原位展开作业终端日志、按失败步骤时间区间聚焦并搜索过滤", async () => {
+    const failedRun = makeRun({
+      id: 3001,
+      name: "CI",
+      runNumber: 52,
+      status: "completed",
+      conclusion: "failure",
+      displayTitle: "chore(release): v0.17.0",
+    });
+
+    const jobsByRun: Record<number, GitHubWorkflowJob[]> = {
+      3001: [
+        {
+          id: 9001,
+          name: "Rust 格式与测试",
+          status: "completed",
+          conclusion: "failure",
+          htmlUrl: "https://github.com/myismu/JarvisAgent/actions/runs/3001/job/9001",
+          startedAt: "2026-12-03T22:56:00Z",
+          completedAt: "2026-12-03T23:00:53Z",
+          labels: ["windows-latest"],
+          steps: [
+            {
+              name: "格式检查",
+              status: "completed",
+              conclusion: "success",
+              number: 5,
+              startedAt: "2026-12-03T22:57:00Z",
+              completedAt: "2026-12-03T22:57:02Z",
+            },
+            {
+              name: "单元测试",
+              status: "completed",
+              conclusion: "failure",
+              number: 7,
+              startedAt: "2026-12-03T22:58:20Z",
+              completedAt: "2026-12-03T23:00:46Z",
+            },
+          ],
+        },
+      ],
+    };
+
+    const rawLog = [
+      "2026-12-03T22:57:01.100Z ##[group]Run cargo fmt --check",
+      "2026-12-03T22:57:01.200Z fmt ok",
+      "2026-12-03T22:57:01.300Z ##[endgroup]",
+      "2026-12-03T22:58:21.000Z running 897 tests",
+      "2026-12-03T23:00:44.500Z failures:",
+      "2026-12-03T23:00:44.600Z     progressive_run_hands_over_long_command_with_live_output",
+      "2026-12-03T23:00:45.100Z ##[error]Process completed with exit code 1.",
+    ].join("\n");
+
+    await mountModal([failedRun], jobsByRun, {
+      9001: {
+        jobId: 9001,
+        content: rawLog,
+        truncated: false,
+        totalBytes: rawLog.length,
+      },
+    });
+
+    const modalEl = document.body.querySelector(".ci-modal")!;
+    modalEl.querySelector<HTMLElement>(".run-row-main")!.click();
+    await flushPromises();
+    await nextTick();
+
+    // 点击第 7 步「单元测试」，自动拉取作业日志并聚焦到该步骤的时间范围
+    const stepRows = modalEl.querySelectorAll<HTMLElement>(".step-row");
+    expect(stepRows.length).toBe(2);
+    stepRows[1].click();
+    await flushPromises();
+    await nextTick();
+
+    expect(mockedInvoke).toHaveBeenCalledWith("github_get_job_logs", {
+      owner: "myismu",
+      repo: "JarvisAgent",
+      jobId: 9001,
+    });
+
+    const viewer = modalEl.querySelector(".job-log-viewer")!;
+    expect(viewer).not.toBeNull();
+    expect(viewer.textContent).toContain("已定位步骤 #7：单元测试");
+    expect(viewer.textContent).toContain("progressive_run_hands_over_long_command_with_live_output");
+    // 步骤聚焦模式下不包含第 5 步的 fmt ok 日志
+    expect(viewer.textContent).not.toContain("fmt ok");
+    // 识别报错行并提供「定位报错」按钮
+    expect(viewer.querySelector(".log-line.kind-error")).not.toBeNull();
+    expect(viewer.querySelector(".log-tool-btn.error-jump")).not.toBeNull();
+
+    // 点击「查看全部日志」切回整份作业日志，fmt ok 可见
+    viewer.querySelector<HTMLButtonElement>(".log-banner-link")!.click();
+    await nextTick();
+    expect(viewer.textContent).toContain("fmt ok");
+    expect(viewer.textContent).toContain("Run cargo fmt --check");
   });
 });

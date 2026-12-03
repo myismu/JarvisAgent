@@ -32,12 +32,14 @@ use super::oauth;
 use super::pr::validate_owner_repo;
 use super::types::{
     GitHubFailedJobLog, GitHubIssueDetail, GitHubIssueDraft, GitHubIssueLabel, GitHubIssuePage,
-    GitHubIssueSummary, GitHubPrComment, GitHubReleaseNotesDraft, GitHubReleaseResult,
-    GitHubWorkflowJob, GitHubWorkflowJobStep, GitHubWorkflowRun,
+    GitHubIssueSummary, GitHubJobLog, GitHubPrComment, GitHubReleaseNotesDraft,
+    GitHubReleaseResult, GitHubWorkflowJob, GitHubWorkflowJobStep, GitHubWorkflowRun,
 };
 
 const MAX_RELEASE_LOG_BYTES: usize = 12_000;
 const MAX_CI_LOG_TAIL_BYTES: usize = 10_000;
+/// 界面原位查看单个 Actions 作业日志的保留上限（256KB，可完整覆盖数千行终端日志）
+const MAX_JOB_LOG_VIEW_BYTES: usize = 256 * 1024;
 
 const ISSUE_DRAFT_SYSTEM_PROMPT: &str = "你是资深技术产品经理与研发架构师，请将用户提供的简短问题或需求想法整理为规范、可直接交给工程师或 AI 代理执行的中文 GitHub Issue。\n\
 规则：\n\
@@ -87,9 +89,18 @@ pub fn suggest_issue_branch_name(number: u64, labels: &[GitHubIssueLabel]) -> St
 
 /// 纯函数：安全提取大段 CI 日志的尾部若干字节（按 UTF-8 字符边界与换行对齐，避免截断半个汉字或乱码）
 pub fn tail_utf8_lines(raw: &str, max_bytes: usize) -> String {
-    let normalized = raw.replace("\r\n", "\n");
+    let (content, truncated) = slice_job_log_tail(raw, max_bytes);
+    if !truncated {
+        return content;
+    }
+    format!("... (日志过长，以下为最后关键输出)\n{}", content)
+}
+
+/// 纯函数：按字节上限安全截断作业原始日志（统一 LF 换行、UTF-8 边界与行首对齐），返回 `(文本, 是否发生截断)`
+pub fn slice_job_log_tail(raw: &str, max_bytes: usize) -> (String, bool) {
+    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
     if normalized.len() <= max_bytes {
-        return normalized.trim().to_string();
+        return (normalized.trim_end().to_string(), false);
     }
     let mut start = normalized.len().saturating_sub(max_bytes);
     while start < normalized.len() && !normalized.is_char_boundary(start) {
@@ -99,10 +110,7 @@ pub fn tail_utf8_lines(raw: &str, max_bytes: usize) -> String {
     if let Some(nl) = normalized[start..].find('\n') {
         start = (start + nl + 1).min(normalized.len());
     }
-    format!(
-        "... (日志过长，以下为最后关键输出)\n{}",
-        normalized[start..].trim()
-    )
+    (normalized[start..].trim_end().to_string(), true)
 }
 
 fn validate_tag_arg(raw: &str) -> Result<String, String> {
@@ -1217,6 +1225,75 @@ pub async fn get_failed_job_logs(
                 failed_steps,
                 log_excerpt,
                 html_url: target_job.html_url.clone(),
+            })
+        }
+    };
+
+    match fetch(tokens.access_token.clone()).await {
+        Ok(res) => Ok(res),
+        Err(err) if err.contains("已失效") => {
+            tokens = oauth::ensure_valid_access_token(true).await?;
+            fetch(tokens.access_token.clone()).await
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// 按指定作业 ID 拉取 GitHub Actions 原始文本日志（用于 Git 界面原位终端查看）
+pub async fn get_job_logs(owner: &str, repo: &str, job_id: u64) -> Result<GitHubJobLog, String> {
+    if job_id == 0 {
+        return Err("无效的作业 ID".to_string());
+    }
+    let (owner, repo) = validate_owner_repo(owner, repo)?;
+    let mut tokens = oauth::ensure_valid_access_token(false).await?;
+
+    let fetch = |token: String| {
+        let o = owner.clone();
+        let r = repo.clone();
+        async move {
+            let client = build_github_http_client()?;
+            let auth = format!("Bearer {}", token);
+            // reqwest 跟随 302 重定向到 Azure Blob 签名地址时会自动剥离 Authorization 头
+            let log_url = format!(
+                "{}/repos/{}/{}/actions/jobs/{}/logs",
+                GITHUB_API_BASE, o, r, job_id
+            );
+            let resp = client
+                .get(&log_url)
+                .header(ACCEPT, "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+                .header(AUTHORIZATION, &auth)
+                .send()
+                .await
+                .map_err(|e| format!("拉取作业日志网络异常：{}", e))?;
+
+            let status = resp.status();
+            if status == StatusCode::NOT_FOUND {
+                return Err(
+                    "该作业日志暂不可用（作业可能仍在运行尚未生成归档日志，或缺少 actions 权限）"
+                        .to_string(),
+                );
+            }
+            if status == StatusCode::GONE {
+                return Err("该作业日志已超过 GitHub 保留期并已过期清理".to_string());
+            }
+            if !status.is_success() {
+                let text = resp.text().await.unwrap_or_default();
+                return Err(format_github_api_error(status, &text, "拉取作业日志"));
+            }
+
+            let raw = resp
+                .text()
+                .await
+                .map_err(|e| format!("读取作业日志响应失败：{}", e))?;
+            let total_bytes = raw.len() as u64;
+            let (content, truncated) = slice_job_log_tail(&raw, MAX_JOB_LOG_VIEW_BYTES);
+
+            Ok::<GitHubJobLog, String>(GitHubJobLog {
+                job_id,
+                content,
+                truncated,
+                total_bytes,
             })
         }
     };

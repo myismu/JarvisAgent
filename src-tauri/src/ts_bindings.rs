@@ -47,9 +47,9 @@ use crate::core::github::{
     GitHubAuthChangedEvent, GitHubAuthState, GitHubClonePhase, GitHubCloneStatus, GitHubCloneTask,
     GitHubDeviceFlowView, GitHubEmailItem, GitHubFailedJobLog, GitHubInlineReviewComment,
     GitHubIssueDetail, GitHubIssueDraft, GitHubIssueLabel, GitHubIssuePage, GitHubIssueSummary,
-    GitHubPrComment, GitHubPrDetail, GitHubPrDraft, GitHubPrFile, GitHubPrPage, GitHubPrSummary,
-    GitHubPublishResult, GitHubReleaseNotesDraft, GitHubReleaseResult, GitHubRepoItem,
-    GitHubRepoRef, GitHubWorkflowJob, GitHubWorkflowJobStep, GitHubWorkflowRun,
+    GitHubJobLog, GitHubPrComment, GitHubPrDetail, GitHubPrDraft, GitHubPrFile, GitHubPrPage,
+    GitHubPrSummary, GitHubPublishResult, GitHubReleaseNotesDraft, GitHubReleaseResult,
+    GitHubRepoItem, GitHubRepoRef, GitHubWorkflowJob, GitHubWorkflowJobStep, GitHubWorkflowRun,
 };
 use crate::core::lsp::{ActiveLspInstanceView, LspInstallProgressEvent, LspPathValidation};
 use crate::core::mcp::{
@@ -318,6 +318,7 @@ fn render_contracts_ts() -> String {
         GitHubWorkflowJobStep::decl(),
         GitHubWorkflowJob::decl(),
         GitHubFailedJobLog::decl(),
+        GitHubJobLog::decl(),
         GitHubReleaseNotesDraft::decl(),
         GitHubReleaseResult::decl(),
         GitHubCloneStatus::decl(),

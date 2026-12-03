@@ -17,7 +17,8 @@
  * ## Dependencies
  * - Internal: `@/types`
  */
-import type { GitHubWorkflowRun } from "../types";
+import type { GitHubWorkflowJobStep, GitHubWorkflowRun } from "../types";
+import { stripAnsi } from "./ansi";
 
 export type WorkflowVisualKind =
   | "running"
@@ -280,4 +281,124 @@ export function summarizeRepoCiStatus(runs: GitHubWorkflowRun[]): RepoCiSummary 
     activeCount: 0,
     primaryRun: latest,
   };
+}
+
+export type WorkflowJobLogLineKind = "normal" | "error" | "warning" | "group";
+
+/** 解析后的单行 GitHub Actions 作业日志（供原位终端组件按行号与 ANSI 彩色渲染） */
+export interface WorkflowJobLogLine {
+  /** 从 1 开始的原始行号 */
+  lineNumber: number;
+  /** 行首解析出的 ISO 时间戳毫秒值（无时间戳时为 null） */
+  timestampMs: number | null;
+  /** 保留 ANSI 颜色序列的正文（已剥离行首 ISO 时间戳与 ##[group] 标记） */
+  rawText: string;
+  /** 剥离 ANSI 后的纯文本（用于关键字搜索与错误特征匹配） */
+  plainText: string;
+  /** 行语义等级（用于高亮报错、警告与分组头） */
+  kind: WorkflowJobLogLineKind;
+}
+
+const GH_LOG_TIMESTAMP_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)\s+/;
+const ERROR_LINE_HINT_RE =
+  /(^|\s)(failures:|panicked at|error(\[[^\]]+\])?:|FAILED\b|Process completed with exit code [1-9])/i;
+
+/**
+ * 将 GitHub Actions 作业原始日志解析为结构化行数组：
+ * - 自动剥离 UTF-8 BOM 与行首 ISO 时间戳（保留毫秒值供按步骤时间区间精准定位）；
+ * - 隐藏 `##[endgroup]` 噪音标记，将 `##[group]` 转为可读分组头；
+ * - 识别 `##[error]` / `##[warning]` 以及 Rust / Node 常见错误行便于高亮和一键定位。
+ */
+export function parseWorkflowJobLogLines(raw: string): WorkflowJobLogLine[] {
+  if (!raw) return [];
+  const normalized = raw.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const rawLines = normalized.split("\n");
+  const result: WorkflowJobLogLine[] = [];
+
+  for (let i = 0; i < rawLines.length; i += 1) {
+    let body = rawLines[i];
+    let timestampMs: number | null = null;
+    const tsMatch = GH_LOG_TIMESTAMP_RE.exec(body);
+    if (tsMatch) {
+      const parsed = Date.parse(tsMatch[1]);
+      if (Number.isFinite(parsed)) {
+        timestampMs = parsed;
+      }
+      body = body.slice(tsMatch[0].length);
+    }
+
+    const plainRaw = stripAnsi(body);
+    if (plainRaw.trim() === "##[endgroup]") {
+      continue;
+    }
+
+    let kind: WorkflowJobLogLineKind = "normal";
+    if (body.startsWith("##[group]")) {
+      kind = "group";
+      body = body.slice("##[group]".length);
+    } else if (body.startsWith("##[error]")) {
+      kind = "error";
+      body = body.slice("##[error]".length);
+    } else if (body.startsWith("##[warning]")) {
+      kind = "warning";
+      body = body.slice("##[warning]".length);
+    } else if (ERROR_LINE_HINT_RE.test(plainRaw)) {
+      kind = "error";
+    }
+
+    result.push({
+      lineNumber: i + 1,
+      timestampMs,
+      rawText: body,
+      plainText: stripAnsi(body),
+      kind,
+    });
+  }
+
+  return result;
+}
+
+/**
+ * 按步骤起止时间区间从完整作业日志中切出该步骤对应的日志片段：
+ * GitHub Actions 步骤的 `startedAt`/`completedAt` 仅精确到秒，而日志行精确到纳秒，
+ * 因此起止边界各放宽 1 秒容差，避免因秒级向下取整漏掉步骤首尾关键输出。
+ * 若该作业日志缺少时间戳或完全无命中，返回 null 由调用方回退到完整日志。
+ */
+export function sliceLogLinesForStep(
+  lines: WorkflowJobLogLine[],
+  step: Pick<GitHubWorkflowJobStep, "startedAt" | "completedAt" | "name">,
+): WorkflowJobLogLine[] | null {
+  const startMs = step.startedAt ? Date.parse(step.startedAt) : Number.NaN;
+  if (!Number.isFinite(startMs)) return null;
+
+  const endMsRaw = step.completedAt ? Date.parse(step.completedAt) : Number.NaN;
+  const startBound = startMs - 1000;
+  const endBound = Number.isFinite(endMsRaw) ? endMsRaw + 1500 : Number.POSITIVE_INFINITY;
+
+  const matched = lines.filter(
+    (line) =>
+      line.timestampMs !== null &&
+      line.timestampMs >= startBound &&
+      line.timestampMs <= endBound,
+  );
+  return matched.length > 0 ? matched : null;
+}
+
+/** 查找日志行中第一条报错行索引（优先 `failures:` / `##[error]` 等关键错误，便于一键跳转） */
+export function findFirstErrorLogLineIndex(lines: WorkflowJobLogLine[]): number {
+  const panicOrFailures = lines.findIndex((line) =>
+    /^(failures:|thread\s+'.*'\s+panicked|error\[|FAIL\s)/i.test(line.plainText.trim()),
+  );
+  if (panicOrFailures >= 0) return panicOrFailures;
+  return lines.findIndex((line) => line.kind === "error");
+}
+
+/** 将字节数格式化为紧凑可读体积文本（如 `128 KB` / `1.4 MB`） */
+export function formatByteSizeCompact(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb >= 100 ? Math.round(kb) : kb.toFixed(1)} KB`;
+  const mb = kb / 1024;
+  return `${mb.toFixed(1)} MB`;
 }
