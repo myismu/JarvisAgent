@@ -529,8 +529,13 @@ async fn run_shell_progressive_with(
                         // 不允许转后台（子代理 / 跨目录外部只读）：按逆序 drop tree_guard 与 child 强杀进程树
                         drop(tree_guard);
                         drop(child);
-                        // 稍候管道读取协程收尾，再带回已产生的实时输出，避免超时后丢掉排查线索
-                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        // 进程树终止后 stdout/stderr 管道会立即到达 EOF，带上限等待读取协程自然收尾，
+                        // 既不白等也不在高负载机器上丢失已缓冲的尾部输出
+                        let _ = tokio::time::timeout(Duration::from_millis(500), async {
+                            let _ = stdout_handle.await;
+                            let _ = stderr_handle.await;
+                        })
+                        .await;
                         let partial_output = {
                             let buf = combined_buf.lock().await;
                             if buf.trim().is_empty() {
@@ -1166,13 +1171,14 @@ mod dialect_execution_tests {
     #[tokio::test]
     async fn progressive_run_hands_over_long_command_with_live_output() {
         let dir = std::env::temp_dir();
-        // 先打印一行进度再睡 8 秒；1 秒等待窗口到期后应无损移交，且已捕获到实时日志
+        // 先打印一行进度并立即刷盘再睡 30 秒；
+        // 给足 5 秒窗口覆盖 Windows CI 虚拟机冷启动 PowerShell 的耗时，到期后应无损移交并已捕获实时日志
         let outcome = super::run_shell_progressive_with(
             &ShellDialect::PowerShell,
-            "Write-Output 'compiling-step-1'; Start-Sleep -Seconds 8",
+            "Write-Output 'compiling-step-1'; [Console]::Out.Flush(); Start-Sleep -Seconds 30",
             &dir,
             Some("s1"),
-            std::time::Duration::from_millis(1200),
+            std::time::Duration::from_secs(5),
             true,
         )
         .await;
@@ -1203,13 +1209,14 @@ mod dialect_execution_tests {
     #[tokio::test]
     async fn progressive_run_kills_on_timeout_when_handover_disallowed() {
         let dir = std::env::temp_dir();
-        // 子代理或跨目录只读场景 allow_handover = false：超时必须严格终止进程，但要保留已捕获的输出供排障
+        // 子代理或跨目录只读场景 allow_handover = false：超时必须严格终止进程，但要保留已捕获的输出供排障；
+        // 5 秒等待窗口留足 Windows CI 虚拟机 PowerShell 冷启动余量
         let outcome = super::run_shell_progressive_with(
             &ShellDialect::PowerShell,
-            "Write-Output 'step-before-timeout'; Start-Sleep -Seconds 8",
+            "Write-Output 'step-before-timeout'; [Console]::Out.Flush(); Start-Sleep -Seconds 30",
             &dir,
             Some("s1"),
-            std::time::Duration::from_millis(1200),
+            std::time::Duration::from_secs(5),
             false,
         )
         .await;
