@@ -138,7 +138,10 @@ pub fn delete_attachment(filename: &str) -> Result<(), String> {
 /// （含组内已完成的条目）存下来，这样恢复后 done/total 进度不会失真；
 /// 整组条目全部完成时不再写入，会话恢复时它自然就不出现了，等于自动消失。
 fn todo_group_needs_persist(group: &TodoGroup) -> bool {
-    group.items.iter().any(|item| item.status != TodoStatus::Completed)
+    group
+        .items
+        .iter()
+        .any(|item| item.status != TodoStatus::Completed)
 }
 
 /// `save_todo_groups` 的纯 SQL 部分（接收连接，便于内存库单测）。
@@ -520,7 +523,7 @@ mod todo_group_persistence_tests {
                 TodoStatus::Pending,
             ],
         );
-        save(&mut conn, &[mixed.clone()]);
+        save(&mut conn, std::slice::from_ref(&mixed));
 
         assert_eq!(row_count(&conn), 1);
         let loaded = query_todo_groups(&conn, SID).unwrap();

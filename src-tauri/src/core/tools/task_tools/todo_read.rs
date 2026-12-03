@@ -27,7 +27,8 @@ pub(super) fn tool_def() -> ToolDef {
     ToolDef {
         name: "GetTodos",
         description: "读取当前会话的待办清单（含恢复的历史未完成清单）",
-        search_hint: "get todos read todo list session restored unfinished 待办 清单 读取 恢复 未完成",
+        search_hint:
+            "get todos read todo list session restored unfinished 待办 清单 读取 恢复 未完成",
         category: "任务管理",
         schema: json!({
             "name": "GetTodos",

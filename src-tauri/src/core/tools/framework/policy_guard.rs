@@ -510,7 +510,12 @@ mod tests {
             r"C:\CustomTools\rust\bin\cargo.exe".to_string(),
             r"C:\Users\沐\AppData\Local\skills\ui-ux-pro-max\scripts\search.py".to_string(),
         ]);
-        assert_eq!(keys.len(), 2, "同工具链目录与旗下可执行文件应合并为一把键：{:?}", keys);
+        assert_eq!(
+            keys.len(),
+            2,
+            "同工具链目录与旗下可执行文件应合并为一把键：{:?}",
+            keys
+        );
         assert_eq!(keys[0].kind, ALLOWANCE_KIND_EXTERNAL_TOOLCHAIN);
         assert_eq!(keys[0].scope, r"C:\CustomTools\rust\bin");
         assert!(keys[0].label.contains("工具链/脚本目录"));
@@ -1171,9 +1176,10 @@ pub fn command_prefix_scope(command: &str) -> Option<(String, String)> {
     }
     if starts_with_env_setup_syntax(trimmed) {
         let dialect = infer_dialect_for_env_strip(trimmed);
-        let stripped = crate::core::tools::shell_tools::path_analysis::strip_leading_env_and_wrappers(
-            &dialect, trimmed,
-        );
+        let stripped =
+            crate::core::tools::shell_tools::path_analysis::strip_leading_env_and_wrappers(
+                &dialect, trimmed,
+            );
         if !stripped.is_empty() {
             let refs: Vec<&str> = stripped.iter().map(String::as_str).collect();
             return scope_from_words(&refs);

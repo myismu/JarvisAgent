@@ -709,7 +709,8 @@ fn load_session_bootstrap(session_id: &str) -> SessionBootstrapData {
     // 4. 会话待办清单：非 plan 组从 `session_todo_groups` 回填；plan 组不在库里，
     //    由任务图（`session_tasks`）在装配时重投影（见 `todo_sync::restore_plan_groups`）。
     //    恢复失败一律降级为空集合：待办面板少显示几个待办，不该让它连带拖死会话加载。
-    let todo_groups = match crate::core::session::resource_repository::load_todo_groups(session_id) {
+    let todo_groups = match crate::core::session::resource_repository::load_todo_groups(session_id)
+    {
         Ok(groups) => groups,
         Err(err) => {
             eprintln!(
@@ -721,8 +722,8 @@ fn load_session_bootstrap(session_id: &str) -> SessionBootstrapData {
     };
     // 任务图读取失败时 `TaskManager` 内部已降级为空列表（`unwrap_or_default`），
     // 结果是“恢复不出 plan 组”，与库里本来就没方案任务等价，不会错误地多出条目。
-    let plan_tasks = crate::core::orchestration::tasks::TaskManager::for_session(session_id)
-        .get_all_tasks();
+    let plan_tasks =
+        crate::core::orchestration::tasks::TaskManager::for_session(session_id).get_all_tasks();
 
     SessionBootstrapData {
         memory,

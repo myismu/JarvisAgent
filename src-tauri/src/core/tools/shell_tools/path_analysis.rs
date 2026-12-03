@@ -403,7 +403,13 @@ fn analyze_segment(
             if is_harmless_redirect_target(&w.value) {
                 continue;
             }
-            classify_explicit_write_target(dialect, &w.value, w.single_quoted, workspace, analysis)?;
+            classify_explicit_write_target(
+                dialect,
+                &w.value,
+                w.single_quoted,
+                workspace,
+                analysis,
+            )?;
             continue;
         }
 
@@ -426,7 +432,13 @@ fn analyze_segment(
         // 5c. 上一个词是明确写选项（如 `--target-dir`、`-o`、`--prefix`）→ 当前词是写目标
         if expect_write_option_value {
             expect_write_option_value = false;
-            classify_explicit_write_target(dialect, &w.value, w.single_quoted, workspace, analysis)?;
+            classify_explicit_write_target(
+                dialect,
+                &w.value,
+                w.single_quoted,
+                workspace,
+                analysis,
+            )?;
             continue;
         }
 
@@ -632,11 +644,15 @@ fn analyze_env_assignment(
                     var_name, trimmed
                 ));
             }
-            if is_absolute_path_str(&normalized) && !is_within_workspace(&normalized, Some(workspace))
+            if is_absolute_path_str(&normalized)
+                && !is_within_workspace(&normalized, Some(workspace))
             {
                 // 精修口径：若该目录本就位于当前可信系统/用户 PATH 内，未扩大信任面，免除冗余弹卡
-                if !shell_env::is_path_in_system_path(Path::new(&normalized), false, system_path_dirs)
-                {
+                if !shell_env::is_path_in_system_path(
+                    Path::new(&normalized),
+                    false,
+                    system_path_dirs,
+                ) {
                     push_unique(&mut analysis.toolchain_paths, normalized);
                 }
             }
@@ -854,7 +870,8 @@ fn has_bash_env_path_expr(token: &str) -> bool {
                 if let Some(close) = after_brace.find('}') {
                     let var = &after_brace[..close];
                     let tail = &after_brace[close + 1..];
-                    if is_valid_env_ident(var) && (tail.starts_with('/') || tail.starts_with('\\')) {
+                    if is_valid_env_ident(var) && (tail.starts_with('/') || tail.starts_with('\\'))
+                    {
                         return true;
                     }
                 }
@@ -1362,7 +1379,10 @@ fn expand_known_home_in_toolchain_entry(dialect: &ShellDialect, entry: &str) -> 
     if entry == "~" {
         return Some(home_trimmed.to_string());
     }
-    if let Some(rest) = entry.strip_prefix("~/").or_else(|| entry.strip_prefix("~\\")) {
+    if let Some(rest) = entry
+        .strip_prefix("~/")
+        .or_else(|| entry.strip_prefix("~\\"))
+    {
         return Some(join_home_rest(home_trimmed, rest));
     }
 
@@ -1425,9 +1445,7 @@ fn has_unresolved_env_var(dialect: &ShellDialect, text: &str) -> bool {
         text.contains('$')
     } else {
         let lower = text.to_ascii_lowercase();
-        lower.contains("$env:")
-            || lower.contains("${env:")
-            || has_paired_windows_percent_var(text)
+        lower.contains("$env:") || lower.contains("${env:") || has_paired_windows_percent_var(text)
     }
 }
 
@@ -1567,7 +1585,10 @@ fn extract_attached_write_option_value<'a>(
         let prefix = &word[..2];
         let val = &word[2..];
         match (cmd_basename, prefix) {
-            ("curl" | "sort" | "rustc" | "gcc" | "g++" | "clang" | "clang++" | "ld" | "tsc", "-o") => {
+            (
+                "curl" | "sort" | "rustc" | "gcc" | "g++" | "clang" | "clang++" | "ld" | "tsc",
+                "-o",
+            ) => {
                 return Some(val);
             }
             ("curl", "-D" | "-c") => return Some(val),

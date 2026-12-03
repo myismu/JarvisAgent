@@ -1122,7 +1122,10 @@ mod tests {
         let entries = load_baseline_from(&baseline);
         assert_eq!(entries.len(), 2);
         assert_eq!(entries["base_p2.md"].builtin_hash, "hash-a");
-        assert!(!entries["base_p2.md"].saved_at.is_empty(), "savedAt 应被记录");
+        assert!(
+            !entries["base_p2.md"].saved_at.is_empty(),
+            "savedAt 应被记录"
+        );
 
         // 磁盘 JSON 字段名固定为 camelCase（跨版本读写契约）
         let raw = std::fs::read_to_string(&baseline).expect("read baseline");

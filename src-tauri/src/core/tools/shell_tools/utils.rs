@@ -165,14 +165,10 @@ pub fn collect_outside_command_paths_for(
 ) -> Result<Vec<String>, String> {
     let sys_dirs = crate::infra::shell_env::subprocess_path_dirs();
     let skills_dir = managed_skills_dir();
-    Ok(analyze_command_paths_with(
-        dialect,
-        cmd,
-        workspace,
-        &sys_dirs,
-        skills_dir.as_deref(),
-    )?
-    .all_outside_paths())
+    Ok(
+        analyze_command_paths_with(dialect, cmd, workspace, &sys_dirs, skills_dir.as_deref())?
+            .all_outside_paths(),
+    )
 }
 
 pub fn check_command_paths(cmd: &str, workspace: &std::path::Path) -> Result<(), String> {

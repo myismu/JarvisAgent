@@ -762,10 +762,9 @@ mod todo_recovery_notice_tests {
     #[test]
     fn no_notice_when_nothing_is_unfinished() {
         assert!(build_todo_recovery_notice(&[]).is_none());
-        assert!(build_todo_recovery_notice(&[group(
-            "g1",
-            vec![item("a", TodoStatus::Completed)]
-        )])
-        .is_none());
+        assert!(
+            build_todo_recovery_notice(&[group("g1", vec![item("a", TodoStatus::Completed)])])
+                .is_none()
+        );
     }
 }

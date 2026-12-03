@@ -131,8 +131,14 @@ pub fn restore_plan_groups(groups: &mut Vec<TodoGroup>, tasks: &[Task]) {
         plan_tasks.sort_by_key(|task| plan_index_of(task));
     }
     plans.sort_by(|a, b| {
-        let key_a = a.1.first().map(|task| plan_index_of(task)).unwrap_or(i64::MAX);
-        let key_b = b.1.first().map(|task| plan_index_of(task)).unwrap_or(i64::MAX);
+        let key_a =
+            a.1.first()
+                .map(|task| plan_index_of(task))
+                .unwrap_or(i64::MAX);
+        let key_b =
+            b.1.first()
+                .map(|task| plan_index_of(task))
+                .unwrap_or(i64::MAX);
         // 同一序号（历史脏数据）时再按方案 id 兜底，保证排序完全确定
         key_a.cmp(&key_b).then_with(|| a.0.cmp(b.0))
     });

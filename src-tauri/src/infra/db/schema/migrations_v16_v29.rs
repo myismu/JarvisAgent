@@ -1155,9 +1155,7 @@ pub(super) fn migrate_v32_multi_branch_conversation(
 /// ## 幂等
 /// 用 `CREATE TABLE IF NOT EXISTS`：老库升级、重复调用、以及全新库（走 `init_schema` 建表 DDL）
 /// 三种路径得到完全相同的结构，不报「table already exists」。
-pub(super) fn migrate_v33_session_todo_groups(
-    conn: &Connection,
-) -> Result<(), rusqlite::Error> {
+pub(super) fn migrate_v33_session_todo_groups(conn: &Connection) -> Result<(), rusqlite::Error> {
     conn.execute_batch(
         r#"
         CREATE TABLE IF NOT EXISTS session_todo_groups (

@@ -1675,7 +1675,11 @@ fn v32_migration_adds_branch_columns_tables_and_backfills_legacy_data() {
         .expect("read schema_version");
     assert_eq!(version, SCHEMA_VERSION);
     // v31 库走完整迁移链，版本号直达当前最新版（v33 起 SCHEMA_VERSION 已推进到 33）
-    assert!(version >= 32, "v32 升级后版本号至少到 32（实际 {}）", version);
+    assert!(
+        version >= 32,
+        "v32 升级后版本号至少到 32（实际 {}）",
+        version
+    );
 
     // 2. 新增列存在且存量行默认归属 'main'
     assert!(column_exists(&conn, "sessions", "current_branch"));
@@ -1870,9 +1874,7 @@ fn v33_fresh_db_creates_session_todo_groups_table() {
     conn.execute("DELETE FROM sessions WHERE id = 's_todo'", [])
         .expect("delete session");
     let remaining: i64 = conn
-        .query_row("SELECT count(*) FROM session_todo_groups", [], |r| {
-            r.get(0)
-        })
+        .query_row("SELECT count(*) FROM session_todo_groups", [], |r| r.get(0))
         .expect("count todo groups");
     assert_eq!(remaining, 0, "删除会话后 session_todo_groups 必须级联清空");
 
