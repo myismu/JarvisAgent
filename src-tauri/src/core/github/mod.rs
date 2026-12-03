@@ -1272,7 +1272,10 @@ mod tests {
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].labels, vec!["windows-latest".to_string()]);
         assert_eq!(jobs[0].started_at.as_deref(), Some("2026-12-03T06:30:06Z"));
-        assert_eq!(jobs[0].completed_at.as_deref(), Some("2026-12-03T06:31:20Z"));
+        assert_eq!(
+            jobs[0].completed_at.as_deref(),
+            Some("2026-12-03T06:31:20Z")
+        );
         assert_eq!(jobs[0].steps.len(), 1);
         assert_eq!(
             jobs[0].steps[0].completed_at.as_deref(),
@@ -1281,11 +1284,11 @@ mod tests {
 
         // 取消接口状态码翻译校验：202 成功、409 冲突、401 触发续期、403 权限不足
         assert!(interpret_cancel_workflow_response(StatusCode::ACCEPTED, "", false).is_ok());
-        let conflict = interpret_cancel_workflow_response(StatusCode::CONFLICT, "", false)
-            .unwrap_err();
+        let conflict =
+            interpret_cancel_workflow_response(StatusCode::CONFLICT, "", false).unwrap_err();
         assert!(conflict.contains("不支持取消"), "实际: {}", conflict);
-        let unauth = interpret_cancel_workflow_response(StatusCode::UNAUTHORIZED, "", true)
-            .unwrap_err();
+        let unauth =
+            interpret_cancel_workflow_response(StatusCode::UNAUTHORIZED, "", true).unwrap_err();
         assert!(unauth.contains("已失效"), "实际: {}", unauth);
         let forbidden = interpret_cancel_workflow_response(
             StatusCode::FORBIDDEN,
