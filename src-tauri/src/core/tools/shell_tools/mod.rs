@@ -14,6 +14,7 @@ pub mod background;
 pub mod dialect_guard;
 pub mod execution;
 pub mod guards;
+pub mod path_analysis;
 pub mod readonly;
 pub mod regexes;
 pub mod security;

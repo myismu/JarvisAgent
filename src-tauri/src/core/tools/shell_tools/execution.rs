@@ -365,7 +365,8 @@ async fn run_shell_async_with(
         ),
     };
 
-    match tokio::process::Command::new(&shell)
+    let mut command = tokio::process::Command::new(&shell);
+    command
         .no_window()
         .current_dir(exec_dir)
         .args(&args)
@@ -373,9 +374,11 @@ async fn run_shell_async_with(
         .stderr(Stdio::piped())
         // 本轮 future 被丢弃（用户停止 / 超时）时结束直接子进程；
         // 孙进程由下面的 ChildTreeGuard 负责
-        .kill_on_drop(true)
-        .spawn()
-    {
+        .kill_on_drop(true);
+    // 统一注入刷新后的最新 PATH（含 Windows 注册表最新用户/系统 Path），避免找不到本机工具链
+    crate::infra::shell_env::apply_subprocess_env(&mut command);
+
+    match command.spawn() {
         Ok(mut child) => {
             // 守卫先接管 PID：后续任何 await 点被 abort，Drop 都会清理整棵进程树
             let mut tree_guard = ChildTreeGuard { pid: child.id() };
@@ -471,15 +474,41 @@ pub async fn run_shell(
     // 非只读命令与后台服务继续严格锁死在项目目录内。
     let is_readonly_fg = !run_in_bg && is_readonly_command(cmd);
 
-    // --- 2. 沙箱路径检查 ---
+    // --- 2. 沙箱路径检查（与外层 policy_guard 共用 path_analysis 唯一口径）---
     if let Some(ref workspace) = ws {
-        if is_readonly_fg {
-            // 只读命令：放行项目外绝对路径，但仍拦截环境变量构造路径等绕过写法
-            if let Err(e) = collect_outside_command_paths(cmd, workspace) {
+        match super::path_analysis::analyze_command_paths(cmd, workspace) {
+            Err(e) => {
+                // 无法静态解析的环境变量绕过、高危注入变量、`..` 越界遍历：无论是否外层放行一律拦截
                 return framework::ToolCallResult::error(e);
             }
-        } else if let Err(e) = check_command_paths(cmd, workspace) {
-            return framework::ToolCallResult::error(e);
+            Ok(analysis) => {
+                if !analysis.write_targets.is_empty() {
+                    // 明确指向项目外的写入目标（重定向、写选项等）：硬拒绝，不受外层放行豁免
+                    return framework::ToolCallResult::blocked(format!(
+                        "沙箱写边界：命令包含明确指向项目外的写入目标 '{}'（沙箱目录为 '{}'）。",
+                        analysis.write_targets[0],
+                        workspace.display()
+                    ));
+                }
+                if !outer_approved
+                    && !is_readonly_fg
+                    && (!analysis.toolchain_paths.is_empty()
+                        || !analysis.opaque_external_paths.is_empty())
+                {
+                    // 直调兜底路径（绕开外层 policy_guard::enforce 时）：未审批的外部工具链/不明外路径保守拦截
+                    let first = analysis
+                        .opaque_external_paths
+                        .first()
+                        .or_else(|| analysis.toolchain_paths.first())
+                        .cloned()
+                        .unwrap_or_default();
+                    return framework::ToolCallResult::error(format!(
+                        "沙箱限制：非只读命令未经外层审批包含项目外路径 '{}'（沙箱目录为 '{}'）。",
+                        first,
+                        workspace.display()
+                    ));
+                }
+            }
         }
 
         let lower_cmd = cmd.to_lowercase();

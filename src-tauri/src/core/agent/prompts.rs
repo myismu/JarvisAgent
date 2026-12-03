@@ -620,7 +620,7 @@ fn os_rules() -> Vec<PromptRule> {
 fn sandbox_rules(workspace: &str) -> Vec<PromptRule> {
     vec![PromptRule::new(PromptLevel::P1Important, "会话沙箱",
         format!(
-            "当前工作目录已锁定为沙箱：'{}'\n- 沙箱内你可以自由操作：读写文件、创建目录、执行命令（写操作仍遵循权限设置）\n- 当前工作目录就是沙箱根目录，所有相对路径都从这个目录出发\n- 沙箱外路径采用读写分离边界：只读类工具与明确的只读命令可以跨目录读取（非完全批准档会弹窗确认，并支持「本项目允许」记住）；任何写入、修改、删除、重命名、非只读命令或后台服务均严格禁止越过项目目录（系统会自动拒绝）\n- 绝对禁止使用 cd / Set-Location / chdir 切换目录（会被拦截）\n- 如果在子目录（或仅在只读命令下跨目录）执行命令，用 RunCommand 的 dir 参数（非只读命令与后台模式的 dir 必须在沙箱内）：\n  - RunCommand(command=\"npm install\", description=\"安装依赖\", dir=\"{}/subdir\")\n  - 启动长周期服务用 RunCommand(..., run_in_background=true)",
+            "当前工作目录已锁定为沙箱：'{}'\n- 沙箱内你可以自由操作：读写文件、创建目录、执行命令（写操作仍遵循权限设置）\n- 当前工作目录就是沙箱根目录，所有相对路径都从这个目录出发\n- 沙箱外路径采用分级边界：写类文件工具、非只读/后台命令的外部 dir 及明确写向项目外的重定向/写选项一律硬禁止（自动拒绝）；只读类工具与前台只读命令可跨目录读取（非完全批准档弹窗确认，支持「本项目允许」记住）；临时补充不在系统 PATH 中的工具链目录、调用外部可执行程序或受管技能目录脚本会在非完全批准档首次确认（支持「本项目允许」记住）；非只读命令引用其他意图不明的项目外路径时每次必须人工确认\n- 绝对禁止使用 cd / Set-Location / chdir 切换目录（会被拦截）\n- 如果在子目录（或仅在只读命令下跨目录）执行命令，用 RunCommand 的 dir 参数（非只读命令与后台模式的 dir 必须在沙箱内）：\n  - RunCommand(command=\"npm install\", description=\"安装依赖\", dir=\"{}/subdir\")\n  - 启动长周期服务用 RunCommand(..., run_in_background=true)",
             workspace, workspace
         ),
     )]

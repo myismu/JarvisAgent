@@ -2140,6 +2140,7 @@ dependencies = [
  "tokio-util",
  "ts-rs",
  "uuid",
+ "winreg",
 ]
 
 [[package]]

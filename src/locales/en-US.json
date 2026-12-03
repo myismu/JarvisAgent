@@ -4,7 +4,7 @@
     "collapseSidebar": "Collapse sidebar",
     "showAgentPanel": "Open monitor window",
     "hideAgentPanel": "Close monitor window",
-    "sandboxBoundaryTitle": "Project session: writes and non-readonly commands are confined to the project directory ({dir}); reading outside is allowed only via read-only tools/commands (asks unless Full Approve, with project-level persistence).",
+    "sandboxBoundaryTitle": "Project session: file writes, external working directories for non-readonly commands, and explicit external write targets are confined to the project directory ({dir}); reading outside or using external toolchains/managed skill dirs not already in PATH prompts with project-level persistence; non-readonly commands referencing other external paths always require explicit approval.",
     "noSandbox": "Standalone",
     "noSandboxTitle": "Standalone session (no project bound): no project directory boundary; the agent may use absolute paths anywhere. File writes and commands still follow permission settings."
   },

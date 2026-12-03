@@ -668,8 +668,14 @@ impl Outcome {
 pub struct JudgementInput {
     /// 本次调用涉及的目标路径（相对或绝对都行，只用于统计与展示）
     pub targets: Vec<String>,
-    /// 落在项目外面的路径（调用方用沙箱规则算好）
+    /// 落在项目外面的明确写目标或通用外部路径（调用方用沙箱规则算好）：
+    /// - 写工具 / 非只读或后台命令的外部 `dir` / 命令内明确外部写目标 → 规则 2a 硬拒绝；
+    /// - 只读工具与前台只读命令 → 规则 2d 跨目录只读审批（`read_outside`）
     pub out_of_workspace: Vec<String>,
+    /// 非只读/后台命令中涉及的、不在系统可信 PATH 内的项目外工具链/可执行文件/受管技能脚本路径（选项 2.2）
+    pub outside_toolchain_paths: Vec<String>,
+    /// 非只读/后台命令中语义不明的项目外路径参数（方案 B：全档位强制人工确认，不静默放行）
+    pub outside_opaque_paths: Vec<String>,
     /// 本次调用一次影响几个文件（补丁可能一次动多个）
     pub files_in_call: usize,
     /// 本轮累计改动过的不同文件数（含本次）
@@ -746,12 +752,15 @@ pub fn judge(tool: &str, mode: ApprovalMode, input: &JudgementInput) -> ShadowDe
 
     // 2. 项目外路径（会话挂了项目 = 沙箱会话；非沙箱会话 workspace 为 None，不会走到这里）
     //
-    // 口径（读写分离）：
-    // - 只读操作（只读类工具，或前台只读命令）访问项目外路径：
-    //   · 完全批准档（FullApprove）直接放行；
-    //   · 请求审批 / 帮我批准档弹窗确认（Ask），并提供「本项目允许」持久化授权（read_outside）。
-    // - 非只读操作（写工具、非只读命令、后台服务等）涉及项目外路径：
-    //   · 一律硬拒绝（Deny），不受权限档位豁免。
+    // 分级裁决口径（按风险从高到低依次命中）：
+    // - 2a. 明确外部写边界（写类文件工具越界、非只读/后台命令外部 `dir`、命令明确外部写目标）：
+    //       一律硬拒绝（Deny），不受权限档位豁免；
+    //       对只读类工具与前台只读命令，`out_of_workspace` 代表跨目录只读（规则 2d：完全批准档放行，其余 Ask + read_outside）。
+    // - 2b. 非只读/后台命令含意图不明的外部路径（方案 B：`outside_opaque_paths`）：
+    //       所有档位（含完全批准档）均强制人工确认（Ask），不静默放行、不给持久化键。
+    // - 2c. 非只读/后台命令含不在系统 PATH 中的外部工具链/可执行文件/受管技能脚本（选项 2.2：`outside_toolchain_paths`）：
+    //       请求审批 / 帮我批准档弹卡确认并支持「本项目允许」持久化（`external_toolchain`）；
+    //       完全批准档不提前短路放行，继续走下方规则 4-5（确保破坏性警示依然必问，非破坏性命令自动放行并记审计日志）。
     if !input.out_of_workspace.is_empty() {
         let is_readonly_op = matches!(class, Some(ToolClass::ReadOnly))
             || (matches!(class, Some(ToolClass::RunCommand))
@@ -781,8 +790,33 @@ pub fn judge(tool: &str, mode: ApprovalMode, input: &JudgementInput) -> ShadowDe
             class,
             outcome: Outcome::Deny,
             reason: format!(
-                "路径在会话绑定的项目目录（沙箱写边界）外：{}。项目会话仅允许只读访问外部路径，禁止写入或执行非只读命令；如需修改其他目录，请让用户新建不挂项目的会话（非沙箱会话）。",
+                "路径在会话绑定的项目目录（沙箱写边界）外：{}。项目会话禁止向项目外写入或将非只读命令的工作目录切到项目外；如需修改其他目录，请让用户新建不挂项目的会话（非沙箱会话）。",
                 input.out_of_workspace.join(", ")
+            ),
+        };
+    }
+
+    // 2b. 方案 B：非只读/后台命令引用语义不明的项目外路径 → 全档位强制人工确认（Ask）
+    if !input.outside_opaque_paths.is_empty() {
+        return ShadowDecision {
+            class,
+            outcome: Outcome::Ask,
+            reason: format!(
+                "非只读命令引用项目外路径（需人工确认）：{}",
+                input.outside_opaque_paths.join(", ")
+            ),
+        };
+    }
+
+    // 2c. 选项 2.2：使用不在系统 PATH 中的外部工具链/可执行文件/受管技能脚本
+    //     非完全批准档首次弹卡（支持「本项目允许」持久化）；完全批准档落入下方规则 4-5（保留破坏性警示硬边界）。
+    if !input.outside_toolchain_paths.is_empty() && mode != ApprovalMode::FullApprove {
+        return ShadowDecision {
+            class,
+            outcome: Outcome::Ask,
+            reason: format!(
+                "使用项目外工具链/脚本：{}",
+                input.outside_toolchain_paths.join(", ")
             ),
         };
     }
@@ -1598,5 +1632,91 @@ mod tests {
             judge("mcp__fs__read_file", ApprovalMode::FullApprove, &input).outcome,
             Outcome::Allow
         );
+    }
+
+    #[test]
+    fn outside_opaque_paths_force_ask_in_all_modes_plan_b() {
+        let input = JudgementInput {
+            outside_opaque_paths: vec![r"C:\external\scripts\custom.py".to_string()],
+            ..allow_input()
+        };
+        for mode in all_modes() {
+            let decision = judge("RunCommand", mode, &input);
+            assert_eq!(
+                decision.outcome,
+                Outcome::Ask,
+                "方案 B：意图不明项目外路径在 {:?} 档必须强制人工确认",
+                mode
+            );
+            assert!(
+                decision.reason.contains("非只读命令引用项目外路径"),
+                "{}",
+                decision.reason
+            );
+        }
+    }
+
+    #[test]
+    fn outside_toolchain_paths_ask_until_full_approve_option_2_2() {
+        let input = JudgementInput {
+            outside_toolchain_paths: vec![r"C:\CustomTools\rust\bin".to_string()],
+            ..allow_input()
+        };
+        for mode in [ApprovalMode::RequestApproval, ApprovalMode::AutoApprove] {
+            let decision = judge("RunCommand", mode, &input);
+            assert_eq!(
+                decision.outcome,
+                Outcome::Ask,
+                "选项 2.2：不在系统 PATH 中的外部工具链目录在 {:?} 档应首次确认",
+                mode
+            );
+            assert!(
+                decision.reason.contains("项目外工具链"),
+                "{}",
+                decision.reason
+            );
+        }
+        // 完全批准档：无破坏性警示时放行（并由 enforce 写审计日志）
+        assert_eq!(
+            judge("RunCommand", ApprovalMode::FullApprove, &input).outcome,
+            Outcome::Allow
+        );
+
+        // 对照锁：完全批准档下若同时触发破坏性警示，绝不能因 2c 短路放行
+        let destructive_with_toolchain = JudgementInput {
+            outside_toolchain_paths: vec![r"C:\CustomTools\rust\bin".to_string()],
+            destructive_warning: true,
+            existing_warning: Some("检测到 Git 破坏性操作".to_string()),
+            ..allow_input()
+        };
+        assert_eq!(
+            judge(
+                "RunCommand",
+                ApprovalMode::FullApprove,
+                &destructive_with_toolchain
+            )
+            .outcome,
+            Outcome::Ask,
+            "外部工具链 + 破坏性操作在完全批准档仍必须人工确认"
+        );
+    }
+
+    #[test]
+    fn explicit_write_target_wins_over_toolchain_and_opaque() {
+        // 优先级锁：2a（明确外部写目标）高于 2b（不明外路径）与 2c（工具链路径），一律硬拒绝
+        let mixed = JudgementInput {
+            out_of_workspace: vec![r"E:\other\out.txt".to_string()],
+            outside_toolchain_paths: vec![r"C:\CustomTools\rust\bin".to_string()],
+            outside_opaque_paths: vec![r"C:\external\a.py".to_string()],
+            ..allow_input()
+        };
+        for mode in all_modes() {
+            assert_eq!(
+                judge("RunCommand", mode, &mixed).outcome,
+                Outcome::Deny,
+                "存在明确外部写目标时在 {:?} 档必须硬拒绝",
+                mode
+            );
+        }
     }
 }

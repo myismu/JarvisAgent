@@ -1,17 +1,18 @@
 //! # utils.rs — Shell 辅助工具
 //!
-//! 处理工作区目录解析、命令出口代码语义化及终端输出格式化。
+//! 处理工作区目录解析、命令出口代码语义化、终端输出格式化，并委托 `path_analysis` 提供沙箱路径校验入口。
 //!
 //! ## Key Exports
-//! - get_workspace(): 获取会话对应的工作区路径
-//! - interpret_exit_code(): 转换 exit_code 为具有语义的描述
-//! - format_shell_output(): 标准化并截断过长的 Shell 输出
+//! - `get_workspace()`: 获取会话对应的工作区路径
+//! - `interpret_exit_code()`: 转换 exit_code 为具有语义的描述
+//! - `format_shell_output()`: 标准化并截断过长的 Shell 输出
+//! - `collect_outside_command_paths()` / `check_command_paths()`: 委托 `path_analysis` 的兼容路径校验入口
 //!
 //! ## Dependencies
-//! - Internal: crate::core::tools::framework::permission::is_within_workspace
-//! - External: tauri::Manager
+//! - Internal: `super::path_analysis`, `crate::infra::shell_dialect`, `crate::infra::shell_env`
+//! - External: `tauri::Manager`
 
-use super::super::framework::permission::{has_parent_dir_segment, is_within_workspace};
+use super::path_analysis::{analyze_command_paths, analyze_command_paths_with, managed_skills_dir};
 use tauri::Manager;
 
 pub async fn get_workspace(app: &tauri::AppHandle, session_id: &str) -> Option<std::path::PathBuf> {
@@ -147,479 +148,38 @@ pub fn format_shell_output(
     result
 }
 
-/// 将命令字符串按空格分割为 token，保留引号包裹的完整路径
-fn split_command_tokens(cmd: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut in_quote = false;
-    let mut quote_char = '"';
-
-    for ch in cmd.chars() {
-        match ch {
-            '"' | '\'' => {
-                if in_quote && ch == quote_char {
-                    // 结束引号：闭合当前 token
-                    current.push(ch);
-                    tokens.push(current.clone());
-                    current.clear();
-                    in_quote = false;
-                } else if !in_quote {
-                    // 开始引号
-                    if !current.trim().is_empty() {
-                        tokens.push(current.clone());
-                    }
-                    current.clear();
-                    current.push(ch);
-                    in_quote = true;
-                    quote_char = ch;
-                } else {
-                    // 引号内遇到另一种引号，当作普通字符
-                    current.push(ch);
-                }
-            }
-            ' ' | '\t' => {
-                if in_quote {
-                    current.push(ch);
-                } else if !current.trim().is_empty() {
-                    tokens.push(current.clone());
-                    current.clear();
-                } else {
-                    current.clear();
-                }
-            }
-            _ => {
-                current.push(ch);
-            }
-        }
-    }
-    if !current.trim().is_empty() {
-        tokens.push(current);
-    }
-    tokens
-}
-
-/// 检查命令中的路径引用是否在沙箱内（检查绝对路径和 `..` 相对路径）
-/// 剥掉重定向前缀: >  >>  2>  1>  *>  n>  n>> 等
-fn strip_redirection_prefix(token: &str) -> &str {
-    let bytes = token.as_bytes();
-    let len = bytes.len();
-    if len == 0 {
-        return token;
-    }
-    // >>  2>>  1>>
-    if len >= 3 && (bytes[0] == b'2' || bytes[0] == b'1') && bytes[1] == b'>' && bytes[2] == b'>' {
-        return token[3..].trim_start();
-    }
-    // n> n>> (stdout/stderr numbered redirect)
-    if len >= 2 && bytes[0].is_ascii_digit() && bytes[1] == b'>' {
-        let start = if len > 2 && bytes[2] == b'>' { 3 } else { 2 };
-        return token[start..].trim_start();
-    }
-    // >>  >  *>  *>>
-    if len >= 2 && bytes[0] == b'>' && bytes[1] == b'>' {
-        return token[2..].trim_start();
-    }
-    if len >= 2 && bytes[0] == b'*' && bytes[1] == b'>' {
-        let start = if len > 2 && bytes[2] == b'>' { 3 } else { 2 };
-        return token[start..].trim_start();
-    }
-    if bytes[0] == b'>' {
-        return token[1..].trim_start();
-    }
-    token
-}
-
-/// `..` 只有作为独立路径段才算遍历，`30..42` / `a..b` 不算。
-/// 反斜杠统一按分隔符处理，避免 `..\secret` 这类 Windows 写法漏判。
-fn has_parent_segment(token: &str) -> bool {
-    // 与文件工具的路径闸门共用同一实现（framework::permission），
-    // 避免「命令里拦、文件工具里不拦」这类口径漂移
-    has_parent_dir_segment(token)
-}
-
-/// POSIX 参数 token 归一后的形态
-enum NormalizedToken {
-    /// 无害设备路径（/dev/null 等），不参与越界判定
-    Skip,
-    /// 换算成了 Windows 口径的绝对路径
-    Path(String),
-    /// 保持原样（相对路径、Windows 路径、未识别的 POSIX 绝对路径）
-    Unchanged,
-}
-
-/// 把 Git Bash 的 MSYS 路径换算成 Windows 路径：`/e/demo` → `E:\demo`。
-///
-/// 只在 Git Bash 方言下调用——Linux 主机上的 `/c/Users` 是真实目录，
-/// 不能按盘符误解。
-fn msys_path_to_windows(token: &str) -> Option<String> {
-    let rest = if let Some(rest) = token.strip_prefix("/cygdrive/") {
-        rest
-    } else {
-        let bytes = token.as_bytes();
-        if bytes.len() >= 3
-            && bytes[0] == b'/'
-            && bytes[1].is_ascii_alphabetic()
-            && bytes[2] == b'/'
-        {
-            // 跳过开头的 '/'，得到 `e/foo`
-            &token[1..]
-        } else {
-            return None;
-        }
-    };
-    let bytes = rest.as_bytes();
-    if bytes.is_empty() || !bytes[0].is_ascii_alphabetic() {
-        return None;
-    }
-    let drive = (bytes[0] as char).to_ascii_uppercase();
-    let tail = &rest[1..];
-    if tail.is_empty() {
-        return Some(format!("{}:\\", drive));
-    }
-    // 只认 `/e/...` 形态；`/etc` 这类不是盘符路径
-    let tail = tail.strip_prefix('/')?;
-    Some(format!("{}:\\{}", drive, tail.replace('/', "\\")))
-}
-
-/// 展开 `~/...` 为用户主目录（Windows 用 USERPROFILE，Unix 用 HOME）。
-fn expand_home(token: &str) -> Option<String> {
-    if token != "~" && !token.starts_with("~/") && !token.starts_with("~\\") {
-        return None;
-    }
-    let home = if cfg!(windows) {
-        std::env::var("USERPROFILE").ok()?
-    } else {
-        std::env::var("HOME").ok()?
-    };
-    let rest = token
-        .trim_start_matches('~')
-        .trim_start_matches(['/', '\\']);
-    if rest.is_empty() {
-        Some(home)
-    } else {
-        Some(format!(
-            "{}\\{}",
-            home.trim_end_matches(['/', '\\']),
-            rest.replace('/', "\\")
-        ))
-    }
-}
-
-/// Windows 程序的 `/F`、`/PID` 形式开关。
-///
-/// 判定刻意收窄：只有"单段、纯字母、要么单字母要么不超过 5 字母且全大写"才算开关。
-/// `/e/demo`、`/usr/bin`、`/tmp/x` 都会落到路径分支，不会被误当成开关放过。
-/// 已知代价：单字母小写开关与盘符根目录（`/c`）无法区分，这里按开关处理——
-/// 裸盘符根作为命令参数没有实际用途，而 `cmd /c` 是高频写法。
-fn is_windows_style_switch(token: &str) -> bool {
-    let Some(rest) = token.strip_prefix('/') else {
-        return false;
-    };
-    if rest.is_empty() || rest.contains('/') {
-        return false;
-    }
-    let all_alpha = rest.chars().all(|c| c.is_ascii_alphabetic());
-    all_alpha
-        && (rest.len() == 1 || (rest.len() <= 5 && rest.chars().all(|c| c.is_ascii_uppercase())))
-}
-
-/// POSIX token 归一：设备路径跳过、Git Bash 路径换算、`~` 展开。
-fn normalize_posix_token(token: &str, git_bash: bool) -> NormalizedToken {
-    if matches!(
-        token,
-        "/dev/null" | "/dev/stdout" | "/dev/stderr" | "/dev/tty" | "/dev/zero"
-    ) {
-        return NormalizedToken::Skip;
-    }
-    if git_bash {
-        if let Some(path) = msys_path_to_windows(token) {
-            return NormalizedToken::Path(path);
-        }
-    }
-    if let Some(path) = expand_home(token) {
-        return NormalizedToken::Path(path);
-    }
-    NormalizedToken::Unchanged
-}
-
-/// 是否为 Windows 盘符绝对路径（`X:\` 或 `X:/`）
-fn is_windows_absolute(token: &str) -> bool {
-    token.len() >= 3
-        && token.as_bytes()[1] == b':'
-        && (token.as_bytes()[2] == b'\\' || token.as_bytes()[2] == b'/')
-}
-
-/// `--opt=value` 的值如果是路径，收集落在沙箱外的路径（如 `npm --prefix /e/out`）。
-fn collect_option_value_outside_path(
-    value: &str,
-    git_bash: bool,
-    workspace: &std::path::Path,
-    outside: &mut Vec<String>,
-) {
-    let normalized = match normalize_posix_token(value, git_bash) {
-        NormalizedToken::Skip => return,
-        NormalizedToken::Path(path) => path,
-        NormalizedToken::Unchanged => value.to_string(),
-    };
-    if (is_windows_absolute(&normalized) || normalized.starts_with('/'))
-        && !is_within_workspace(&normalized, Some(workspace))
-    {
-        if !outside.contains(&normalized) {
-            outside.push(normalized);
-        }
-        return;
-    }
-    if has_parent_segment(&normalized) {
-        let combined = workspace.join(&normalized);
-        let combined_str = combined.to_string_lossy().into_owned();
-        if !is_within_workspace(&combined_str, Some(workspace)) && !outside.contains(&combined_str)
-        {
-            outside.push(combined_str);
-        }
-    }
-}
-
-/// 收集命令中所有落在沙箱外的路径；遇到无法静态解析的环境变量绕过写法直接返回 `Err`。
-///
-/// 唯一口径：外层策略判定（`policy_guard`）与执行层（`execution`）共用，
-/// 避免“只读命令放行项目外、非只读命令拦截项目外”两侧口径漂移。
+/// 收集命令中所有落在沙箱外的路径（扁平口径，委托给 `path_analysis`）；
+/// 遇到无法静态解析的环境变量绕过写法或 `..` 目录遍历直接返回 `Err`。
 pub fn collect_outside_command_paths(
     cmd: &str,
     workspace: &std::path::Path,
 ) -> Result<Vec<String>, String> {
-    collect_outside_command_paths_for(&crate::infra::shell_dialect::current(), cmd, workspace)
+    Ok(analyze_command_paths(cmd, workspace)?.all_outside_paths())
 }
 
-/// 按指定方言收集命令中落在沙箱外的路径；遇到环境变量构造路径等绕过手法直接返回 `Err`。
+/// 按指定方言收集命令中落在沙箱外的路径（委托给 `path_analysis`）。
 pub fn collect_outside_command_paths_for(
     dialect: &crate::infra::shell_dialect::ShellDialect,
     cmd: &str,
     workspace: &std::path::Path,
 ) -> Result<Vec<String>, String> {
-    let mut outside: Vec<String> = Vec::new();
-    let git_bash = dialect.is_git_bash();
-    for (i, part) in split_command_tokens(cmd).into_iter().enumerate() {
-        let mut trimmed = part.trim_matches('"').trim_matches('\'').to_string();
-        // 剥掉重定向前缀 (>  >>  2>  1>  *>  2>> 等)，避免路径被 ">C:\..." 格式隐藏
-        trimmed = strip_redirection_prefix(&trimmed).to_string();
-
-        // 跳过第一个 token（命令可执行文件本身，如 "C:\Program Files\nodejs\npm.cmd"）
-        if i == 0 {
-            continue;
-        }
-
-        // 选项与开关：两种方言的形态不同
-        if dialect.is_bash() {
-            // `--opt=value` 的值可能是路径（如 npm 的 --prefix），不能整条跳过
-            if trimmed.starts_with('-') {
-                if let Some((_, value)) = trimmed.split_once('=') {
-                    collect_option_value_outside_path(value, git_bash, workspace, &mut outside);
-                }
-                continue;
-            }
-            // Windows 程序的 `/F`、`/PID` 形式开关
-            if is_windows_style_switch(&trimmed) {
-                continue;
-            }
-        } else if trimmed.starts_with('-') || trimmed.starts_with('/') {
-            // PowerShell 方言维持原口径：`/` 开头一律视为开关
-            continue;
-        }
-
-        // 跳过子命令关键字 (npm install 中的 install, git clone 中的 clone 等)
-        if i == 1
-            && matches!(
-                trimmed.to_lowercase().as_str(),
-                "install"
-                    | "uninstall"
-                    | "run"
-                    | "start"
-                    | "test"
-                    | "build"
-                    | "dev"
-                    | "serve"
-                    | "lint"
-                    | "format"
-                    | "clean"
-                    | "init"
-                    | "add"
-                    | "remove"
-                    | "update"
-                    | "upgrade"
-                    | "publish"
-                    | "login"
-                    | "logout"
-                    | "whoami"
-                    | "config"
-                    | "link"
-                    | "unlink"
-                    | "audit"
-                    | "outdated"
-                    | "dedupe"
-                    | "prune"
-                    | "shrinkwrap"
-                    | "bundle"
-                    | "help"
-                    | "version"
-                    | "search"
-                    | "docs"
-                    | "clone"
-                    | "fetch"
-                    | "pull"
-                    | "push"
-                    | "merge"
-                    | "rebase"
-                    | "branch"
-                    | "checkout"
-                    | "commit"
-                    | "diff"
-                    | "log"
-                    | "status"
-                    | "stash"
-                    | "tag"
-                    | "remote"
-                    | "reset"
-                    | "restore"
-                    | "revert"
-                    | "switch"
-                    | "cherry-pick"
-                    | "bisect"
-                    | "blame"
-                    | "grep"
-            )
-        {
-            continue;
-        }
-
-        // 跳过常见的命令关键字和 shell 内建命令
-        if matches!(
-            trimmed.to_lowercase().as_str(),
-            "npm"
-                | "npx"
-                | "node"
-                | "git"
-                | "cargo"
-                | "python"
-                | "python3"
-                | "mkdir"
-                | "dir"
-                | "ls"
-                | "echo"
-                | "type"
-                | "copy"
-                | "move"
-                | "del"
-                | "ren"
-                | "set"
-                | "cd"
-                | "pwd"
-                | "cat"
-                | "rm"
-                | "cp"
-                | "mv"
-                | "find"
-                | "grep"
-                | "sed"
-                | "awk"
-                | "chmod"
-                | "chown"
-                | "netstat"
-                | "tasklist"
-                | "Get-Process"
-                | "Get-Service"
-                | "Get-ChildItem"
-                | "Set-Location"
-                | "Select-Object"
-                | "Select-String"
-                | "Where-Object"
-                | "Start-Sleep"
-                | "Stop-Process"
-                | "Start-Service"
-                | "Write-Output"
-                | "Write-Host"
-                | "New-Item"
-                | "Remove-Item"
-                | "Copy-Item"
-                | "Move-Item"
-                | "Rename-Item"
-                | "Test-Path"
-                | "Invoke-WebRequest"
-                | "Invoke-RestMethod"
-                | "ConvertFrom-Json"
-                | "ConvertTo-Json"
-                | "ForEach-Object"
-                | "Sort-Object"
-                | "Group-Object"
-                | "Format-Table"
-                | "Format-List"
-                | "Out-File"
-                | "Out-String"
-                | "Set-Content"
-                | "Get-Content"
-                | "Add-Content"
-                | "Clear-Content"
-                | "Measure-Object"
-                | "Export-Csv"
-                | "Import-Csv"
-        ) {
-            continue;
-        }
-
-        // POSIX 方言：先换算 MSYS 路径（/e/... → E:\...）与 ~ 展开，
-        // 否则所有 Git Bash 绝对路径都会被当成"非绝对路径"直接放行。
-        let normalized = if dialect.is_bash() {
-            match normalize_posix_token(&trimmed, git_bash) {
-                NormalizedToken::Skip => continue,
-                NormalizedToken::Path(path) => path,
-                NormalizedToken::Unchanged => trimmed.clone(),
-            }
-        } else {
-            trimmed.clone()
-        };
-
-        // POSIX 方言禁止用环境变量构造路径（$HOME/x 这类写法绕过静态校验）
-        if dialect.is_bash() && normalized.starts_with('$') && normalized.contains('/') {
-            return Err(format!(
-                "沙箱限制：命令包含环境变量引用 '{}'，沙箱内禁止使用环境变量构造路径。\
-                 请使用沙箱内的相对路径或绝对路径。",
-                normalized
-            ));
-        }
-
-        // 检查绝对路径：Windows 的 X:\ / X:/，以及 POSIX 的 / 开头路径
-        if is_windows_absolute(&normalized) || normalized.starts_with('/') {
-            if !is_within_workspace(&normalized, Some(workspace)) && !outside.contains(&normalized)
-            {
-                outside.push(normalized);
-            }
-        }
-        // 检查相对路径遍历：`..` 必须是独立路径段（30..42 / a..b 不算遍历）
-        else if has_parent_segment(&normalized) {
-            let combined = workspace.join(&normalized);
-            let combined_str = combined.to_string_lossy().into_owned();
-            if !is_within_workspace(&combined_str, Some(workspace))
-                && !outside.contains(&combined_str)
-            {
-                outside.push(combined_str);
-            }
-        }
-        // 沙箱内禁止使用环境变量构造路径（$env:VAR / %VAR% / PowerShell 未展开的 ~）
-        // 修复：原先误嵌套在 `has_parent_segment` 内部，导致不含 `..` 的 `$env:USERPROFILE\...` 漏检。
-        else if is_env_var_reference(&trimmed) {
-            return Err(format!(
-                "沙箱限制：命令包含环境变量引用 '{}'，沙箱内禁止使用环境变量构造路径。请使用明确的绝对路径或沙箱内相对路径。",
-                trimmed
-            ));
-        }
-    }
-    Ok(outside)
+    let sys_dirs = crate::infra::shell_env::subprocess_path_dirs();
+    let skills_dir = managed_skills_dir();
+    Ok(analyze_command_paths_with(
+        dialect,
+        cmd,
+        workspace,
+        &sys_dirs,
+        skills_dir.as_deref(),
+    )?
+    .all_outside_paths())
 }
 
 pub fn check_command_paths(cmd: &str, workspace: &std::path::Path) -> Result<(), String> {
     check_command_paths_for(&crate::infra::shell_dialect::current(), cmd, workspace)
 }
 
-/// 按指定方言校验命令里的路径是否都在沙箱内（供非只读命令硬拦截与既有单测调用）。
+/// 按指定方言校验命令里的路径是否都在沙箱内（供既有单测与严格校验路径调用）。
 pub fn check_command_paths_for(
     dialect: &crate::infra::shell_dialect::ShellDialect,
     cmd: &str,
@@ -634,21 +194,6 @@ pub fn check_command_paths_for(
         ));
     }
     Ok(())
-}
-
-/// 检测 token 是否包含环境变量引用（$env:VAR / %VAR% / ~ home）
-fn is_env_var_reference(token: &str) -> bool {
-    if token.contains("$env:") || token.contains("${env:") {
-        return true;
-    }
-    if token.starts_with('%') && token.contains('%') && token.len() > 2 {
-        return true;
-    }
-    // Unix/PowerShell home 目录展开: ~/Desktop, ~\Documents
-    if token.starts_with('~') {
-        return true;
-    }
-    false
 }
 
 /// 判断退出码是否代表真正的错误（基于命令语义）
@@ -721,9 +266,8 @@ pub fn shell_tool_short_description() -> &'static str {
 
 #[cfg(test)]
 mod path_and_truncation_tests {
-    use super::{
-        check_command_paths, check_command_paths_for, format_shell_output, msys_path_to_windows,
-    };
+    use super::super::path_analysis::msys_path_to_windows;
+    use super::{check_command_paths, check_command_paths_for, format_shell_output};
     use crate::infra::shell_dialect::ShellDialect;
     use std::path::{Path, PathBuf};
 

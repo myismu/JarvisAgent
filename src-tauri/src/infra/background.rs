@@ -420,6 +420,8 @@ impl BackgroundManager {
 
         let mut cmd = tokio::process::Command::new(&shell);
         cmd.no_window().current_dir(&target_dir).args(&shell_args);
+        // 与前台执行层共用同一套 PATH 刷新逻辑，避免后台任务找不到最新安装的本机工具链
+        crate::infra::shell_env::apply_subprocess_env(&mut cmd);
 
         let mut child = match cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
             Ok(c) => c,

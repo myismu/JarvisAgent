@@ -373,6 +373,8 @@ mod tests {
             files_in_call: 0,
             files_in_turn: 0,
             out_of_workspace: Vec::new(),
+            outside_toolchain_paths: Vec::new(),
+            outside_opaque_paths: Vec::new(),
             target_exists: None,
             existing_deny_reason: None,
             warning: None,
@@ -498,7 +500,80 @@ mod tests {
             verdict.deny_reason
         );
         assert!(verdict.is_readonly);
-        assert_eq!(verdict.outside_paths, vec!["D:\\external\\a.txt"]);
+        assert_eq!(verdict.outside_opaque_paths, vec!["D:\\external\\a.txt"]);
+    }
+
+    #[test]
+    fn external_toolchain_allowance_keys_normalize_dirs_and_files() {
+        let keys = external_toolchain_allowance_keys(&[
+            r"C:\CustomTools\rust\bin".to_string(),
+            r"C:\CustomTools\rust\bin\cargo.exe".to_string(),
+            r"C:\Users\沐\AppData\Local\skills\ui-ux-pro-max\scripts\search.py".to_string(),
+        ]);
+        assert_eq!(keys.len(), 2, "同工具链目录与旗下可执行文件应合并为一把键：{:?}", keys);
+        assert_eq!(keys[0].kind, ALLOWANCE_KIND_EXTERNAL_TOOLCHAIN);
+        assert_eq!(keys[0].scope, r"C:\CustomTools\rust\bin");
+        assert!(keys[0].label.contains("工具链/脚本目录"));
+        assert_eq!(
+            keys[1].scope,
+            r"C:\Users\沐\AppData\Local\skills\ui-ux-pro-max\scripts"
+        );
+    }
+
+    #[test]
+    fn command_prefix_scopes_strips_env_setup_segments() {
+        // 临时补充 PATH 的段不该产出僵硬的整串精确键，应准确提取后面的主命令前缀
+        let bash_scopes = command_prefix_scopes(
+            r#"export PATH="/c/CustomTools/rust/bin:$PATH" && cargo test --lib"#,
+        )
+        .expect("应有命令键");
+        let scopes: Vec<&str> = bash_scopes.iter().map(|(s, _)| s.as_str()).collect();
+        assert_eq!(scopes, vec!["cargo test"]);
+
+        let inline_scopes =
+            command_prefix_scopes(r#"PATH="/c/CustomTools/rust/bin:$PATH" cargo check --all"#)
+                .expect("应有命令键");
+        assert_eq!(inline_scopes[0].0, "cargo check");
+
+        let ps_scopes = command_prefix_scopes(
+            r#"$env:PATH = "C:\CustomTools\rust\bin;" + $env:PATH; cargo build"#,
+        )
+        .expect("应有命令键");
+        let ps_list: Vec<&str> = ps_scopes.iter().map(|(s, _)| s.as_str()).collect();
+        assert_eq!(ps_list, vec!["cargo build"]);
+    }
+
+    #[test]
+    fn toolchain_allowance_keys_compose_command_keys_in_request_mode() {
+        let toolchain = vec![r"C:\CustomTools\rust\bin".to_string()];
+        let input = json!({
+            "command": r#"$env:PATH = "C:\CustomTools\rust\bin;" + $env:PATH; cargo test"#
+        });
+        let auto_keys = toolchain_allowance_keys_for_mode(
+            ApprovalMode::AutoApprove,
+            Some(ToolClass::RunCommand),
+            &input,
+            &[],
+            Some(std::path::Path::new("E:/proj")),
+            &toolchain,
+        );
+        // 帮我批准档：只需确认外部工具链目录
+        assert_eq!(auto_keys.len(), 1);
+        assert_eq!(auto_keys[0].kind, ALLOWANCE_KIND_EXTERNAL_TOOLCHAIN);
+
+        let req_keys = toolchain_allowance_keys_for_mode(
+            ApprovalMode::RequestApproval,
+            Some(ToolClass::RunCommand),
+            &input,
+            &[],
+            Some(std::path::Path::new("E:/proj")),
+            &toolchain,
+        );
+        // 请求审批档：必须组合外部工具链目录 + 命令前缀双键，防止工具链授权绕过命令审批
+        assert_eq!(req_keys.len(), 2);
+        assert_eq!(req_keys[0].kind, ALLOWANCE_KIND_EXTERNAL_TOOLCHAIN);
+        assert_eq!(req_keys[1].kind, ALLOWANCE_KIND_COMMAND);
+        assert_eq!(req_keys[1].scope, "cargo test");
     }
 }
 
@@ -510,6 +585,10 @@ pub struct PreparedFacts {
     pub files_in_call: usize,
     pub files_in_turn: usize,
     pub out_of_workspace: Vec<String>,
+    /// 非只读/后台命令中涉及的项目外工具链/可执行文件/受管技能脚本路径（选项 2.2）
+    pub outside_toolchain_paths: Vec<String>,
+    /// 非只读/后台命令中语义不明的项目外路径参数（方案 B：全档位强制人工确认）
+    pub outside_opaque_paths: Vec<String>,
     /// 目标文件是否已存在（覆盖判断）
     pub target_exists: Option<bool>,
     pub existing_deny_reason: Option<String>,
@@ -529,6 +608,8 @@ impl PreparedFacts {
         JudgementInput {
             targets: self.targets.clone(),
             out_of_workspace: self.out_of_workspace.clone(),
+            outside_toolchain_paths: self.outside_toolchain_paths.clone(),
+            outside_opaque_paths: self.outside_opaque_paths.clone(),
             files_in_call: self.files_in_call,
             files_in_turn: self.files_in_turn,
             target_exists: self.target_exists,
@@ -608,10 +689,35 @@ pub async fn prepare_facts(ctx: &SessionContext, tool: &str, input: &Value) -> P
     };
 
     let command_info = inspect_existing_guards(tool, input, workspace.as_deref());
-    // 合并命令参数中检测出的项目外路径（供 policy::judge 按“只读 Ask/Allow、非只读 Deny”统一裁决）
-    for path in &command_info.outside_paths {
-        if !out_of_workspace.contains(path) {
-            out_of_workspace.push(path.clone());
+    let mut command_is_readonly = command_info.is_readonly;
+    let mut outside_toolchain_paths: Vec<String> = Vec::new();
+    let mut outside_opaque_paths: Vec<String> = Vec::new();
+
+    if tool == "RunCommand" {
+        let is_readonly_fg = command_is_readonly && !is_background_run;
+        if is_readonly_fg && command_info.outside_write_targets.is_empty() {
+            // 前台只读命令：项目外路径统一归入 out_of_workspace，沿用既有跨目录只读（read_outside）流程
+            for path in command_info
+                .outside_toolchain_paths
+                .iter()
+                .chain(command_info.outside_opaque_paths.iter())
+            {
+                if !out_of_workspace.contains(path) {
+                    out_of_workspace.push(path.clone());
+                }
+            }
+        } else {
+            // 防御性收口：即使误判为只读，只要出现明确外部写目标也一律按非只读硬拒绝
+            if !command_info.outside_write_targets.is_empty() {
+                command_is_readonly = false;
+            }
+            for path in &command_info.outside_write_targets {
+                if !out_of_workspace.contains(path) {
+                    out_of_workspace.push(path.clone());
+                }
+            }
+            outside_toolchain_paths = command_info.outside_toolchain_paths;
+            outside_opaque_paths = command_info.outside_opaque_paths;
         }
     }
 
@@ -636,13 +742,27 @@ pub async fn prepare_facts(ctx: &SessionContext, tool: &str, input: &Value) -> P
         state.files.len()
     };
 
+    let mode = ApprovalMode::from_str(ctx.approval_mode.lock().await.as_str());
     let is_readonly_outside = !out_of_workspace.is_empty()
         && (matches!(class, Some(ToolClass::ReadOnly))
             || (matches!(class, Some(ToolClass::RunCommand))
-                && command_info.is_readonly
+                && command_is_readonly
                 && !is_background_run));
-    let allowance = if is_readonly_outside {
+    let allowance = if !outside_opaque_paths.is_empty() {
+        // 方案 B：非只读命令引用语义不明外部路径 → 每次人工确认，绝不发放持久化放行键
+        Vec::new()
+    } else if is_readonly_outside {
         read_outside_allowance_keys(tool, &out_of_workspace)
+    } else if !outside_toolchain_paths.is_empty() {
+        // 选项 2.2：不在系统 PATH 中的外部工具链/受管技能目录 → 目录级持久化键（请求审批档自动组合命令键）
+        toolchain_allowance_keys_for_mode(
+            mode,
+            class,
+            input,
+            &targets,
+            workspace.as_deref(),
+            &outside_toolchain_paths,
+        )
     } else {
         allowance_keys_for(class, input, &targets, workspace.as_deref())
     };
@@ -653,11 +773,13 @@ pub async fn prepare_facts(ctx: &SessionContext, tool: &str, input: &Value) -> P
         files_in_call,
         files_in_turn,
         out_of_workspace,
+        outside_toolchain_paths,
+        outside_opaque_paths,
         target_exists,
         existing_deny_reason: command_info.deny_reason,
         warning: command_info.warning,
         destructive_warning: command_info.destructive,
-        command_is_readonly: command_info.is_readonly,
+        command_is_readonly,
         allowance,
         mcp_trusted: false,
     }
@@ -679,8 +801,12 @@ struct ExistingGuardVerdict {
     /// 与 `warning` 分开：`warning` 是所有提醒的合并文案，完全批准档只用本字段决定问不问。
     destructive: bool,
     is_readonly: bool,
-    /// 命令参数中解析出的项目外路径（交由 `policy::judge` 按只读/非只读分别处理）
-    outside_paths: Vec<String>,
+    /// 命令中明确指向项目外的写目标路径（硬拒绝）
+    outside_write_targets: Vec<String>,
+    /// 命令中不在系统可信 PATH 中的外部工具链/可执行文件/受管技能脚本路径（选项 2.2）
+    outside_toolchain_paths: Vec<String>,
+    /// 命令中语义不明的项目外路径参数（只读命令走 read_outside；非只读走方案 B 强制 Ask）
+    outside_opaque_paths: Vec<String>,
 }
 
 fn inspect_existing_guards(
@@ -689,7 +815,7 @@ fn inspect_existing_guards(
     workspace: Option<&std::path::Path>,
 ) -> ExistingGuardVerdict {
     use crate::core::tools::shell_tools::{
-        execution, readonly, security, types::SafetyResult, utils,
+        execution, path_analysis, readonly, security, types::SafetyResult,
     };
 
     let command = input["command"].as_str().unwrap_or("").to_string();
@@ -699,7 +825,9 @@ fn inspect_existing_guards(
             warning: None,
             destructive: false,
             is_readonly: false,
-            outside_paths: Vec::new(),
+            outside_write_targets: Vec::new(),
+            outside_toolchain_paths: Vec::new(),
+            outside_opaque_paths: Vec::new(),
         };
     }
     let mut warning = match security::check_command_safety(&command) {
@@ -709,25 +837,35 @@ fn inspect_existing_guards(
                 warning: None,
                 destructive: false,
                 is_readonly: false,
-                outside_paths: Vec::new(),
+                outside_write_targets: Vec::new(),
+                outside_toolchain_paths: Vec::new(),
+                outside_opaque_paths: Vec::new(),
             };
         }
         SafetyResult::Warn(msg) => Some(msg),
         SafetyResult::Safe => None,
     };
     let is_readonly = readonly::is_readonly_command(&command);
-    let mut outside_paths = Vec::new();
+    let mut outside_write_targets = Vec::new();
+    let mut outside_toolchain_paths = Vec::new();
+    let mut outside_opaque_paths = Vec::new();
     if let Some(ws) = workspace {
-        match utils::collect_outside_command_paths(&command, ws) {
-            Ok(paths) => outside_paths = paths,
+        match path_analysis::analyze_command_paths(&command, ws) {
+            Ok(analysis) => {
+                outside_write_targets = analysis.write_targets;
+                outside_toolchain_paths = analysis.toolchain_paths;
+                outside_opaque_paths = analysis.opaque_external_paths;
+            }
             Err(err) => {
-                // 环境变量构造路径等绕过写法：无论是否只读，一律硬拒绝
+                // 无法静态校验的环境变量构造路径、高危注入变量与 `..` 遍历：无论是否只读，一律硬拒绝
                 return ExistingGuardVerdict {
                     deny_reason: Some(format!("命令路径安全检查拦截：{}", err)),
                     warning,
                     destructive: false,
                     is_readonly,
-                    outside_paths: Vec::new(),
+                    outside_write_targets: Vec::new(),
+                    outside_toolchain_paths: Vec::new(),
+                    outside_opaque_paths: Vec::new(),
                 };
             }
         }
@@ -738,7 +876,9 @@ fn inspect_existing_guards(
             warning,
             destructive: false,
             is_readonly,
-            outside_paths,
+            outside_write_targets,
+            outside_toolchain_paths,
+            outside_opaque_paths,
         };
     }
     // 破坏性操作单独标记：完全批准档只用它决定要不要问（普通提醒在该档放行）。
@@ -775,7 +915,9 @@ fn inspect_existing_guards(
         warning,
         destructive,
         is_readonly,
-        outside_paths,
+        outside_write_targets,
+        outside_toolchain_paths,
+        outside_opaque_paths,
     }
 }
 
@@ -792,15 +934,97 @@ pub struct AllowanceKey {
     pub label: String,
 }
 
-/// 类别常量：编辑项目 / 删除文件 / 跑命令 / 跨目录读取项目外路径。
+/// 类别常量：编辑项目 / 删除文件 / 跑命令 / 跨目录读取项目外路径 / 使用项目外工具链或受管技能目录。
 pub const ALLOWANCE_KIND_EDIT: &str = "edit_project";
 pub const ALLOWANCE_KIND_DELETE: &str = "delete";
 pub const ALLOWANCE_KIND_COMMAND: &str = "run_command";
 pub const ALLOWANCE_KIND_READ_OUTSIDE: &str = "read_outside";
+/// 外部工具链/可执行文件/受管技能脚本目录授权类别（选项 2.2，支持「本项目允许」持久化落盘与目录前缀继承）
+pub const ALLOWANCE_KIND_EXTERNAL_TOOLCHAIN: &str = "external_toolchain";
 /// MCP 单工具级允许类别（用于未信任服务：允许在当前项目放行某一个具体 MCP 工具）
 pub const ALLOWANCE_KIND_MCP_TOOL: &str = "mcp_tool";
 /// MCP 整服务级允许类别（用于已信任服务：一次授权放行该服务在当前项目内的全部工具）
 pub const ALLOWANCE_KIND_MCP_SERVER: &str = "mcp_server";
+
+/// 为外部工具链/受管技能脚本生成「本项目允许」目录级范围键（选项 2.2）。
+///
+/// 目录归一策略：
+/// - 磁盘上已是目录，保持目录本身；
+/// - 磁盘上已是文件，或带有常见可执行/脚本扩展名（如 `.exe` / `.py` / `.sh`），取其父目录；
+/// - 其余按目录路径保留（防止测试或未创建目录被误放大到上级目录）。
+fn external_toolchain_allowance_keys(toolchain_paths: &[String]) -> Vec<AllowanceKey> {
+    let mut keys: Vec<AllowanceKey> = Vec::new();
+    for raw in toolchain_paths {
+        let p = std::path::Path::new(raw);
+        let dir_path = if p.is_dir() {
+            p.to_path_buf()
+        } else if p.is_file() || has_executable_or_script_extension(p) {
+            p.parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .map(|parent| parent.to_path_buf())
+                .unwrap_or_else(|| p.to_path_buf())
+        } else {
+            p.to_path_buf()
+        };
+        let scope = normalize_dir_key(&dir_path);
+        if scope.is_empty() || keys.iter().any(|k| k.scope == scope) {
+            continue;
+        }
+        keys.push(AllowanceKey {
+            kind: ALLOWANCE_KIND_EXTERNAL_TOOLCHAIN,
+            label: format!("使用项目外工具链/脚本目录 {}", scope),
+            scope,
+        });
+    }
+    keys
+}
+
+fn has_executable_or_script_extension(path: &std::path::Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "exe"
+            | "cmd"
+            | "bat"
+            | "com"
+            | "ps1"
+            | "sh"
+            | "py"
+            | "js"
+            | "mjs"
+            | "cjs"
+            | "ts"
+            | "rb"
+            | "pl"
+    )
+}
+
+/// 按当前权限档位组合外部工具链授权键（纯函数，便于单测）：
+/// - `AutoApprove` / `FullApprove`：命令本身由档位豁免，只需外部工具链目录键；
+/// - `RequestApproval`：同时要求外部工具链目录键 + 命令本身前缀键，防止授权工具链目录后顺带绕过命令审批。
+fn toolchain_allowance_keys_for_mode(
+    mode: ApprovalMode,
+    class: Option<ToolClass>,
+    input: &Value,
+    targets: &[String],
+    workspace: Option<&std::path::Path>,
+    toolchain_paths: &[String],
+) -> Vec<AllowanceKey> {
+    let mut keys = external_toolchain_allowance_keys(toolchain_paths);
+    if mode == ApprovalMode::RequestApproval {
+        for cmd_key in allowance_keys_for(class, input, targets, workspace) {
+            if !keys
+                .iter()
+                .any(|existing| existing.kind == cmd_key.kind && existing.scope == cmd_key.scope)
+            {
+                keys.push(cmd_key);
+            }
+        }
+    }
+    keys
+}
 
 /// 为跨目录只读操作生成「本项目允许」范围键：每个项目外目标归一到其目录，
 /// 配合 `state.rs` 的目录前缀继承（`scope_covers`），允许一次后该外部目录及其子目录均免再问，
@@ -881,12 +1105,44 @@ const PREFIX_WIDENING_ALLOWED: &[&str] = &[
 ///
 /// **唯一口径**：`allowance_key_for`（外层判定）与 `command_allowed`（shell 工具内部的
 /// 第二道门）都调用这里，保证两边算出来的键一字不差，否则会出现"外层放行、内层又弹卡"。
-pub fn command_prefix_scope(command: &str) -> Option<(String, String)> {
-    let trimmed = command.trim();
-    if trimmed.is_empty() {
+/// 判断命令段是否以环境变量设置语法开头（Bash `export`/`NAME=...` 或 PowerShell `$env:NAME = ...`）。
+fn starts_with_env_setup_syntax(segment: &str) -> bool {
+    let trimmed = segment.trim_start();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("export ") || lower.starts_with("$env:") || lower.starts_with("${env:") {
+        return true;
+    }
+    if let Some(first) = trimmed.split_whitespace().next() {
+        if let Some((name, _)) = first.split_once('=') {
+            return !name.is_empty()
+                && name
+                    .chars()
+                    .next()
+                    .map(|c| c.is_ascii_alphabetic() || c == '_')
+                    .unwrap_or(false)
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        }
+    }
+    false
+}
+
+/// 按字面语法推断剥离前导环境变量时应使用的方言（兼容单测未初始化全局方言场景）。
+fn infer_dialect_for_env_strip(segment: &str) -> crate::infra::shell_dialect::ShellDialect {
+    let lower = segment.trim_start().to_ascii_lowercase();
+    if lower.starts_with("$env:") || lower.starts_with("${env:") {
+        crate::infra::shell_dialect::ShellDialect::PowerShell
+    } else {
+        crate::infra::shell_dialect::ShellDialect::Bash {
+            program: std::path::PathBuf::from("bash"),
+            git_bash: cfg!(windows),
+        }
+    }
+}
+
+fn scope_from_words(words: &[&str]) -> Option<(String, String)> {
+    if words.is_empty() {
         return None;
     }
-    let words: Vec<&str> = trimmed.split_whitespace().collect();
     let head = words[0];
     let widen = PREFIX_WIDENING_ALLOWED.contains(&head);
     let scope = if widen {
@@ -906,6 +1162,25 @@ pub fn command_prefix_scope(command: &str) -> Option<(String, String)> {
         format!("同一条命令：{}", short)
     };
     Some((scope, label))
+}
+
+pub fn command_prefix_scope(command: &str) -> Option<(String, String)> {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if starts_with_env_setup_syntax(trimmed) {
+        let dialect = infer_dialect_for_env_strip(trimmed);
+        let stripped = crate::core::tools::shell_tools::path_analysis::strip_leading_env_and_wrappers(
+            &dialect, trimmed,
+        );
+        if !stripped.is_empty() {
+            let refs: Vec<&str> = stripped.iter().map(String::as_str).collect();
+            return scope_from_words(&refs);
+        }
+    }
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    scope_from_words(&words)
 }
 
 /// 把一条命令按 shell 分隔符切成**命令段**（`;` / `&&` / `||` / `|` 都是命令边界）。
@@ -980,10 +1255,32 @@ pub fn command_prefix_scopes(command: &str) -> Option<Vec<(String, String)>> {
         return None;
     }
     let mut out: Vec<(String, String)> = Vec::new();
+    let mut skipped_env_only: Vec<&String> = Vec::new();
     for segment in &segments {
+        // 纯环境配置段（如 `export PATH=...` / `$env:PATH = ...`）在链式命令中由外部工具链键覆盖，
+        // 不必再生成一条僵硬的精确匹配命令键；若整条命令只有环境段再回退兜底。
+        if starts_with_env_setup_syntax(segment) {
+            let dialect = infer_dialect_for_env_strip(segment);
+            let stripped =
+                crate::core::tools::shell_tools::path_analysis::strip_leading_env_and_wrappers(
+                    &dialect, segment,
+                );
+            if stripped.is_empty() {
+                skipped_env_only.push(segment);
+                continue;
+            }
+        }
         let (scope, label) = command_prefix_scope(segment)?;
         if !out.iter().any(|(existing, _)| existing == &scope) {
             out.push((scope, label));
+        }
+    }
+    if out.is_empty() {
+        for segment in skipped_env_only {
+            let (scope, label) = command_prefix_scope(segment)?;
+            if !out.iter().any(|(existing, _)| existing == &scope) {
+                out.push((scope, label));
+            }
         }
     }
     if out.is_empty() {
@@ -1507,7 +1804,10 @@ pub async fn enforce(
             };
             let full_approve_outside_read =
                 mode == ApprovalMode::FullApprove && !facts.out_of_workspace.is_empty();
+            let full_approve_outside_toolchain =
+                mode == ApprovalMode::FullApprove && !facts.outside_toolchain_paths.is_empty();
             if full_approve_outside_read
+                || full_approve_outside_toolchain
                 || (matches!(mode, ApprovalMode::AutoApprove | ApprovalMode::FullApprove)
                     && !facts.command_is_readonly
                     && auto_approved_class
@@ -1547,16 +1847,22 @@ pub async fn enforce(
             )))
         }
         Outcome::Ask => {
-            // "危险命令警示命中"这类询问刻意**每次都要问**
-            // （见 `policy::ask_always_repeated`，唯一口径）。这类卡片也**不给会话级允许**：
-            // 键登记了也吞不掉下一次，显示按钮就是骗人——递归强删不该有"本会话随便来"的待遇。
-            // （2026-09-18 沐拍板：覆盖已有文件已摘出"每次必问"名单，与普通编辑同权——
-            //   旧内容由快照回滚兜底，覆盖卡可正常登记会话允许。）
-            let keys: Vec<AllowanceKey> = if policy::ask_always_repeated(facts.warning.is_some()) {
-                Vec::new()
-            } else {
-                facts.allowance.clone()
+            // "危险命令警示命中"或"方案 B：非只读命令引用意图不明外部路径"均刻意**每次都要问**，
+            // 且**不给会话/项目级持久化允许**：递归强删或无法判断读写边界的外部路径，
+            // 不能因为一次点击就永久放开。
+            let has_opaque_outside = !facts.outside_opaque_paths.is_empty();
+            let opaque_warning = "该非只读命令引用了项目目录外路径，静态分析无法确认不会产生外部副作用；此操作每次都需要人工批准，无法用「本项目允许」。";
+            let effective_warning: Option<String> = match (&facts.warning, has_opaque_outside) {
+                (Some(existing), true) => Some(format!("{}\n{}", existing, opaque_warning)),
+                (None, true) => Some(opaque_warning.to_string()),
+                (existing, false) => existing.clone(),
             };
+            let keys: Vec<AllowanceKey> =
+                if policy::ask_always_repeated(facts.warning.is_some()) || has_opaque_outside {
+                    Vec::new()
+                } else {
+                    facts.allowance.clone()
+                };
 
             // ① 本会话已允许过"这个操作类别 + 这个范围" → 直接放行。
             //    链式命令多把键：**全部**被允许才放行（只授权了第一段不算）。
@@ -1574,7 +1880,7 @@ pub async fn enforce(
                             kind: covered.first().map(|(kind, _)| kind.as_str()),
                             scope: covered.first().map(|(_, scope)| scope.as_str()),
                             action: super::permission_audit_logger::ACTION_KEY_HIT,
-                            warning: facts.warning.as_deref(),
+                            warning: effective_warning.as_deref(),
                         },
                     );
                     return EnforceResult::Allow { user_note: None };
@@ -1583,8 +1889,15 @@ pub async fn enforce(
 
             // ② 弹窗问用户。把键一并交过去：一是让前端知道"本次会话都允许"是否真有
             //    明确含义（没键就别显示这个按钮），二是用户点了之后能据此消化积压。
-            let message =
-                build_permission_message(tool, input, &facts, &decision.reason, agent_type);
+            let message = build_permission_message(
+                tool,
+                input,
+                &facts,
+                &keys,
+                effective_warning.as_deref(),
+                &decision.reason,
+                agent_type,
+            );
             let pending_keys: Vec<(String, String)> = keys
                 .iter()
                 .map(|k| (k.kind.to_string(), k.scope.clone()))
@@ -1598,7 +1911,7 @@ pub async fn enforce(
                 PermissionKind::Tool,
                 pending_keys,
                 Some((tool, input)),
-                facts.warning.as_deref(),
+                effective_warning.as_deref(),
             )
             .await;
             // 审计：弹卡后的每一次人工决策都留痕（允许一次/会话允许/拒绝）。
@@ -1619,7 +1932,7 @@ pub async fn enforce(
                         kind: audit_kind,
                         scope: audit_scope,
                         action: super::permission_audit_logger::ACTION_ALLOW,
-                        warning: facts.warning.as_deref(),
+                        warning: effective_warning.as_deref(),
                     });
                     EnforceResult::Allow {
                         user_note: feedback,
@@ -1638,7 +1951,7 @@ pub async fn enforce(
                         kind: audit_kind,
                         scope: audit_scope,
                         action: super::permission_audit_logger::ACTION_ALLOW_SESSION,
-                        warning: facts.warning.as_deref(),
+                        warning: effective_warning.as_deref(),
                     });
                     EnforceResult::Allow {
                         user_note: feedback,
@@ -1652,7 +1965,7 @@ pub async fn enforce(
                         kind: audit_kind,
                         scope: audit_scope,
                         action: super::permission_audit_logger::ACTION_REJECT,
-                        warning: facts.warning.as_deref(),
+                        warning: effective_warning.as_deref(),
                     });
                     EnforceResult::Block(super::ToolCallResult::blocked(format!(
                         "这个操作没有执行：{}",
@@ -1682,19 +1995,31 @@ fn build_permission_message(
     tool: &str,
     input: &Value,
     facts: &PreparedFacts,
+    effective_keys: &[AllowanceKey],
+    effective_warning: Option<&str>,
     reason: &str,
     agent_type: &str,
 ) -> String {
     let is_outside_read = !facts.out_of_workspace.is_empty()
         && (matches!(facts.class, Some(ToolClass::ReadOnly))
             || (matches!(facts.class, Some(ToolClass::RunCommand)) && facts.command_is_readonly));
-    let action = if is_outside_read {
+    let is_outside_opaque = !facts.outside_opaque_paths.is_empty();
+    let is_outside_toolchain = !facts.outside_toolchain_paths.is_empty();
+    let action = if is_outside_opaque {
+        "非只读命令引用项目外路径"
+    } else if is_outside_read {
         "跨目录读取项目外路径"
+    } else if is_outside_toolchain {
+        "使用项目外工具链/脚本"
     } else {
         facts.class.map(|c| c.label()).unwrap_or("操作")
     };
-    let target = if is_outside_read {
+    let target = if is_outside_opaque {
+        facts.outside_opaque_paths.join(", ")
+    } else if is_outside_read {
         facts.out_of_workspace.join(", ")
+    } else if is_outside_toolchain {
+        facts.outside_toolchain_paths.join(", ")
     } else {
         facts
             .targets
@@ -1728,19 +2053,20 @@ fn build_permission_message(
         msg.push_str("\n注意：此操作由外部 MCP 服务执行，不经过项目快照，无法回滚。");
     }
     let _ = reason;
-    if let Some(warning) = &facts.warning {
+    if let Some(warning) = effective_warning {
         msg.push_str(&format!("\n风险提示：{}", warning));
-        // 危险命令每次都问（ask_always_repeated），卡片上提前说清，
-        // 免得用户找不到「本次会话都允许」按钮而困惑。
-        msg.push_str("\n此命令每次都需要人工批准，无法用「本次会话都允许」。");
+        // 危险命令 / 语义不明外部路径每次都问，卡片上提前说清（避免用户找「本项目允许」按钮）
+        if !warning.contains("无法用「本项目允许」") {
+            msg.push_str("\n此命令每次都需要人工批准，无法用「本项目允许」。");
+        }
     }
-    // 允许范围：链式命令或多目录跨读可能有多把键，一次「本项目允许」会把各键一起登记
-    if !facts.allowance.is_empty() {
-        if facts.allowance.len() == 1 {
-            msg.push_str(&format!("\n允许范围：{}", facts.allowance[0].label));
+    // 允许范围：链式命令、多目录跨读或组合授权可能有多把键，一次「本项目允许」会把各键一起登记
+    if !effective_keys.is_empty() {
+        if effective_keys.len() == 1 {
+            msg.push_str(&format!("\n允许范围：{}", effective_keys[0].label));
         } else {
             msg.push_str("\n允许范围（点一次会同时登记以下范围）：");
-            for key in &facts.allowance {
+            for key in effective_keys {
                 msg.push_str(&format!("\n· {}", key.label));
             }
         }
