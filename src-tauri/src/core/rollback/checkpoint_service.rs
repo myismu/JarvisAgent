@@ -757,13 +757,10 @@ pub async fn rollback_to_checkpoint(
                 crate::core::session::find_session_message_by_id(session_id, target_msg_id)
             {
                 let _ = patch_store::delete_checkpoint_user_message_links_from_seq(
-                    session_id,
-                    stored.seq,
+                    session_id, stored.seq,
                 );
-                let _ = crate::core::session::delete_session_messages_from_seq(
-                    session_id,
-                    stored.seq,
-                );
+                let _ =
+                    crate::core::session::delete_session_messages_from_seq(session_id, stored.seq);
             }
         }
         let memory = ctx.memory.lock().await.clone();
