@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createI18n } from "vue-i18n";
 import zhCN from "../zh-CN.json";
 import enUS from "../en-US.json";
+import { listToolDescriptorsForGuard } from "../../utils/toolDisplay";
 
 function collectStringKeys(obj: Record<string, unknown>, prefix = ""): string[] {
   const keys: string[] = [];
@@ -81,5 +82,53 @@ describe("i18n 词条编译与双语一致性守卫", () => {
     expect(instance.global.t("extensions.mcp.editor.jsonPlaceholder")).toContain(
       '"mcpServers": {',
     );
+  });
+
+  it("代码动态拼接的 tools.actions 与权限/模式枚举键在双语词典中全部存在", () => {
+    const zhKeySet = new Set(collectStringKeys(zhCN as Record<string, unknown>));
+    const enKeySet = new Set(collectStringKeys(enUS as Record<string, unknown>));
+    const missing: string[] = [];
+
+    const checkKey = (key: string) => {
+      if (!zhKeySet.has(key)) missing.push(`zh-CN 缺失: ${key}`);
+      if (!enKeySet.has(key)) missing.push(`en-US 缺失: ${key}`);
+    };
+
+    // 1. 校验所有已登记工具描述符（含 default）的必需基础键与 target 键
+    const requiredActionFields = [
+      "action",
+      "unit",
+      "pendingVerb",
+      "runningVerb",
+      "completedVerb",
+      "errorVerb",
+      "pendingPhrase",
+      "runningPhrase",
+      "completedPhrase",
+      "errorPhrase",
+    ];
+    const targetFields = ["pendingTarget", "runningTarget", "completedTarget", "errorTarget"];
+
+    for (const descriptor of listToolDescriptorsForGuard()) {
+      for (const field of requiredActionFields) {
+        checkKey(`tools.actions.${descriptor.key}.${field}`);
+      }
+      const requiresTarget =
+        descriptor.key === "default" ||
+        (descriptor.category === "command" && descriptor.key !== "checkBackgroundCommand");
+      if (requiresTarget) {
+        for (const field of targetFields) {
+          checkKey(`tools.actions.${descriptor.key}.${field}`);
+        }
+      }
+    }
+
+    // 2. 校验 TerminalInput 动态拼接的权限档位与工作模式键
+    for (const mode of ["request_approval", "auto_approve", "full_approve", "edit", "plan"]) {
+      checkKey(`settings.general.${mode}`);
+      checkKey(`settings.general.${mode}DescShort`);
+    }
+
+    expect(missing).toEqual([]);
   });
 });

@@ -25,6 +25,33 @@ import { usePreferences } from "../usePreferences";
 import { extractCommandErrorMessage } from "../../utils/commandError";
 import type { AgentApprovalMode, AgentUserMode, AgentWorkMode } from "../../types";
 
+const VALID_WORK_MODES: ReadonlySet<string> = new Set<AgentWorkMode>(["edit", "plan"]);
+const VALID_APPROVAL_MODES: ReadonlySet<string> = new Set<AgentApprovalMode>([
+  "request_approval",
+  "auto_approve",
+  "full_approve",
+]);
+
+/** 运行时收敛后端返回的工作模式，防止旧值（如历史 chat）或脏值直接拼进 i18n 键名 */
+export function normalizeSessionWorkMode(
+  mode: unknown,
+  fallback: AgentWorkMode = "edit",
+): AgentWorkMode {
+  return typeof mode === "string" && VALID_WORK_MODES.has(mode)
+    ? (mode as AgentWorkMode)
+    : fallback;
+}
+
+/** 运行时收敛后端返回的权限档位，防止非法字符串直接拼进 i18n 键名暴露到界面 */
+export function normalizeSessionApprovalMode(
+  mode: unknown,
+  fallback: AgentApprovalMode = "request_approval",
+): AgentApprovalMode {
+  return typeof mode === "string" && VALID_APPROVAL_MODES.has(mode)
+    ? (mode as AgentApprovalMode)
+    : fallback;
+}
+
 export function useSessionControlModes() {
   const session = useSessionStore();
   const uiPrefs = usePreferences();
@@ -192,10 +219,13 @@ export function useSessionControlModes() {
     session.pendingThinkingEnabled = null;
     try {
       const mode = await getSessionWorkMode(sid);
-      currentWorkMode.value = mode as AgentWorkMode;
+      currentWorkMode.value = normalizeSessionWorkMode(mode, uiPrefs.agentWorkMode.value);
       const settings = await getSessionPermissionSettings(sid);
-      currentApprovalMode.value = settings.approvalMode as AgentApprovalMode;
-      agentReadOnly.value = settings.readOnly === true;
+      currentApprovalMode.value = normalizeSessionApprovalMode(
+        settings?.approvalMode,
+        uiPrefs.agentApprovalMode.value,
+      );
+      agentReadOnly.value = settings?.readOnly === true;
     } catch (e) {
       console.error("Failed to read session permission settings:", e);
     }

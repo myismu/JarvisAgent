@@ -16,9 +16,17 @@ import { useChatStore } from "../../../stores/chat";
 import { closeImageLightbox, lightboxState } from "../../../composables/useImageLightbox";
 import { createTestPlugins } from "../../../test-utils/componentTestHelper";
 
+let mockPermissionSettings: { approvalMode: string; readOnly: boolean } = {
+  approvalMode: "request_approval",
+  readOnly: false,
+};
+
 // ── 1. Mock 打桩：屏蔽 Tauri 桌面原生依赖 ──
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string) => {
+    if (cmd === "get_ui_preferences") {
+      return {};
+    }
     if (cmd === "get_config") {
       return {
         activeProfileId: "p1",
@@ -42,7 +50,7 @@ vi.mock("@tauri-apps/api/core", () => ({
       return "edit";
     }
     if (cmd === "get_session_permission_settings") {
-      return { approvalMode: "ask", readOnly: false };
+      return { ...mockPermissionSettings };
     }
     if (cmd === "get_compacting_status") return false;
     if (cmd === "get_model_capabilities") {
@@ -77,11 +85,13 @@ describe("TerminalInput.vue", () => {
   const wrappers: VueWrapper[] = [];
 
   afterEach(() => {
+    mockPermissionSettings = { approvalMode: "request_approval", readOnly: false };
     closeImageLightbox();
     dragDropHandler = null;
     while (wrappers.length > 0) {
       wrappers.pop()?.unmount();
     }
+    vi.unstubAllGlobals();
     vi.clearAllMocks();
   });
 
@@ -192,48 +202,105 @@ describe("TerminalInput.vue", () => {
     expect((textarea.element as HTMLTextAreaElement).value).toBe("会话 A 的未发送草稿");
   });
 
-  it("拖入图片附件后点击卡片打开全局图片灯箱，点击移除按钮不误触发预览", async () => {
+  it("拖入图片附件后走通压缩链路并打开全局图片灯箱，点击移除按钮不误触发预览", async () => {
     const createObjectURLSpy = vi
       .spyOn(URL, "createObjectURL")
       .mockReturnValueOnce("blob:img-1")
       .mockReturnValueOnce("blob:img-2");
     const revokeSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    const { wrapper } = await setupInput("s-img");
-    expect(dragDropHandler).not.toBeNull();
+    // happy-dom 不支持原生解码位图与 OffscreenCanvas，这里显式打桩验证压缩链路零报错跑通
+    const closeBitmapMock = vi.fn();
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(async () => ({ width: 800, height: 600, close: closeBitmapMock })),
+    );
+    class MockOffscreenCanvas {
+      width: number;
+      height: number;
+      constructor(width: number, height: number) {
+        this.width = width;
+        this.height = height;
+      }
+      getContext() {
+        return { drawImage: vi.fn() };
+      }
+      async convertToBlob() {
+        return new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" });
+      }
+    }
+    vi.stubGlobal("OffscreenCanvas", MockOffscreenCanvas);
 
-    // 模拟拖入两张本地图片（即使测试环境无 OffscreenCanvas 也会生成 ObjectURL 供缩略图与灯箱预览）
-    dragDropHandler?.({
-      payload: {
-        type: "drop",
-        paths: ["E:/demo/first.png", "E:/demo/second.png"],
-      },
-    });
-    await flushPromises();
-    await nextTick();
+    try {
+      const { wrapper } = await setupInput("s-img");
+      expect(dragDropHandler).not.toBeNull();
 
-    const cards = wrapper.findAll(".media-preview-item");
-    expect(cards).toHaveLength(2);
-    expect(cards[1].classes()).toContain("is-previewable");
+      dragDropHandler?.({
+        payload: {
+          type: "drop",
+          paths: ["E:/demo/first.png", "E:/demo/second.png"],
+        },
+      });
+      // processDroppedFiles 按顺序逐张压缩（含 FileReader 异步回调），等待两张图片均落盘渲染到卡片列表
+      await vi.waitFor(() => {
+        expect(wrapper.findAll(".media-preview-item")).toHaveLength(2);
+      });
+      await nextTick();
 
-    // 点击第二张图片卡片：打开全局灯箱并定位到第二张
-    await cards[1].trigger("click");
-    expect(lightboxState.value.open).toBe(true);
-    expect(lightboxState.value.images).toHaveLength(2);
-    expect(lightboxState.value.activeIndex).toBe(1);
-    expect(lightboxState.value.images[1].src).toBe("blob:img-2");
-    expect(lightboxState.value.images[1].title).toBe("second.png");
+      expect(closeBitmapMock).toHaveBeenCalledTimes(2);
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
 
-    closeImageLightbox();
+      const cards = wrapper.findAll(".media-preview-item");
+      expect(cards).toHaveLength(2);
+      expect(cards[1].classes()).toContain("is-previewable");
 
-    // 点击删除按钮：仅移除附件，不误打开灯箱
-    await cards[0].find(".remove-media-btn").trigger("click");
-    await nextTick();
-    expect(lightboxState.value.open).toBe(false);
-    expect(wrapper.findAll(".media-preview-item")).toHaveLength(1);
-    expect(revokeSpy).toHaveBeenCalledWith("blob:img-1");
+      // 点击第二张图片卡片：打开全局灯箱并定位到第二张
+      await cards[1].trigger("click");
+      expect(lightboxState.value.open).toBe(true);
+      expect(lightboxState.value.images).toHaveLength(2);
+      expect(lightboxState.value.activeIndex).toBe(1);
+      expect(lightboxState.value.images[1].src).toBe("blob:img-2");
+      expect(lightboxState.value.images[1].title).toBe("second.png");
 
-    createObjectURLSpy.mockRestore();
-    revokeSpy.mockRestore();
+      closeImageLightbox();
+
+      // 点击删除按钮：仅移除附件，不误打开灯箱
+      await cards[0].find(".remove-media-btn").trigger("click");
+      await nextTick();
+      expect(lightboxState.value.open).toBe(false);
+      expect(wrapper.findAll(".media-preview-item")).toHaveLength(1);
+      expect(revokeSpy).toHaveBeenCalledWith("blob:img-1");
+    } finally {
+      createObjectURLSpy.mockRestore();
+      revokeSpy.mockRestore();
+      consoleErrorSpy.mockRestore();
+    }
+  });
+
+  it("后端返回非法审批档位时自动收敛且无 intlify 告警；full_approve 时展示危险安全微标", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // 1. 脏枚举值应被 useSessionControlModes 收敛为合法默认档位 request_approval
+      mockPermissionSettings = { approvalMode: "legacy_invalid_mode", readOnly: false };
+      const { wrapper } = await setupInput("s-invalid-mode");
+      const triggerTitle = wrapper.find("button.options-trigger-btn").attributes("title") ?? "";
+      expect(triggerTitle).not.toContain("legacy_invalid_mode");
+      expect(triggerTitle).not.toContain("settings.general.");
+      expect(wrapper.find(".safety-pill").exists()).toBe(false);
+
+      // 2. full_approve 且非只读时应渲染危险安全微标
+      mockPermissionSettings = { approvalMode: "full_approve", readOnly: false };
+      const { wrapper: fullWrapper } = await setupInput("s-full-approve");
+      const safetyPill = fullWrapper.find(".safety-pill.is-danger");
+      expect(safetyPill.exists()).toBe(true);
+
+      const intlifyWarnings = warnSpy.mock.calls.filter((args) =>
+        args.some((arg) => String(arg).includes("[intlify]")),
+      );
+      expect(intlifyWarnings).toEqual([]);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

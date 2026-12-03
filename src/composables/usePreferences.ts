@@ -256,6 +256,22 @@ const defaults: UiPreferences = {
   memoryIndicatorUnit: "mb",
 };
 
+/** 构造一份深拷贝隔离的默认偏好，防止引用字段（数组/对象）污染模块级 defaults 常量 */
+function createDefaultPrefs(): UiPreferences {
+  return {
+    ...defaults,
+    sidebarCollapsedProjectIds: [...defaults.sidebarCollapsedProjectIds],
+    lightTheme: { ...defaults.lightTheme },
+    darkTheme: { ...defaults.darkTheme },
+    inputDrafts: { ...defaults.inputDrafts },
+  };
+}
+
+/** 运行时纯对象守卫：排除 null、undefined、原始值与数组 */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 /**
  * 按 defaults 的键集裁剪入参：未声明的键（改名/退役字段）一律丢弃。
  *
@@ -267,24 +283,34 @@ type RawUiPreferencesInput = (Partial<UiPreferences> | Partial<BackendUiPreferen
   agentReadOnly?: boolean;
 };
 
-function pickKnownKeys(value: RawUiPreferencesInput): Partial<UiPreferences> {
-  const source = value as Record<string, unknown>;
+function pickKnownKeys(value: unknown): Partial<UiPreferences> {
+  if (!isPlainObject(value)) return {};
   const picked: Record<string, unknown> = {};
   for (const key of Object.keys(defaults)) {
-    if (key in source) picked[key] = source[key];
+    if (key in value) picked[key] = value[key];
   }
   return picked as Partial<UiPreferences>;
 }
 
-function normalizePrefs(value: RawUiPreferencesInput): UiPreferences {
+/**
+ * 归一化 UI 偏好配置。
+ *
+ * 契约：本函数永远返回一份完整、独立、合法的偏好对象，不接受任何抛错路径；
+ * 入参为 null / undefined / 畸形非对象时安全回落为默认偏好副本。
+ */
+export function normalizePrefs(value: unknown): UiPreferences {
+  if (!isPlainObject(value)) {
+    return createDefaultPrefs();
+  }
+  const source = value as RawUiPreferencesInput;
   // 只取 defaults 里声明过的键：偏好是**全量替换**式落库的，`{ ...defaults, ...value }`
   // 会把后端返回的历史遗留键（改名/退役前的字段）原样带回来，再被下一次保存写回磁盘，
   // 废弃字段于是永远清不掉。这里是「旧字段」的统一删除点，不需要为每个改名单独写迁移。
-  const known = pickKnownKeys(value);
-  const result = { ...defaults, ...known };
+  const known = pickKnownKeys(source);
+  const result = { ...createDefaultPrefs(), ...known };
   // 向后兼容：旧 agentDisplayMode 值自动迁移
-  if (value.agentDisplayMode !== undefined && !value.agentAudience) {
-    result.agentAudience = value.agentDisplayMode === "developer" ? "developer" : "user";
+  if (source.agentDisplayMode !== undefined && !source.agentAudience) {
+    result.agentAudience = source.agentDisplayMode === "developer" ? "developer" : "user";
     result.agentWorkMode = "edit";
   }
   result.agentAudience = result.agentAudience === "user" ? "user" : "developer";
@@ -294,7 +320,7 @@ function normalizePrefs(value: RawUiPreferencesInput): UiPreferences {
     result.agentWorkMode = "edit";
   }
   result.agentWorkMode = result.agentWorkMode === "plan" ? "plan" : "edit";
-  if (value.agentReadOnly) {
+  if (source.agentReadOnly) {
     result.agentApprovalMode = "request_approval";
   }
   result.agentApprovalMode =
@@ -414,7 +440,7 @@ function normalizeImageCompress(result: UiPreferences) {
   applyImageTier(result, "standard");
 }
 
-const prefs = ref<UiPreferences>({ ...defaults });
+const prefs = ref<UiPreferences>(createDefaultPrefs());
 /**
  * 后端偏好是否已经拉取完成。
  *
@@ -554,21 +580,31 @@ function scheduleSave() {
 async function loadFromBackend(reason: "init" | "remote" = "init") {
   if (reason === "remote" && saveTimer !== null) return;
 
-  let saved: BackendUiPreferences;
+  let saved: unknown;
   try {
     saved = await getUiPreferences();
   } catch (e) {
     if (reason === "remote") return;
-    console.error("[Preferences] 加载失败，使用默认值:", e);
-    prefs.value = { ...defaults };
+    console.error("[Preferences] 加载失败，使用默认值（已暂停自动写盘，避免覆盖磁盘配置）:", e);
+    prefs.value = createDefaultPrefs();
     applyAll(prefs.value);
-    loaded = true;
+    // 关键保护：启动期加载失败时绝不置 loaded = true，防止后续草稿/折叠变更把默认值写回覆盖真实配置
     prefsReady.value = true;
     return;
   }
 
   // IPC 往返期间本地可能又产生了新的改动，落地前再判一次
   if (reason === "remote" && saveTimer !== null) return;
+
+  // 运行时形状校验：区分 IPC 异常与非对象畸形返回，禁止把损坏回退后的默认值静默写回磁盘
+  if (!isPlainObject(saved)) {
+    if (reason === "remote") return;
+    console.warn("[Preferences] 返回数据形状非法，使用默认值（已暂停自动写盘，避免覆盖磁盘配置）:", saved);
+    prefs.value = createDefaultPrefs();
+    applyAll(prefs.value);
+    prefsReady.value = true;
+    return;
+  }
 
   const next = normalizePrefs(saved);
   // 字段顺序由 defaults 决定，normalizePrefs 每次产出同一套键序，可以直接比字符串
@@ -665,10 +701,11 @@ function ensureInit() {
 
   // 异步加载后端数据
   loadFromBackend().catch((e) => {
-    console.error("[Preferences] 加载失败，使用默认值:", e);
-    prefs.value = { ...defaults };
+    console.error("[Preferences] 加载失败，使用默认值（已暂停自动写盘，避免覆盖磁盘配置）:", e);
+    prefs.value = createDefaultPrefs();
     applyAll(prefs.value);
-    loaded = true;
+    // 异常兜底同样必须释放 prefsReady，避免依赖它的订阅方永久挂起，同时保持 loaded = false 防覆盖写盘
+    prefsReady.value = true;
   });
 
   // 注册跨窗口同步

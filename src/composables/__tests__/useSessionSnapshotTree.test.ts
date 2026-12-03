@@ -9,11 +9,15 @@
  * 4. 回滚（rollback）的工作区路径三层兜底（显式覆盖 / options.workspacePath / get_workspace_dir）与缺路径报错保护；
  * 5. 切换会话 ID 或清空会话时状态正确重置。
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { nextTick, ref } from "vue";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { defineComponent, nextTick, ref } from "vue";
+import { mount, type VueWrapper } from "@vue/test-utils";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useSessionSnapshotTree } from "../snapshot/useSessionSnapshotTree";
+import {
+  useSessionSnapshotTree,
+  type UseSessionSnapshotTreeOptions,
+} from "../snapshot/useSessionSnapshotTree";
 import type { Snapshot, SnapshotSummary, SnapshotTreeView } from "../../types";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -145,10 +149,33 @@ async function flushPromises(): Promise<void> {
 }
 
 describe("useSessionSnapshotTree", () => {
+  const mountedWrappers: VueWrapper[] = [];
+
+  /** 在真实 Vue 组件 setup 生命周期内挂载 Composable，避免脱离实例告警并覆盖 onMounted/onUnmounted */
+  function mountSnapshotTree(options: UseSessionSnapshotTreeOptions) {
+    let exposed!: ReturnType<typeof useSessionSnapshotTree>;
+    const Host = defineComponent({
+      setup() {
+        exposed = useSessionSnapshotTree(options);
+        return () => null;
+      },
+    });
+    const wrapper = mount(Host);
+    mountedWrappers.push(wrapper);
+    return { state: exposed, wrapper };
+  }
+
   beforeEach(() => {
     mockedInvoke.mockReset();
     mockedListen.mockReset();
     mockedListen.mockResolvedValue(() => {});
+  });
+
+  afterEach(() => {
+    while (mountedWrappers.length > 0) {
+      mountedWrappers.pop()?.unmount();
+    }
+    vi.useRealTimers();
   });
 
   it("自动加载快照树与摘要，并正确统计去重节点数与派生状态", async () => {
@@ -162,7 +189,7 @@ describe("useSessionSnapshotTree", () => {
     });
 
     const sessionId = ref<string | null>("session-1");
-    const state = useSessionSnapshotTree({
+    const { state } = mountSnapshotTree({
       sessionId,
       autoListen: false,
     });
@@ -178,8 +205,6 @@ describe("useSessionSnapshotTree", () => {
     expect(state.currentSnapshotId.value).toBe("snap-2");
     expect(state.branches.value).toHaveLength(2);
     expect(state.summaries.value.get("snap-2")?.message).toBe("更新配置");
-
-    state.dispose();
   });
 
   it("支持选中快照懒加载详情与清空选中态", async () => {
@@ -194,7 +219,7 @@ describe("useSessionSnapshotTree", () => {
       return null;
     });
 
-    const state = useSessionSnapshotTree({
+    const { state } = mountSnapshotTree({
       sessionId: ref("session-1"),
       autoListen: false,
     });
@@ -209,8 +234,6 @@ describe("useSessionSnapshotTree", () => {
     await state.selectSnapshot(null);
     expect(state.selectedSnapshotId.value).toBeNull();
     expect(state.selectedSnapshot.value).toBeNull();
-
-    state.dispose();
   });
 
   it("切换分支与新建分支成功后清空选中态并强制刷新快照树", async () => {
@@ -238,7 +261,7 @@ describe("useSessionSnapshotTree", () => {
       return null;
     });
 
-    const state = useSessionSnapshotTree({
+    const { state } = mountSnapshotTree({
       sessionId: ref("session-1"),
       autoListen: false,
     });
@@ -266,8 +289,6 @@ describe("useSessionSnapshotTree", () => {
       agentId: undefined,
       description: "紧急修复",
     });
-
-    state.dispose();
   });
 
   it("回滚支持工作区路径兜底（get_workspace_dir）且缺失路径时拒绝执行", async () => {
@@ -281,7 +302,7 @@ describe("useSessionSnapshotTree", () => {
       return null;
     });
 
-    const state = useSessionSnapshotTree({
+    const { state } = mountSnapshotTree({
       sessionId: ref("session-1"),
       autoListen: false,
     });
@@ -319,8 +340,6 @@ describe("useSessionSnapshotTree", () => {
       "snapshot_checkout",
       expect.anything(),
     );
-
-    state.dispose();
   });
 
   it("清空会话 ID 时重置全部状态", async () => {
@@ -331,7 +350,7 @@ describe("useSessionSnapshotTree", () => {
     });
 
     const sessionId = ref<string | null>("session-1");
-    const state = useSessionSnapshotTree({
+    const { state } = mountSnapshotTree({
       sessionId,
       autoListen: false,
     });
@@ -345,7 +364,53 @@ describe("useSessionSnapshotTree", () => {
     expect(state.totalSnapshots.value).toBe(0);
     expect(state.hasSnapshots.value).toBe(false);
     expect(state.summaries.value.size).toBe(0);
+  });
 
-    state.dispose();
+  it("autoListen 开启时按会话过滤 snapshot-created 防抖刷新，卸载时自动释放监听器", async () => {
+    vi.useFakeTimers();
+    const listenerHolder: {
+      handler: ((event: { payload: { sessionId: string } }) => void) | null;
+    } = { handler: null };
+    const unlistenMock = vi.fn();
+
+    mockedListen.mockImplementation(async (_eventName, handler) => {
+      listenerHolder.handler = handler as (event: { payload: { sessionId: string } }) => void;
+      return unlistenMock;
+    });
+
+    let treeLoads = 0;
+    mockedInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "snapshot_get_tree_view") {
+        treeLoads += 1;
+        return createMockTree();
+      }
+      if (cmd === "snapshot_get_summaries") return createMockSummaries();
+      return null;
+    });
+
+    const { wrapper } = mountSnapshotTree({
+      sessionId: ref("session-1"),
+      autoListen: true,
+      debounceMs: 100,
+    });
+    await flushPromises();
+    expect(treeLoads).toBe(1);
+    expect(listenerHolder.handler).not.toBeNull();
+
+    // 非当前会话事件应被忽略
+    listenerHolder.handler?.({ payload: { sessionId: "session-other" } });
+    await vi.advanceTimersByTimeAsync(150);
+    await flushPromises();
+    expect(treeLoads).toBe(1);
+
+    // 当前会话事件触发防抖刷新
+    listenerHolder.handler?.({ payload: { sessionId: "session-1" } });
+    await vi.advanceTimersByTimeAsync(150);
+    await flushPromises();
+    expect(treeLoads).toBe(2);
+
+    // 卸载组件自动清理事件监听
+    wrapper.unmount();
+    expect(unlistenMock).toHaveBeenCalledTimes(1);
   });
 });

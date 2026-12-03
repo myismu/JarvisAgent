@@ -2,6 +2,7 @@ import { i18n } from "../i18n";
 import type { AgentDisplayMode, AgentToolCallView, AgentToolStatus } from "../types";
 
 const t = i18n.global.t;
+const te = i18n.global.te;
 
 export type ToolDisplayCategory =
   | "task"
@@ -66,36 +67,77 @@ const TOOL_DESCRIPTORS: Record<string, ToolDescriptor> = {
   listtasks: { category: "task", key: "listTasks" },
   gettask: { category: "task", key: "getTask" },
   summarizetasks: { category: "task", key: "summarizeTasks" },
+  gettodos: { category: "task", key: "getTodos" },
   updatetodos: { category: "task", key: "updateTodos" },
   runsubagentssequentially: { category: "task", key: "runSubagentsSequentially" },
   runsubagent: { category: "subagent", key: "runSubagent" },
   proposeplan: { category: "planning", key: "proposePlan" },
+  askuser: { category: "planning", key: "askUser" },
+  switchworkmode: { category: "planning", key: "switchWorkMode" },
   readfile: { category: "file", key: "readFile" },
   readfileskeleton: { category: "file", key: "readFileSkeleton" },
   writefile: { category: "file", key: "writeFile" },
   editfile: { category: "file", key: "editFile" },
+  applypatch: { category: "file", key: "applyPatch" },
+  deletefile: { category: "file", key: "deleteFile" },
+  renamefile: { category: "file", key: "renameFile" },
   editnotebook: { category: "file", key: "editNotebook" },
   listdirectory: { category: "file", key: "listDirectory" },
   searchrepo: { category: "search", key: "searchRepo" },
   searchtext: { category: "search", key: "searchText" },
+  symbolsearch: { category: "search", key: "symbolSearch" },
+  lspinspect: { category: "search", key: "lspInspect" },
   findfiles: { category: "search", key: "findFiles" },
   discovertools: { category: "search", key: "discoverTools" },
+  gettoolcatalog: { category: "search", key: "getToolCatalog" },
   runcommand: { category: "command", key: "runCommand" },
   startbackgroundcommand: { category: "command", key: "startBackgroundCommand" },
   checkbackgroundcommand: { category: "command", key: "checkBackgroundCommand" },
+  stopbackgroundcommand: { category: "command", key: "stopBackgroundCommand" },
   rungitcommand: { category: "command", key: "runGitCommand" },
   loadskill: { category: "memory", key: "loadSkill" },
   compactconversation: { category: "memory", key: "compactConversation" },
   consolidatememory: { category: "memory", key: "consolidateMemory" },
+  readmemory: { category: "memory", key: "readMemory" },
+  updatememory: { category: "memory", key: "updateMemory" },
+  readprojectguide: { category: "memory", key: "readProjectGuide" },
+  saveprojectguide: { category: "memory", key: "saveProjectGuide" },
+  saveprojectskill: { category: "memory", key: "saveProjectSkill" },
   setworkspace: { category: "system", key: "setWorkspace" },
+  connectmcpserver: { category: "system", key: "connectMcpServer" },
+  listmcpresources: { category: "system", key: "listMcpResources" },
+  readmcpresource: { category: "system", key: "readMcpResource" },
+  viewsessionimage: { category: "system", key: "viewSessionImage" },
 };
+
+/** 导出全部工具动作描述元数据（含 default 与 taskDependency），供 i18nGuard 做词条完整性守卫 */
+export function listToolDescriptorsForGuard(): ReadonlyArray<{ category: ToolDisplayCategory; key: string }> {
+  const unique = new Map<string, ToolDescriptor>();
+  unique.set(DEFAULT_DESCRIPTOR.key, DEFAULT_DESCRIPTOR);
+  unique.set(TASK_DEPENDENCY_DESCRIPTOR.key, TASK_DEPENDENCY_DESCRIPTOR);
+  for (const descriptor of Object.values(TOOL_DESCRIPTORS)) {
+    unique.set(descriptor.key, descriptor);
+  }
+  return Array.from(unique.values());
+}
 
 function translate(key: string, params?: Record<string, unknown>) {
   return t(key, params ?? {}) as string;
 }
 
+/** 先检查词条是否存在再翻译；缺失时返回 null，避免触发 intlify 告警或把裸键名暴露到界面 */
+function tryDescriptorText(
+  descriptor: ToolDescriptor,
+  field: string,
+  params?: Record<string, unknown>,
+): string | null {
+  const fullKey = `tools.actions.${descriptor.key}.${field}`;
+  if (!te(fullKey)) return null;
+  return translate(fullKey, params);
+}
+
 function descriptorText(descriptor: ToolDescriptor, field: string, params?: Record<string, unknown>) {
-  return translate(`tools.actions.${descriptor.key}.${field}`, params);
+  return tryDescriptorText(descriptor, field, params) ?? translate(`tools.actions.default.${field}`, params);
 }
 
 function categoryText(category: ToolDisplayCategory) {
@@ -135,6 +177,25 @@ export function unwrapDeferredTool(tool: AgentToolCallView): { displayName: stri
     return { displayName: `${deferredLabel} → ${innerName}`, innerName, input: innerInput };
   }
   return { displayName: name, innerName: null, input: parsed };
+}
+
+/**
+ * 统一解包延迟工具（ExecuteTool），返回用于描述符查表与目标提取的规范化工具视图。
+ * 避免 buildActionSummary / createToolCallGroup 漏解包导致误落 default 描述符或分组分类错误。
+ */
+function resolveDisplayTool(tool: AgentToolCallView): { lookupName: string; lookupTool: AgentToolCallView } {
+  const unwrapped = unwrapDeferredTool(tool);
+  if (unwrapped.innerName) {
+    return {
+      lookupName: unwrapped.innerName,
+      lookupTool: {
+        ...tool,
+        name: unwrapped.innerName,
+        input: unwrapped.input ? JSON.stringify(unwrapped.input) : tool.input,
+      },
+    };
+  }
+  return { lookupName: tool.name, lookupTool: tool };
 }
 
 function hasDependencyUpdate(tools: AgentToolCallView[]) {
@@ -220,6 +281,13 @@ function labelTargetFromInput(tool: AgentToolCallView) {
     "path",
     "notebook_path",
     "pattern",
+    "symbol",
+    "query",
+    "server",
+    "uri",
+    "filename",
+    "section",
+    "mode",
     "dir",
     "task_id",
     "id",
@@ -247,18 +315,21 @@ function parseInputSummary(summary?: string): Record<string, unknown> | null {
 }
 
 function commandSentence(tool: AgentToolCallView, descriptor: ToolDescriptor, status: AgentToolStatus) {
+  if (descriptor.key === "stopBackgroundCommand") {
+    const target = labelTargetFromInput(tool);
+    if (!target) return null;
+    return tryDescriptorText(descriptor, `${status}Target`, { target });
+  }
+
   const command = commandFromInput(tool);
   if (!command) return null;
 
-  if (descriptor.key === "startBackgroundCommand") {
-    return descriptorText(descriptor, `${status}Target`, { command });
-  }
-
   if (descriptor.key === "checkBackgroundCommand") {
-    return descriptorText(descriptor, `${status}Phrase`);
+    return tryDescriptorText(descriptor, `${status}Phrase`);
   }
 
-  return descriptorText(descriptor, `${status}Target`, { command });
+  // 与 targetedSentence 共用 tryDescriptorText 存在性检查：若未定义 *Target 键返回 null 回退通用短语，绝不裸露键名
+  return tryDescriptorText(descriptor, `${status}Target`, { command });
 }
 
 function targetedSentence(tool: AgentToolCallView, descriptor: ToolDescriptor, status: AgentToolStatus) {
@@ -266,13 +337,10 @@ function targetedSentence(tool: AgentToolCallView, descriptor: ToolDescriptor, s
     return commandSentence(tool, descriptor, status);
   }
 
-  // 文件/搜索/系统类工具：提取目标路径/名称
+  // 文件/搜索/系统类工具：提取目标路径/名称；先通过 tryDescriptorText 校验词条存在，零缺键告警
   const target = labelTargetFromInput(tool);
   if (target) {
-    const targeted = descriptorText(descriptor, `${status}Target`, { target });
-    // i18n fallback: 如果没有定义 xxxTarget，返回 null 回退通用文本
-    if (targeted && !targeted.startsWith("tools.actions.")) return targeted;
-    return null;
+    return tryDescriptorText(descriptor, `${status}Target`, { target });
   }
 
   return null;
@@ -287,10 +355,15 @@ export function aggregateToolStatus(tools: AgentToolCallView[]): AgentToolStatus
 
 function buildActionSummary(tools: AgentToolCallView[]): ToolActionSummary {
   const first = tools[0];
-  const descriptor = descriptorForTools(first?.name ?? "", tools);
+  const resolvedFirst = first ? resolveDisplayTool(first) : null;
+  const resolvedTools = tools.map((tool) => resolveDisplayTool(tool).lookupTool);
+  const descriptor = descriptorForTools(resolvedFirst?.lookupName ?? "", resolvedTools);
   const status = aggregateToolStatus(tools);
   const count = tools.length;
-  const singleTargeted = count === 1 && first ? targetedSentence(first, descriptor, status) : null;
+  const singleTargeted =
+    count === 1 && resolvedFirst
+      ? targetedSentence(resolvedFirst.lookupTool, descriptor, status)
+      : null;
   const completed = tools.filter((tool) => tool.status === "completed").length;
   const verb = actionVerb(descriptor, status);
   const unit = descriptorText(descriptor, "unit");
@@ -336,7 +409,9 @@ function summarizeGroup(actions: ToolActionSummary[]) {
 
 export function createToolCallGroup(tools: AgentToolCallView[]): ToolCallGroup {
   const firstTool = tools[0];
-  const descriptor = descriptorForTools(firstTool?.name ?? "", tools);
+  const resolvedFirst = firstTool ? resolveDisplayTool(firstTool) : null;
+  const resolvedTools = tools.map((tool) => resolveDisplayTool(tool).lookupTool);
+  const descriptor = descriptorForTools(resolvedFirst?.lookupName ?? "", resolvedTools);
   const category = descriptor.category;
   const actions = buildActionSummaries(tools);
   const timestamps = tools.map((tool) => tool.timestamp || 0);
