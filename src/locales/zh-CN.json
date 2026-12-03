@@ -1619,5 +1619,16 @@
     "emptyNoCheckpointsHint": "当 Agent 修改工作区文件后，这里会自动记录每个检查点的快照树与差异。",
     "nonMainBranchBanner": "当前处于分支「{name}」，新对话与代码改动将记录在此分支",
     "manageBranches": "管理分支"
+  },
+  "imageLightbox": {
+    "defaultTitle": "图片预览",
+    "clickToPreview": "点击放大预览",
+    "zoomIn": "放大 (+)",
+    "zoomOut": "缩小 (-)",
+    "actualSize": "1:1 原始尺寸",
+    "fitScreen": "适应窗口",
+    "prev": "上一张 (←)",
+    "next": "下一张 (→)",
+    "loadFailed": "图片加载失败，文件可能已移动或链接已失效"
   }
 }

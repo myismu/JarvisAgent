@@ -1619,5 +1619,16 @@
     "emptyNoCheckpointsHint": "Once the agent modifies workspace files, checkpoints and diffs will appear here automatically.",
     "nonMainBranchBanner": "Currently on branch \"{name}\". New messages and code changes will be recorded on this branch.",
     "manageBranches": "Manage branches"
+  },
+  "imageLightbox": {
+    "defaultTitle": "Image preview",
+    "clickToPreview": "Click to preview full size",
+    "zoomIn": "Zoom in (+)",
+    "zoomOut": "Zoom out (-)",
+    "actualSize": "1:1 Actual Size",
+    "fitScreen": "Fit Screen",
+    "prev": "Previous (←)",
+    "next": "Next (→)",
+    "loadFailed": "Failed to load image. The file may have been moved or the link expired."
   }
 }

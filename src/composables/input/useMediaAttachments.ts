@@ -173,7 +173,7 @@ export function useMediaAttachments(options: MediaAttachmentsOptions) {
         let compressedWidth: number | null = null;
         let compressedHeight: number | null = null;
 
-        if (isImage && canModelVision.value) {
+        if (isImage) {
           try {
             const fileData = await readFile(droppedPath);
             const ext = lowerPath.split(".").pop() || "png";
@@ -186,13 +186,17 @@ export function useMediaAttachments(options: MediaAttachmentsOptions) {
                     ? "image/webp"
                     : "image/png";
 
-            const compressed = await compressImage(new Uint8Array(fileData), mimeType);
-            base64 = compressed.base64;
-            naturalWidth = compressed.naturalWidth;
-            naturalHeight = compressed.naturalHeight;
-            compressedWidth = compressed.compressedWidth;
-            compressedHeight = compressed.compressedHeight;
+            // 无论当前模型是否开启多模态，均先生成本地 ObjectURL 供缩略图与点击大图预览
             url = URL.createObjectURL(new Blob([new Uint8Array(fileData)], { type: mimeType }));
+
+            if (canModelVision.value) {
+              const compressed = await compressImage(new Uint8Array(fileData), mimeType);
+              base64 = compressed.base64;
+              naturalWidth = compressed.naturalWidth;
+              naturalHeight = compressed.naturalHeight;
+              compressedWidth = compressed.compressedWidth;
+              compressedHeight = compressed.compressedHeight;
+            }
           } catch (e) {
             console.error("Failed to read image file:", e);
           }

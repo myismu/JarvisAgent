@@ -28,6 +28,7 @@ import {
   PREVIEW_DEFAULT_HEIGHT,
   PREVIEW_MIN_HEIGHT,
 } from '../../utils/htmlPreview';
+import { openImageLightbox, type LightboxImageItem } from '../../composables/useImageLightbox';
 
 const props = defineProps<{
   content: string;
@@ -134,9 +135,32 @@ function attachPreviewResizer(hostEl: HTMLElement, iframe: HTMLIFrameElement) {
   hostEl.appendChild(resizer);
 }
 
-/** 统一事件委托：处理所有代码块的「复制」与 HTML/SVG 的「代码 / 预览 / 放大」视图切换 */
+/** 统一事件委托：处理代码块动作与 Markdown 正文图片点击放大预览（兼容流式冻结块与活跃块） */
 async function handleContainerClick(event: MouseEvent) {
   const target = event.target as HTMLElement | null;
+
+  // 优先响应非超链接包裹的 Markdown 图片点击，收集本条正文内全部图片进入全局灯箱画廊
+  const clickedImg = target?.closest<HTMLImageElement>('img.markdown-image');
+  if (clickedImg && !clickedImg.closest('a')) {
+    const container = rootRef.value;
+    const allImgs = container
+      ? Array.from(container.querySelectorAll<HTMLImageElement>('img.markdown-image')).filter(
+          (img) => !img.closest('a') && Boolean(img.currentSrc || img.getAttribute('src')),
+        )
+      : [clickedImg];
+    const gallery: LightboxImageItem[] = allImgs.map((img) => ({
+      src: img.currentSrc || img.getAttribute('src') || '',
+      alt: img.alt || '',
+      title: img.title || img.alt || '',
+    }));
+    const clickedIdx = Math.max(0, allImgs.indexOf(clickedImg));
+    if (openImageLightbox(gallery, clickedIdx)) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    return;
+  }
+
   const actionBtn = target?.closest<HTMLButtonElement>('button[data-md-action]');
   if (!actionBtn) return;
 

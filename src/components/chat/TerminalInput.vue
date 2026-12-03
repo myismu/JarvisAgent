@@ -17,7 +17,8 @@ import { useSessionStore } from '../../stores/session';
 import { useChatStore } from '../../stores/chat';
 import { usePreferences, prefsReady } from '../../composables/usePreferences';
 import { useTurnMetrics } from '../../composables/input/useTurnMetrics';
-import { useMediaAttachments } from '../../composables/input/useMediaAttachments';
+import { useMediaAttachments, type MediaFile } from '../../composables/input/useMediaAttachments';
+import { openImageLightbox, type LightboxImageItem } from '../../composables/useImageLightbox';
 import { useProfileSwitcher } from '../../composables/input/useProfileSwitcher';
 import { useSessionControlModes } from '../../composables/input/useSessionControlModes';
 import type { UnlistenFn } from '@tauri-apps/api/event';
@@ -51,6 +52,34 @@ const insertMcpPromptDraft = (text: string) => {
     adjustHeight();
     inputRef.value?.focus();
   });
+};
+
+/** 构造输入框待发送图片卡片的附加元信息（提取压缩前后尺寸与估算 token，跳过首行文件名） */
+const buildMediaLightboxMeta = (media: MediaFile): string => {
+  const lines = mediaTooltip(media).split('\n').slice(1).filter(Boolean);
+  return lines.join(' · ');
+};
+
+/** 点击输入框图片附件时打开全局灯箱，带上全部待发送图片以支持左右切换 */
+const openMediaPreview = (clickedIndex: number) => {
+  const clicked = mediaFiles.value[clickedIndex];
+  if (!clicked || clicked.type !== 'image' || !clicked.url) return;
+  const gallery: LightboxImageItem[] = [];
+  let targetGalleryIdx = 0;
+  mediaFiles.value.forEach((item, idx) => {
+    if (item.type !== 'image' || !item.url) return;
+    if (idx === clickedIndex) {
+      targetGalleryIdx = gallery.length;
+    }
+    const fileName = item.path.split(/[/\\]/).pop() || item.path;
+    gallery.push({
+      src: item.url,
+      alt: fileName,
+      title: fileName,
+      meta: buildMediaLightboxMeta(item),
+    });
+  });
+  openImageLightbox(gallery, targetGalleryIdx);
 };
 
 const isRunning = computed(
@@ -436,9 +465,16 @@ const handleRecallEdit = async () => {
       </div>
 
       <div v-if="mediaFiles.length > 0" class="media-preview-container">
-        <div v-for="(media, index) in mediaFiles" :key="index" class="media-preview-item">
+        <div
+          v-for="(media, index) in mediaFiles"
+          :key="index"
+          class="media-preview-item"
+          :class="{ 'is-previewable': media.type === 'image' && Boolean(media.url) }"
+          :title="media.type === 'image' && media.url ? `${mediaTooltip(media)}\n${t('imageLightbox.clickToPreview')}` : mediaTooltip(media)"
+          @click="openMediaPreview(index)"
+        >
           <template v-if="media.type === 'image' && media.url">
-            <img :src="media.url" class="media-thumbnail" alt="preview" :title="mediaTooltip(media)" />
+            <img :src="media.url" class="media-thumbnail" :alt="media.path.split(/[/\\]/).pop() || 'preview'" />
           </template>
           <template v-else>
             <div class="media-icon">
@@ -1290,6 +1326,16 @@ const handleRecallEdit = async () => {
   background: var(--glass-bg-light);
   border: 1px solid var(--glass-border-subtle);
   max-width: 200px;
+  transition: border-color var(--transition-fast), background var(--transition-fast);
+}
+
+.media-preview-item.is-previewable {
+  cursor: zoom-in;
+}
+
+.media-preview-item.is-previewable:hover {
+  border-color: var(--accent-blue);
+  background: color-mix(in srgb, var(--accent-blue) 5%, var(--glass-bg-light));
 }
 
 .media-thumbnail {

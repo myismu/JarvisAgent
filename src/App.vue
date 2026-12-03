@@ -34,6 +34,7 @@ import PermissionCard from "./components/chat/PermissionCard.vue";
 import UserQuestionCard from "./components/chat/UserQuestionCard.vue";
 import PlanPreviewPanel from "./components/common/PlanPreviewPanel.vue";
 import ToastHost from "./components/common/ToastHost.vue";
+import ImageLightbox from "./components/common/ImageLightbox.vue";
 import ConfirmModal from "./components/common/ConfirmModal.vue";
 import UpdatePrompt from "./components/common/UpdatePrompt.vue";
 import SettingsPanel, { type SettingsTabId } from "./components/settings/SettingsPanel.vue";
@@ -555,6 +556,9 @@ onBeforeUnmount(() => {
 
     <!-- 全局轻提示：挂一次即可（Teleport 到 body，不参与本组件布局） -->
     <ToastHost />
+
+    <!-- 全局图片灯箱：主对话输入框、用户气泡与 Agent 正文共用同一套全屏缩放预览 -->
+    <ImageLightbox />
   </main>
 </template>
 

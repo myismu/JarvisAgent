@@ -13,6 +13,7 @@ import { nextTick } from "vue";
 import TerminalInput from "../TerminalInput.vue";
 import { useSessionStore } from "../../../stores/session";
 import { useChatStore } from "../../../stores/chat";
+import { closeImageLightbox, lightboxState } from "../../../composables/useImageLightbox";
 import { createTestPlugins } from "../../../test-utils/componentTestHelper";
 
 // ── 1. Mock 打桩：屏蔽 Tauri 桌面原生依赖 ──
@@ -55,16 +56,29 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn().mockResolvedValue(() => {}),
 }));
 
+let dragDropHandler: ((event: { payload: { type: string; paths?: string[] } }) => void) | null = null;
+
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
-    onDragDropEvent: vi.fn().mockResolvedValue(() => {}),
+    onDragDropEvent: vi.fn(async (cb: typeof dragDropHandler) => {
+      dragDropHandler = cb;
+      return () => {
+        dragDropHandler = null;
+      };
+    }),
   }),
+}));
+
+vi.mock("@tauri-apps/plugin-fs", () => ({
+  readFile: vi.fn(async () => new Uint8Array([137, 80, 78, 71])),
 }));
 
 describe("TerminalInput.vue", () => {
   const wrappers: VueWrapper[] = [];
 
   afterEach(() => {
+    closeImageLightbox();
+    dragDropHandler = null;
     while (wrappers.length > 0) {
       wrappers.pop()?.unmount();
     }
@@ -176,5 +190,50 @@ describe("TerminalInput.vue", () => {
     sessionStore.activeSessionId = "s-a";
     await nextTick();
     expect((textarea.element as HTMLTextAreaElement).value).toBe("会话 A 的未发送草稿");
+  });
+
+  it("拖入图片附件后点击卡片打开全局图片灯箱，点击移除按钮不误触发预览", async () => {
+    const createObjectURLSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValueOnce("blob:img-1")
+      .mockReturnValueOnce("blob:img-2");
+    const revokeSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+
+    const { wrapper } = await setupInput("s-img");
+    expect(dragDropHandler).not.toBeNull();
+
+    // 模拟拖入两张本地图片（即使测试环境无 OffscreenCanvas 也会生成 ObjectURL 供缩略图与灯箱预览）
+    dragDropHandler?.({
+      payload: {
+        type: "drop",
+        paths: ["E:/demo/first.png", "E:/demo/second.png"],
+      },
+    });
+    await flushPromises();
+    await nextTick();
+
+    const cards = wrapper.findAll(".media-preview-item");
+    expect(cards).toHaveLength(2);
+    expect(cards[1].classes()).toContain("is-previewable");
+
+    // 点击第二张图片卡片：打开全局灯箱并定位到第二张
+    await cards[1].trigger("click");
+    expect(lightboxState.value.open).toBe(true);
+    expect(lightboxState.value.images).toHaveLength(2);
+    expect(lightboxState.value.activeIndex).toBe(1);
+    expect(lightboxState.value.images[1].src).toBe("blob:img-2");
+    expect(lightboxState.value.images[1].title).toBe("second.png");
+
+    closeImageLightbox();
+
+    // 点击删除按钮：仅移除附件，不误打开灯箱
+    await cards[0].find(".remove-media-btn").trigger("click");
+    await nextTick();
+    expect(lightboxState.value.open).toBe(false);
+    expect(wrapper.findAll(".media-preview-item")).toHaveLength(1);
+    expect(revokeSpy).toHaveBeenCalledWith("blob:img-1");
+
+    createObjectURLSpy.mockRestore();
+    revokeSpy.mockRestore();
   });
 });

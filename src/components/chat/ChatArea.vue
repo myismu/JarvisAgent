@@ -709,6 +709,13 @@ onUnmounted(() => {
   border-radius: 8px;
   display: inline-block;
   vertical-align: middle;
+  cursor: zoom-in;
+  border: 1px solid transparent;
+  transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+:deep(.user-image:hover) {
+  border-color: color-mix(in srgb, var(--accent-blue) 55%, transparent);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
 }
 
 :deep(.user-text) {

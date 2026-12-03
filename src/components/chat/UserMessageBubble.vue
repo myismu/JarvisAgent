@@ -18,6 +18,7 @@
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { ChatViewMessage } from '../../types';
+import { openImageLightbox } from '../../composables/useImageLightbox';
 import { isLongUserText, plainUserText } from '../../utils/userMessage';
 
 const props = defineProps<{
@@ -89,6 +90,19 @@ watch(
   { immediate: true },
 );
 
+function openUserImagePreview(clickedIdx: number) {
+  const images = props.message.images;
+  if (!Array.isArray(images) || images.length === 0) return;
+  openImageLightbox(
+    images.map((src, idx) => ({
+      src,
+      alt: `${t('imageLightbox.defaultTitle')} ${idx + 1}`,
+      title: images.length > 1 ? `${t('imageLightbox.defaultTitle')} ${idx + 1}` : t('imageLightbox.defaultTitle'),
+    })),
+    clickedIdx,
+  );
+}
+
 async function handleCopy() {
   const text = messageText.value;
   if (!text) return;
@@ -151,7 +165,9 @@ onUnmounted(() => {
           :key="`img-${imgIdx}`"
           :src="img"
           class="user-image"
-          alt="用户发送的图片"
+          :alt="t('imageLightbox.defaultTitle')"
+          :title="t('imageLightbox.clickToPreview')"
+          @click.stop="openUserImagePreview(imgIdx)"
         />
       </div>
       <!-- 原地编辑态 -->
