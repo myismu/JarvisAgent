@@ -90,15 +90,16 @@ export const githubCreatePr = (
     draft,
   });
 
+/** 在指定 GitHub 仓库内按视角分页拉取 PR 列表（repo 全部 / created 我创建的 / review_requested 待我审查） */
 export const githubListPrs = (
   scope: "created" | "review_requested" | "repo",
-  repoFullName?: string | null,
+  repoFullName: string,
   page = 1,
   perPage = 30,
 ) =>
   invokeTyped("github_list_prs", {
     scope,
-    repoFullName: repoFullName ?? null,
+    repoFullName,
     page,
     perPage,
   });

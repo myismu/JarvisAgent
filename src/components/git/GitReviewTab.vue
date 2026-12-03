@@ -2,9 +2,9 @@
 # GitReviewTab.vue — GitHub Pull Request 代码审查与 AI 审查工作台
 
 对标主流 AI Coding IDE 的三栏代码审查体验：
-- 左栏：粘贴 PR 链接直达 + 「当前仓库 / 我创建的 / 待我审查」三视角 PR 列表；
+- 左栏：粘贴 PR 链接直达 + 当前仓库内「全部 / 我创建的 / 待我审查」三视角 PR 列表；
 - 中栏：PR 标题/分支流向/正文折叠、改动文件列表与复用的 `GitDiffViewer` 逐文件 Diff；
-- 右栏：主模型深度 AI 代码审查卡片（严重缺陷 / 潜在风险 / 改进建议），支持勾选纳入 GitHub 评审回写或一键带入主对话区让 Jarvis 修复。
+- 右栏：主模型深度 AI 代码审查卡片（严重缺陷 / 潜在风险 / 改进建议），支持勾选纳入 GitHub 评审回写或一键带入主对话区让 Jarvis 修复（跨仓库 PR 自动禁用带回对话，防工作区串台）。
 
 ## Key Exports
 - `GitReviewTab`: PR 代码审查分页组件
@@ -42,7 +42,8 @@ const { dispatchPromptToNewProjectChat } = useProjectChatDispatch();
 
 type PrScope = 'repo' | 'created' | 'review_requested';
 
-const scope = ref<PrScope>(github.currentRepoRef ? 'repo' : 'created');
+/** 当前仓库内的 PR 筛选视角，默认展示当前仓库全部开放中 PR */
+const scope = ref<PrScope>('repo');
 const prUrlInput = ref('');
 const selectedPrKey = ref<string | null>(null);
 const selectedFile = ref<GitHubPrFile | null>(null);
@@ -75,6 +76,17 @@ const isOwnPr = computed(() => {
   const author = currentDetail.value?.summary.authorLogin?.trim().toLowerCase();
   const me = github.profile?.login?.trim().toLowerCase();
   return Boolean(author && me && author === me);
+});
+
+/**
+ * 判断当前正在查看的 PR 是否来自非当前本地项目的外部仓库（例如通过顶部“粘贴链接直达”打开）。
+ * GitHub 仓库名不区分大小写，因此统一转小写比对，用于展示外部来源提示并拦截跨仓库“交给 Jarvis 修复”。
+ */
+const isCrossRepoPr = computed(() => {
+  const prRepo = currentDetail.value?.summary.repoFullName?.trim().toLowerCase();
+  if (!prRepo) return false;
+  const currentRepo = github.currentRepoRef?.fullName?.trim().toLowerCase();
+  return !currentRepo || prRepo !== currentRepo;
 });
 
 watch(
@@ -145,19 +157,19 @@ function parsePrUrl(raw: string): { owner: string; repo: string; number: number 
 
 async function fetchPrList(append = false) {
   if (!github.loggedIn) return;
-  if (scope.value === 'repo' && !github.currentRepoRef?.fullName) {
+  const repoFullName = github.currentRepoRef?.fullName?.trim() ?? '';
+  // 严格收口为当前仓库视角：未关联 GitHub 远程仓库时直接清空列表，不发起任何跨仓库检索
+  if (!repoFullName) {
     github.prs = [];
+    github.prsPage = 0;
+    github.hasMorePrs = false;
     return;
   }
   if (!append) {
     localError.value = '';
   }
   try {
-    await github.loadPrs(
-      scope.value,
-      scope.value === 'repo' ? github.currentRepoRef?.fullName : null,
-      append,
-    );
+    await github.loadPrs(scope.value, repoFullName, append);
   } catch (err) {
     const msg = extractCommandErrorMessage(err);
     if (append) {
@@ -171,6 +183,7 @@ async function fetchPrList(append = false) {
 useInfiniteScroll(prListScrollRef, prListSentinelRef, {
   canLoadMore: () =>
     github.loggedIn &&
+    Boolean(github.currentRepoRef) &&
     github.hasMorePrs &&
     !github.loadingPrs &&
     !github.loadingMorePrs,
@@ -338,6 +351,16 @@ async function handleSubmitReview() {
 /** 将某条 AI 审查发现带入当前项目下的新对话，交由 Jarvis 在干净上下文中修复 */
 async function sendFindingToJarvis(finding: AiReviewFinding) {
   const detail = currentDetail.value;
+  // 跨仓库防串台守卫：避免把外部仓库 PR 的文件路径和修改指令派发到当前本地项目目录
+  if (isCrossRepoPr.value) {
+    showToast(
+      t('github.reviewCrossRepoFixDisabledHint', {
+        repo: detail?.summary.repoFullName ?? '',
+      }),
+      'info',
+    );
+    return;
+  }
   const loc = finding.line ? `${finding.file}:${finding.line}` : finding.file;
   const lines = [
     detail
@@ -438,7 +461,7 @@ onMounted(async () => {
   if (dir && (github.activeRepoDir !== dir || !github.currentRepoRef)) {
     await github.detectRepoFromDir(dir);
   }
-  scope.value = github.currentRepoRef ? 'repo' : 'created';
+  scope.value = 'repo';
   if (github.loggedIn) {
     await fetchPrList();
     if (props.initialPr) {
@@ -454,7 +477,7 @@ watch(
   async (nextRepo, prevRepo) => {
     if (nextRepo === prevRepo) return;
     resetLocalSelection();
-    scope.value = nextRepo ? 'repo' : 'created';
+    scope.value = 'repo';
     if (!github.loggedIn) return;
     await fetchPrList();
     if (github.prs.length > 0 && !currentDetail.value) {
@@ -566,6 +589,12 @@ watch(
             type="button"
             class="scope-pill"
             :class="{ active: scope === 'created' }"
+            :disabled="!github.currentRepoRef"
+            :title="
+              github.currentRepoRef
+                ? github.currentRepoRef.fullName
+                : t('github.reviewNoRepoLinked')
+            "
             @click="switchScope('created')"
           >
             {{ t('github.reviewScopeCreated') }}
@@ -574,6 +603,12 @@ watch(
             type="button"
             class="scope-pill"
             :class="{ active: scope === 'review_requested' }"
+            :disabled="!github.currentRepoRef"
+            :title="
+              github.currentRepoRef
+                ? github.currentRepoRef.fullName
+                : t('github.reviewNoRepoLinked')
+            "
             @click="switchScope('review_requested')"
           >
             {{ t('github.reviewScopeAssigned') }}
@@ -581,8 +616,12 @@ watch(
           <button
             type="button"
             class="scope-refresh-btn"
-            :disabled="github.loadingPrs"
-            :title="t('github.refreshBtn')"
+            :disabled="!github.currentRepoRef || github.loadingPrs"
+            :title="
+              github.currentRepoRef
+                ? t('github.refreshBtn')
+                : t('github.reviewNoRepoLinked')
+            "
             :aria-label="t('github.refreshBtn')"
             @click="fetchPrList(false)"
           >
@@ -594,7 +633,10 @@ watch(
         </div>
 
         <div ref="prListScrollRef" class="pr-list-scroll">
-          <div v-if="github.loadingPrs && github.prs.length === 0" class="pane-empty">
+          <div v-if="!github.currentRepoRef" class="pane-empty">
+            {{ t('github.reviewNoRepoLinked') }}
+          </div>
+          <div v-else-if="github.loadingPrs && github.prs.length === 0" class="pane-empty">
             {{ t('github.reviewLoadingPrs') }}
           </div>
           <div v-else-if="localError" class="pane-error">{{ localError }}</div>
@@ -616,7 +658,6 @@ watch(
             </div>
             <div class="pr-card-title" :title="item.title">{{ item.title }}</div>
             <div class="pr-card-meta">
-              <span v-if="scope !== 'repo'" class="pr-repo-tag">{{ item.repoFullName }}</span>
               <span>{{ item.authorLogin }}</span>
               <span v-if="item.changedFiles > 0" class="pr-diff-nums">
                 <span class="stat-add">+{{ item.additions }}</span>
@@ -660,6 +701,17 @@ watch(
               </button>
             </div>
             <div class="pr-detail-meta">
+              <span
+                v-if="isCrossRepoPr"
+                class="cross-repo-badge"
+                :title="
+                  t('github.reviewCrossRepoFixDisabledHint', {
+                    repo: currentDetail.summary.repoFullName,
+                  })
+                "
+              >
+                {{ t('github.reviewCrossRepoBadge', { repo: currentDetail.summary.repoFullName }) }}
+              </span>
               <span class="branch-badge">
                 {{ currentDetail.summary.headBranch }} -> {{ currentDetail.summary.baseBranch }}
               </span>
@@ -842,6 +894,14 @@ watch(
                   <button
                     type="button"
                     class="fix-in-chat-btn"
+                    :disabled="isCrossRepoPr"
+                    :title="
+                      isCrossRepoPr
+                        ? t('github.reviewCrossRepoFixDisabledHint', {
+                            repo: currentDetail?.summary.repoFullName ?? '',
+                          })
+                        : t('github.reviewFixInChat')
+                    "
                     @click="sendFindingToJarvis(finding)"
                   >
                     {{ t('github.reviewFixInChat') }}
@@ -1132,6 +1192,11 @@ watch(
   flex-shrink: 0;
 }
 
+.scope-refresh-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 .pr-list-scroll {
   flex: 1;
   overflow-y: auto;
@@ -1210,13 +1275,6 @@ watch(
   overflow: hidden;
 }
 
-.pr-repo-tag {
-  font-family: var(--font-mono);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .pr-diff-nums {
   margin-left: auto;
   display: inline-flex;
@@ -1276,6 +1334,17 @@ watch(
   gap: 8px;
   font-size: 0.74rem;
   color: var(--text-muted);
+}
+
+.cross-repo-badge {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(217, 119, 6, 0.14);
+  border: 1px solid rgba(217, 119, 6, 0.32);
+  color: #b45309;
 }
 
 .branch-badge {
@@ -1624,8 +1693,13 @@ watch(
   cursor: pointer;
 }
 
-.fix-in-chat-btn:hover {
+.fix-in-chat-btn:hover:not(:disabled) {
   background: color-mix(in srgb, var(--accent-blue) 10%, transparent);
+}
+
+.fix-in-chat-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 /* 评审讨论时间线卡片（Markdown 渲染 + 显式 flex-shrink: 0 杜绝压缩裁切） */

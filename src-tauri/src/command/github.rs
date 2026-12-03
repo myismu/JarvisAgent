@@ -211,11 +211,11 @@ pub async fn github_create_pr(
 #[tauri::command]
 pub async fn github_list_prs(
     scope: String,
-    repo_full_name: Option<String>,
+    repo_full_name: String,
     page: Option<u32>,
     per_page: Option<u32>,
 ) -> Result<GitHubPrPage, CommandError> {
-    github::pr::list_prs(&scope, repo_full_name.as_deref(), page, per_page)
+    github::pr::list_prs(&scope, &repo_full_name, page, per_page)
         .await
         .map_err(CommandError::from)
 }

@@ -710,7 +710,7 @@ export interface CommandMap {
   github_list_prs: {
     args: {
       scope: string;
-      repoFullName?: string | null;
+      repoFullName: string;
       page?: number | null;
       perPage?: number | null;
     };

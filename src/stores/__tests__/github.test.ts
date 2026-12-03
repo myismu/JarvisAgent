@@ -428,6 +428,20 @@ describe("useGitHubStore 认证与发布状态流", () => {
 
     await github.loadPrs("repo", "myismu/JarvisAgent");
     expect(github.prs).toHaveLength(1);
+    expect(mockedInvoke).toHaveBeenCalledWith("github_list_prs", {
+      scope: "repo",
+      repoFullName: "myismu/JarvisAgent",
+      page: 1,
+      perPage: 30,
+    });
+
+    await github.loadPrs("created", "myismu/JarvisAgent");
+    expect(mockedInvoke).toHaveBeenCalledWith("github_list_prs", {
+      scope: "created",
+      repoFullName: "myismu/JarvisAgent",
+      page: 1,
+      perPage: 30,
+    });
 
     await github.loadPrDetail("myismu", "JarvisAgent", 42);
     expect(github.selectedPrDetail?.files).toHaveLength(1);

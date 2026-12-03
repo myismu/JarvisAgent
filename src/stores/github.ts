@@ -637,10 +637,10 @@ export const useGitHubStore = defineStore("github", () => {
     }
   }
 
-  /** 按视角分页拉取 PR 列表（repo / created / review_requested），支持无限滚动追加 */
+  /** 在指定仓库内按视角分页拉取 PR 列表（repo 全部 / created 我创建的 / review_requested 待我审查），支持无限滚动追加 */
   async function loadPrs(
     scope: "created" | "review_requested" | "repo",
-    repoFullName?: string | null,
+    repoFullName: string,
     append = false,
   ): Promise<GitHubPrSummary[]> {
     if (append && (!hasMorePrs.value || loadingPrs.value || loadingMorePrs.value)) {
@@ -655,7 +655,7 @@ export const useGitHubStore = defineStore("github", () => {
       loadingPrs.value = true;
     }
     try {
-      const res = await githubListPrs(scope, repoFullName ?? null, page, perPage);
+      const res = await githubListPrs(scope, repoFullName, page, perPage);
       if (seq === prsSeq) {
         prsPage.value = res.page;
         hasMorePrs.value = res.hasMore;

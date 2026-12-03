@@ -1,7 +1,7 @@
 //! # github/pr.rs — GitHub Pull Request 全流程与 AI 代码审查引擎
 //!
 //! 负责本地仓库 GitHub 远程地址解析、AI 自动起草 PR 标题与描述、一键创建 PR、
-//! 多视角拉取 PR 列表（我创建的 / 待我审查 / 当前仓库）、PR 详情与逐文件 Diff 查询、
+//! 当前仓库多视角拉取 PR 列表（全部 / 我创建的 / 待我审查）、PR 详情与逐文件 Diff 查询、
 //! 主模型深度 AI 代码审查（结构化按严重级别分级）以及回写 GitHub PR Review 评论。
 //!
 //! ## Key Exports
@@ -10,7 +10,7 @@
 //! - `parse_repo_from_dir()`: 解析本地 Git 仓库所属 GitHub 仓库与默认分支
 //! - `generate_pr_draft()`: 采集分支提交日志与差异并调用工具模型生成 PR 描述草稿
 //! - `create_pr()`: 自动补推分支并调用 GitHub REST API 创建 Pull Request
-//! - `list_prs()`: 按视角（`created` / `review_requested` / `repo`）拉取 PR 列表
+//! - `list_prs()`: 在指定仓库内按视角（`repo` 全部 / `created` 我创建的 / `review_requested` 待我审查）拉取 PR 列表
 //! - `get_pr_detail()`: 拉取 PR 元数据、改动文件补丁及普通/行级评论
 //! - `ai_review_pr()`: 调用当前预设主模型输出结构化 AI 审查发现项
 //! - `submit_pr_review()`: 将审核通过的评论与评审结论回写到 GitHub PR
@@ -735,13 +735,54 @@ pub async fn create_pr(
     Ok(map_raw_pr_summary(&raw, &repo_ref.full_name))
 }
 
-/// 按视角分页拉取 PR 列表：`"repo"`（指定仓库开放中 PR）、`"created"`（我创建的）、`"review_requested"`（待我审查）
+/// 解析并校验 `owner/repo` 仓库全名（类似 Java 中的前置参数校验工具方法）
+fn parse_repo_full_name(repo_full_name: &str) -> Result<(String, String), String> {
+    let trimmed = repo_full_name.trim();
+    if trimmed.is_empty() {
+        return Err("当前项目未关联 GitHub 仓库".to_string());
+    }
+    let (owner, repo) = trimmed
+        .split_once('/')
+        .ok_or_else(|| "无效的仓库全名格式（应为 owner/repo）".to_string())?;
+    validate_owner_repo(owner, repo)
+}
+
+/// 构造限定在指定仓库内的 GitHub Search PR 查询表达式（强制拼接 `repo:owner/repo`，杜绝跨仓库串台）
+fn build_repo_pr_search_query(
+    scope: &str,
+    owner: &str,
+    repo: &str,
+    login: &str,
+) -> Result<String, String> {
+    let clean_login = login.trim();
+    if clean_login.is_empty() {
+        return Err("未能获取当前登录的 GitHub 用户名".to_string());
+    }
+    match scope.trim() {
+        "created" => Ok(format!(
+            "repo:{}/{} is:pr is:open author:{}",
+            owner, repo, clean_login
+        )),
+        "review_requested" => Ok(format!(
+            "repo:{}/{} is:pr is:open review-requested:{}",
+            owner, repo, clean_login
+        )),
+        other => Err(format!("不支持的 PR 筛选范围：{}", other)),
+    }
+}
+
+/// 在指定仓库内按视角分页拉取开放中 PR 列表：
+/// `"repo"`（当前仓库全部开放中 PR）、`"created"`（当前仓库中我创建的）、`"review_requested"`（当前仓库中待我审查的）
 pub async fn list_prs(
     scope: &str,
-    repo_full_name: Option<&str>,
+    repo_full_name: &str,
     page: Option<u32>,
     per_page: Option<u32>,
 ) -> Result<GitHubPrPage, String> {
+    // 无论哪种筛选视角，都先强制解析并校验仓库标识，从后端根源防止查出其他仓库的 PR
+    let (owner, repo) = parse_repo_full_name(repo_full_name)?;
+    let full_owned = format!("{}/{}", owner, repo);
+
     let safe_page = page.unwrap_or(1).max(1);
     let safe_per_page = per_page.unwrap_or(30).clamp(1, 100);
     let page_str = safe_page.to_string();
@@ -750,16 +791,7 @@ pub async fn list_prs(
 
     match scope.trim() {
         "repo" => {
-            let full = repo_full_name
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| "当前项目未关联 GitHub 仓库".to_string())?;
-            let (owner, repo) = full
-                .split_once('/')
-                .ok_or_else(|| "无效的仓库全名格式（应为 owner/repo）".to_string())?;
-            let (owner, repo) = validate_owner_repo(owner, repo)?;
             let url = format!("{}/repos/{}/{}/pulls", GITHUB_API_BASE, owner, repo);
-            let full_owned = format!("{}/{}", owner, repo);
 
             let fetch = |token: String| {
                 let u = url.clone();
@@ -815,14 +847,11 @@ pub async fn list_prs(
         }
         "created" | "review_requested" => {
             let login = super::ensure_cached_login().await?;
-            let qualifier = if scope.trim() == "created" {
-                format!("is:pr is:open author:{}", login)
-            } else {
-                format!("is:pr is:open review-requested:{}", login)
-            };
+            let qualifier = build_repo_pr_search_query(scope, &owner, &repo, &login)?;
 
             let fetch = |token: String| {
                 let q = qualifier.clone();
+                let fallback_repo = full_owned.clone();
                 let pg = page_str.clone();
                 let pp = per_page_str.clone();
                 async move {
@@ -863,7 +892,8 @@ pub async fn list_prs(
                                 .repository_url
                                 .as_deref()
                                 .and_then(|u| u.strip_prefix("https://api.github.com/repos/"))
-                                .unwrap_or("")
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(fallback_repo.as_str())
                                 .to_string();
                             GitHubPrSummary {
                                 number: item.number,
@@ -1461,5 +1491,32 @@ mod tests {
         assert_eq!(items[2].body, "[请求修改] 请补充单测");
         assert_eq!(items[0].created_at, "2026-12-02T05:10:00Z");
         assert!(items.iter().all(|c| c.path.is_none() && c.line.is_none()));
+    }
+
+    #[test]
+    fn parse_repo_full_name_validates_owner_and_repo() {
+        assert_eq!(
+            parse_repo_full_name("  myismu/JarvisAgent  ").unwrap(),
+            ("myismu".to_string(), "JarvisAgent".to_string())
+        );
+        assert!(parse_repo_full_name("").is_err());
+        assert!(parse_repo_full_name("JarvisAgent").is_err());
+        assert!(parse_repo_full_name("../evil/repo").is_err());
+        assert!(parse_repo_full_name("myismu/repo with space").is_err());
+    }
+
+    #[test]
+    fn build_repo_pr_search_query_scopes_to_current_repository() {
+        assert_eq!(
+            build_repo_pr_search_query("created", "myismu", "JarvisAgent", "myismu").unwrap(),
+            "repo:myismu/JarvisAgent is:pr is:open author:myismu"
+        );
+        assert_eq!(
+            build_repo_pr_search_query("review_requested", "myismu", "JarvisAgent", "reviewer")
+                .unwrap(),
+            "repo:myismu/JarvisAgent is:pr is:open review-requested:reviewer"
+        );
+        assert!(build_repo_pr_search_query("created", "myismu", "JarvisAgent", "  ").is_err());
+        assert!(build_repo_pr_search_query("unknown", "myismu", "JarvisAgent", "myismu").is_err());
     }
 }
