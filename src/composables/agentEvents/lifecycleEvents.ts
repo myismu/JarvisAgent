@@ -21,6 +21,7 @@
  */
 import { getSessionMeta } from "../../api";
 import type { SubAgentRun, SubAgentTraceRunSummary } from "../../types";
+import { notifyAgentCue } from "../useNotificationSound";
 import type {
   AgentEventsContext,
   EventRegisterFn,
@@ -54,6 +55,8 @@ export async function registerLifecycleEvents(
     string,
     { reason: string; count: number; lastSeq: number | null }
   >();
+  /** 记录已播报过终态提示的 runId，避免重复推送或历史恢复误响提示音 */
+  const notifiedTerminalRunIds = new Set<string>();
 
   // todos（按会话隔离，按组存储）
   await on("todo-update", (event) => {
@@ -111,6 +114,8 @@ export async function registerLifecycleEvents(
   // agent run
   await on("agent-run-updated", (event) => {
     const run = event.payload;
+    const prevStatus = agent.agentRuns[run.runId]?.status;
+    const prevViewStatus = session.getSessionView(run.sessionId).status;
     agent.upsertAgentRun(run);
     // 用户消息 id 随 run 下发：一开跑就回填，撤回按钮不必等整轮结束或刷新
     backfillRunningUserMessageId(run);
@@ -120,6 +125,21 @@ export async function registerLifecycleEvents(
     applyAgentRunState(run.sessionId, runs);
     if (syncChatMessages) {
       syncActiveSessionView(run.sessionId, false);
+      // 仅在主窗口（syncChatMessages=true）且状态真实从运行中跃迁到终态时触发提示音，
+      // 独立监控窗口静默防回声，主动取消（cancelled）不打扰。
+      const wasRunning =
+        prevStatus === "running" || (!prevStatus && prevViewStatus === "RUNNING");
+      if (wasRunning && !notifiedTerminalRunIds.has(run.runId)) {
+        if (run.status === "completed") {
+          notifiedTerminalRunIds.add(run.runId);
+          void notifyAgentCue("complete");
+        } else if (run.status === "failed" || run.status === "interrupted") {
+          notifiedTerminalRunIds.add(run.runId);
+          void notifyAgentCue("error");
+        } else if (run.status === "cancelled") {
+          notifiedTerminalRunIds.add(run.runId);
+        }
+      }
     }
   });
 

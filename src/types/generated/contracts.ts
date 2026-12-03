@@ -414,7 +414,23 @@ gitLogPageSize: number,
 /**
  * GitHub 审查（PR）与 Issues 列表每批拉取条数（遵循 GitHub REST API 1..=100 上限，滚动到底自动续载）
  */
-githubPageSize: number, };
+githubPageSize: number,
+/**
+ * 提示音触发时机："when_unfocused"（仅离开软件界面时，默认）/ "always"（始终提示）/ "off"（关闭）
+ */
+notificationSoundMode: string,
+/**
+ * 提示音音色预设："chime"（清脆风铃，默认）/ "marimba"（温润木琴）/ "drop"（极简水滴）
+ */
+notificationSoundPreset: string,
+/**
+ * 提示音音量百分比（0..=100，默认 60）
+ */
+notificationSoundVolume: number,
+/**
+ * 离开软件界面收到任务完成/等待介入提醒时，是否同步触发任务栏图标闪烁
+ */
+notificationTaskbarFlash: boolean, };
 
 export type PromptMeta = { path: string, displayName: string, description: string,
 /**

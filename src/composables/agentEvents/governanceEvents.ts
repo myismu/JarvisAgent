@@ -13,6 +13,7 @@
  */
 import type { SessionViewState } from "../../stores/session";
 import type { PlanProposal } from "../../types";
+import { notifyAgentCue } from "../useNotificationSound";
 import type { AgentEventsContext, EventRegisterFn } from "./types";
 
 function replacePlanTextWithNotice(source: string, planContent: string, notice: string): string {
@@ -54,6 +55,8 @@ export async function registerGovernanceEvents(
   await on("permission-request", (event) => {
     // 入队而不是覆盖：并行子代理可能同时发起多个权限请求
     perm.enqueuePermission(event.payload);
+    // 等待用户授权：若用户已切出软件窗口，触发等待提示音与任务栏闪烁
+    void notifyAgentCue("attention");
   });
 
   await on("permission-resolved", (event) => {
@@ -65,6 +68,8 @@ export async function registerGovernanceEvents(
   // 运行期用户咨询（AskUser 工具）
   await on("user-question-request", (event) => {
     perm.enqueueUserQuestion(event.payload);
+    // 启用咨询卡片等待回答：若用户已切出软件窗口，触发等待提示音与任务栏闪烁
+    void notifyAgentCue("attention");
   });
 
   await on("user-question-resolved", (event) => {
@@ -110,6 +115,8 @@ export async function registerGovernanceEvents(
       );
       session.markSessionReady(sid);
       syncActiveSessionView(sid, true);
+      // 规划方案已提交等待用户审批：若用户不在软件窗口，触发等待提示音与任务栏闪烁
+      void notifyAgentCue("attention");
     }
   });
 

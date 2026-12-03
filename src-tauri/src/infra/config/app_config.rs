@@ -227,6 +227,18 @@ pub struct UiPreferences {
     /// GitHub 审查（PR）与 Issues 列表每批拉取条数（遵循 GitHub REST API 1..=100 上限，滚动到底自动续载）
     #[serde(default = "default_github_page_size")]
     pub github_page_size: u32,
+    /// 提示音触发时机："when_unfocused"（仅离开软件界面时，默认）/ "always"（始终提示）/ "off"（关闭）
+    #[serde(default = "default_notification_sound_mode")]
+    pub notification_sound_mode: String,
+    /// 提示音音色预设："chime"（清脆风铃，默认）/ "marimba"（温润木琴）/ "drop"（极简水滴）
+    #[serde(default = "default_notification_sound_preset")]
+    pub notification_sound_preset: String,
+    /// 提示音音量百分比（0..=100，默认 60）
+    #[serde(default = "default_notification_sound_volume")]
+    pub notification_sound_volume: u8,
+    /// 离开软件界面收到任务完成/等待介入提醒时，是否同步触发任务栏图标闪烁
+    #[serde(default = "default_true")]
+    pub notification_taskbar_flash: bool,
 }
 
 fn default_font_size() -> i32 {
@@ -317,6 +329,15 @@ fn default_git_log_page_size() -> u32 {
 fn default_github_page_size() -> u32 {
     30
 }
+fn default_notification_sound_mode() -> String {
+    "when_unfocused".to_string()
+}
+fn default_notification_sound_preset() -> String {
+    "chime".to_string()
+}
+fn default_notification_sound_volume() -> u8 {
+    60
+}
 
 impl Default for UiPreferences {
     fn default() -> Self {
@@ -356,6 +377,10 @@ impl Default for UiPreferences {
             git_status_limit: default_git_status_limit(),
             git_log_page_size: default_git_log_page_size(),
             github_page_size: default_github_page_size(),
+            notification_sound_mode: default_notification_sound_mode(),
+            notification_sound_preset: default_notification_sound_preset(),
+            notification_sound_volume: default_notification_sound_volume(),
+            notification_taskbar_flash: true,
         }
     }
 }
@@ -456,6 +481,23 @@ impl UiPreferences {
         } else {
             self.github_page_size.clamp(10, 100)
         };
+    }
+
+    /// 归一化提示音触发时机、音色预设与音量，防止手改配置文件出现非法值或越界百分比
+    pub fn normalize_notification_prefs(&mut self) {
+        if !matches!(
+            self.notification_sound_mode.as_str(),
+            "when_unfocused" | "always" | "off"
+        ) {
+            self.notification_sound_mode = default_notification_sound_mode();
+        }
+        if !matches!(
+            self.notification_sound_preset.as_str(),
+            "chime" | "marimba" | "drop"
+        ) {
+            self.notification_sound_preset = default_notification_sound_preset();
+        }
+        self.notification_sound_volume = self.notification_sound_volume.min(100);
     }
 }
 
@@ -847,15 +889,17 @@ pub fn get_ui_preferences() -> UiPreferences {
     prefs.migrate_legacy_work_mode();
     prefs.normalize_image_tier();
     prefs.normalize_git_limits();
+    prefs.normalize_notification_prefs();
     prefs
 }
 
 pub fn save_ui_preferences(mut incoming: UiPreferences) -> Result<(), String> {
     // 前端只会送 edit / plan；出现 chat 说明是旧版界面，按只读保护落库
     incoming.migrate_legacy_work_mode();
-    // 落库前先自愈档位与拉取上限，防止脏值写进磁盘
+    // 落库前先自愈档位、拉取上限与通知配置，防止脏值写进磁盘
     incoming.normalize_image_tier();
     incoming.normalize_git_limits();
+    incoming.normalize_notification_prefs();
     update_file(|file| {
         file.ui_preferences = incoming;
     })
@@ -1112,5 +1156,27 @@ mod tests {
             Some("C:/Program Files/Eclipse Adoptium/jdk-21")
         );
         assert_eq!(java.jvm_max_memory_mb, Some(2048));
+    }
+
+    #[test]
+    fn normalizes_notification_sound_preferences() {
+        let mut p = UiPreferences {
+            notification_sound_mode: "invalid_mode".to_string(),
+            notification_sound_preset: "unknown_tone".to_string(),
+            notification_sound_volume: 180,
+            notification_taskbar_flash: false,
+            ..UiPreferences::default()
+        };
+        p.normalize_notification_prefs();
+        assert_eq!(p.notification_sound_mode, "when_unfocused");
+        assert_eq!(p.notification_sound_preset, "chime");
+        assert_eq!(p.notification_sound_volume, 100);
+        assert!(!p.notification_taskbar_flash);
+
+        let legacy: UiPreferences = serde_json::from_str("{}").expect("缺省配置应能反序列化");
+        assert_eq!(legacy.notification_sound_mode, "when_unfocused");
+        assert_eq!(legacy.notification_sound_preset, "chime");
+        assert_eq!(legacy.notification_sound_volume, 60);
+        assert!(legacy.notification_taskbar_flash);
     }
 }

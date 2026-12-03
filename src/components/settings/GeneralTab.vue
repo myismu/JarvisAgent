@@ -234,6 +234,104 @@
     </div>
 
     <div class="setting-card">
+      <!-- 通知与提示音：离开软件界面收到完成/等待/异常态时的声音与任务栏提醒 -->
+      <div class="card-header">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+          <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+        </svg>
+        <h4>{{ t('settings.general.notificationTitle') }}</h4>
+      </div>
+      <div class="setting-item">
+        <label>{{ t('settings.general.notificationSoundMode') }}</label>
+        <div class="display-mode-toggle">
+          <button
+            type="button"
+            class="display-mode-btn"
+            :class="{ active: notificationSoundMode === 'when_unfocused' }"
+            @click="setNotificationSoundMode('when_unfocused')"
+          >{{ t('settings.general.notificationModeUnfocused') }}</button>
+          <button
+            type="button"
+            class="display-mode-btn"
+            :class="{ active: notificationSoundMode === 'always' }"
+            @click="setNotificationSoundMode('always')"
+          >{{ t('settings.general.notificationModeAlways') }}</button>
+          <button
+            type="button"
+            class="display-mode-btn"
+            :class="{ active: notificationSoundMode === 'off' }"
+            @click="setNotificationSoundMode('off')"
+          >{{ t('settings.general.notificationModeOff') }}</button>
+        </div>
+        <div class="setting-desc">{{ t('settings.general.notificationSoundModeDesc') }}</div>
+      </div>
+      <div v-if="notificationSoundMode !== 'off'" class="setting-item">
+        <label>{{ t('settings.general.notificationSoundPreset') }}</label>
+        <div class="display-mode-toggle">
+          <button
+            type="button"
+            class="display-mode-btn"
+            :class="{ active: notificationSoundPreset === 'chime' }"
+            @click="selectNotificationSoundPreset('chime')"
+          >{{ t('settings.general.notificationPresetChime') }}</button>
+          <button
+            type="button"
+            class="display-mode-btn"
+            :class="{ active: notificationSoundPreset === 'marimba' }"
+            @click="selectNotificationSoundPreset('marimba')"
+          >{{ t('settings.general.notificationPresetMarimba') }}</button>
+          <button
+            type="button"
+            class="display-mode-btn"
+            :class="{ active: notificationSoundPreset === 'drop' }"
+            @click="selectNotificationSoundPreset('drop')"
+          >{{ t('settings.general.notificationPresetDrop') }}</button>
+        </div>
+        <div class="setting-desc">{{ t('settings.general.notificationSoundPresetDesc') }}</div>
+      </div>
+      <div v-if="notificationSoundMode !== 'off'" class="setting-item">
+        <label>{{ t('settings.general.notificationSoundVolume') }}</label>
+        <div class="sound-volume-row">
+          <input
+            type="range"
+            min="0"
+            max="100"
+            step="5"
+            class="sound-volume-slider"
+            :value="notificationSoundVolume"
+            :aria-label="t('settings.general.notificationSoundVolume')"
+            @input="setNotificationSoundVolume(Number(($event.target as HTMLInputElement).value))"
+          />
+          <span class="sound-volume-value">{{ notificationSoundVolume }}%</span>
+          <button
+            type="button"
+            class="sound-preview-btn"
+            @click="handlePreviewSound('complete')"
+          >{{ t('settings.general.notificationTestComplete') }}</button>
+          <button
+            type="button"
+            class="sound-preview-btn"
+            @click="handlePreviewSound('attention')"
+          >{{ t('settings.general.notificationTestAttention') }}</button>
+        </div>
+        <div class="setting-desc">{{ t('settings.general.notificationSoundVolumeDesc') }}</div>
+      </div>
+      <div class="setting-item">
+        <label>{{ t('settings.general.notificationTaskbarFlash') }}</label>
+        <label class="toggle-switch">
+          <input
+            type="checkbox"
+            :checked="notificationTaskbarFlash"
+            @change="setNotificationTaskbarFlash(($event.target as HTMLInputElement).checked)"
+          />
+          <span class="toggle-slider"></span>
+        </label>
+        <div class="setting-desc">{{ t('settings.general.notificationTaskbarFlashDesc') }}</div>
+      </div>
+    </div>
+
+    <div class="setting-card">
       <!-- 可靠性与数据：崩溃/断电场景下的会话数据保全 -->
       <div class="card-header">
         <svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M12,2L4,5V11C4,16.25 7.4,21.15 12,22C16.6,21.15 20,16.25 20,11V5L12,2Z"/></svg>
@@ -348,7 +446,10 @@ import {
   usePreferences,
   type AgentPanelPosition,
   type ImageCompressTier,
+  type NotificationSoundMode,
+  type NotificationSoundPreset,
 } from '../../composables/usePreferences'
+import { previewNotificationSound, type NotificationSoundKind } from '../../composables/useNotificationSound'
 import { useWindow } from '../../composables/useWindow'
 import { showToast } from '../../composables/useToast'
 import { extractCommandErrorMessage } from '../../utils/commandError'
@@ -445,6 +546,22 @@ const expandExecutionWhileRunning = computed(() => uiPrefs.expandExecutionWhileR
 const setExpandExecutionWhileRunning = (val: boolean) => uiPrefs.setExpandExecutionWhileRunning(val)
 const autoScroll = computed(() => uiPrefs.autoScroll)
 const setAutoScroll = (val: boolean) => uiPrefs.setAutoScroll(val)
+// 通知与提示音（默认仅离开 Jarvis 软件界面时发声并同步闪烁任务栏）
+const notificationSoundMode = computed(() => uiPrefs.notificationSoundMode)
+const setNotificationSoundMode = (val: NotificationSoundMode) => uiPrefs.setNotificationSoundMode(val)
+const notificationSoundPreset = computed(() => uiPrefs.notificationSoundPreset)
+const selectNotificationSoundPreset = (val: NotificationSoundPreset) => {
+  uiPrefs.setNotificationSoundPreset(val)
+  void previewNotificationSound('complete', val)
+}
+const notificationSoundVolume = computed(() => uiPrefs.notificationSoundVolume)
+const setNotificationSoundVolume = (val: number) => uiPrefs.setNotificationSoundVolume(val)
+const notificationTaskbarFlash = computed(() => uiPrefs.notificationTaskbarFlash)
+const setNotificationTaskbarFlash = (val: boolean) => uiPrefs.setNotificationTaskbarFlash(val)
+const handlePreviewSound = (kind: NotificationSoundKind) => {
+  void previewNotificationSound(kind)
+}
+
 // 崩溃保护（实时保存）：纯后端口径开关，前端只负责落到偏好里
 const crashProtection = computed(() => uiPrefs.crashProtection)
 const setCrashProtection = (val: boolean) => uiPrefs.setCrashProtection(val)
@@ -972,5 +1089,45 @@ watch(
   font-size: 0.8667rem;
   font-weight: 600;
   cursor: pointer;
+}
+
+.sound-volume-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.sound-volume-slider {
+  width: 160px;
+  accent-color: var(--accent-blue);
+  cursor: pointer;
+}
+
+.sound-volume-value {
+  min-width: 38px;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-soft);
+}
+
+.sound-preview-btn {
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--glass-border);
+  background: var(--bg-panel);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), background var(--transition-fast), color var(--transition-fast);
+}
+
+.sound-preview-btn:hover {
+  border-color: var(--accent-blue);
+  color: var(--accent-blue);
+  background: color-mix(in srgb, var(--accent-blue) 6%, var(--bg-panel));
 }
 </style>

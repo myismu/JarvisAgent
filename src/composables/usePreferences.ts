@@ -30,6 +30,10 @@ import {
 } from "../utils/appearance";
 
 export type AgentPanelPosition = "left" | "right";
+/** 提示音触发时机：仅离开软件界面时（默认）/ 始终提示 / 关闭 */
+export type NotificationSoundMode = "when_unfocused" | "always" | "off";
+/** 提示音音色预设：清脆风铃（默认）/ 温润木琴 / 极简水滴 */
+export type NotificationSoundPreset = "chime" | "marimba" | "drop";
 
 /**
  * 上传图片的压缩档位（三档）。
@@ -165,6 +169,14 @@ interface UiPreferences {
   gitLogPageSize: number;
   /** GitHub 审查（PR）与 Issues 列表每批拉取条数（滚动到底自动续载） */
   githubPageSize: number;
+  /** 提示音触发时机（仅离开软件界面时 / 始终提示 / 关闭） */
+  notificationSoundMode: NotificationSoundMode;
+  /** 提示音音色预设（清脆风铃 / 温润木琴 / 极简水滴） */
+  notificationSoundPreset: NotificationSoundPreset;
+  /** 提示音音量百分比（0~100） */
+  notificationSoundVolume: number;
+  /** 离开软件界面收到提醒时是否同步闪烁 Windows 任务栏图标 */
+  notificationTaskbarFlash: boolean;
 }
 
 /**
@@ -230,6 +242,10 @@ const defaults: UiPreferences = {
   gitStatusLimit: 300,
   gitLogPageSize: 100,
   githubPageSize: 30,
+  notificationSoundMode: "when_unfocused",
+  notificationSoundPreset: "chime",
+  notificationSoundVolume: 60,
+  notificationTaskbarFlash: true,
 };
 
 /**
@@ -306,6 +322,22 @@ function normalizePrefs(value: RawUiPreferencesInput): UiPreferences {
     Number(result.githubPageSize) || defaults.githubPageSize,
     GITHUB_PAGE_SIZE_PRESETS,
   );
+  result.notificationSoundMode =
+    result.notificationSoundMode === "always" || result.notificationSoundMode === "off"
+      ? result.notificationSoundMode
+      : "when_unfocused";
+  result.notificationSoundPreset =
+    result.notificationSoundPreset === "marimba" || result.notificationSoundPreset === "drop"
+      ? result.notificationSoundPreset
+      : "chime";
+  const rawVolume = Number(result.notificationSoundVolume);
+  result.notificationSoundVolume = Number.isFinite(rawVolume)
+    ? Math.max(0, Math.min(100, Math.round(rawVolume)))
+    : defaults.notificationSoundVolume;
+  result.notificationTaskbarFlash =
+    typeof result.notificationTaskbarFlash === "boolean"
+      ? result.notificationTaskbarFlash
+      : defaults.notificationTaskbarFlash;
   return result;
 }
 
@@ -577,6 +609,10 @@ function startWatchers() {
   watch(() => prefs.value.gitStatusLimit, () => scheduleSave());
   watch(() => prefs.value.gitLogPageSize, () => scheduleSave());
   watch(() => prefs.value.githubPageSize, () => scheduleSave());
+  watch(() => prefs.value.notificationSoundMode, () => scheduleSave());
+  watch(() => prefs.value.notificationSoundPreset, () => scheduleSave());
+  watch(() => prefs.value.notificationSoundVolume, () => scheduleSave());
+  watch(() => prefs.value.notificationTaskbarFlash, () => scheduleSave());
   // 图片压缩档位是唯一"档位→数值"的写入点：改档位必须同时把三组数值写进去，
   // 否则后端拿到的是旧数值、界面显示的是新档位。
   // 档位与数值是两个独立字段，两者都会随 prefs 整体落库。
@@ -650,6 +686,21 @@ export function getGitLimitPrefs(): {
     gitStatusLimit: prefs.value.gitStatusLimit,
     gitLogPageSize: prefs.value.gitLogPageSize,
     githubPageSize: prefs.value.githubPageSize,
+  };
+}
+
+/** 零副作用同步读取当前生效的提示音与任务栏闪烁偏好（供事件域与音频模块随时读取） */
+export function getNotificationPrefs(): {
+  mode: NotificationSoundMode;
+  preset: NotificationSoundPreset;
+  volume: number;
+  taskbarFlash: boolean;
+} {
+  return {
+    mode: prefs.value.notificationSoundMode,
+    preset: prefs.value.notificationSoundPreset,
+    volume: prefs.value.notificationSoundVolume,
+    taskbarFlash: prefs.value.notificationTaskbarFlash,
   };
 }
 
@@ -778,6 +829,24 @@ export function usePreferences() {
     get githubPageSize() { return prefs.value.githubPageSize; },
     setGithubPageSize: (val: number) => {
       prefs.value.githubPageSize = snapToNearestPreset(val, GITHUB_PAGE_SIZE_PRESETS);
+    },
+    get notificationSoundMode() { return prefs.value.notificationSoundMode; },
+    setNotificationSoundMode: (val: NotificationSoundMode) => {
+      prefs.value.notificationSoundMode =
+        val === "always" || val === "off" ? val : "when_unfocused";
+    },
+    get notificationSoundPreset() { return prefs.value.notificationSoundPreset; },
+    setNotificationSoundPreset: (val: NotificationSoundPreset) => {
+      prefs.value.notificationSoundPreset =
+        val === "marimba" || val === "drop" ? val : "chime";
+    },
+    get notificationSoundVolume() { return prefs.value.notificationSoundVolume; },
+    setNotificationSoundVolume: (val: number) => {
+      prefs.value.notificationSoundVolume = Math.max(0, Math.min(100, Math.round(val)));
+    },
+    get notificationTaskbarFlash() { return prefs.value.notificationTaskbarFlash; },
+    setNotificationTaskbarFlash: (val: boolean) => {
+      prefs.value.notificationTaskbarFlash = val;
     },
   };
 }

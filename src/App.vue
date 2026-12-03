@@ -39,6 +39,7 @@ import ConfirmModal from "./components/common/ConfirmModal.vue";
 import UpdatePrompt from "./components/common/UpdatePrompt.vue";
 import SettingsPanel, { type SettingsTabId } from "./components/settings/SettingsPanel.vue";
 import { useUpdater } from "./composables/useUpdater";
+import { initNotificationLifecycle } from "./composables/useNotificationSound";
 import { normalizeDirPath } from "./composables/useProjectChatDispatch";
 import { showToast } from "./composables/useToast";
 import { extractCommandErrorMessage } from "./utils/commandError";
@@ -315,7 +316,10 @@ watch(() => agent.showAgentPanel, (val) => {
   prefs.setAgentPanelVisible(val);
 });
 
+let cleanupNotificationLifecycle: (() => void) | null = null;
+
 onMounted(async () => {
+  cleanupNotificationLifecycle = initNotificationLifecycle();
   await restoreCurrentWindowState();
   unwatchWindowState = await watchCurrentWindowState();
   unlistenMonitorWindowClosed = await onMonitorWindowClosed(() => {
@@ -373,6 +377,8 @@ onBeforeUnmount(() => {
   unlistenSessionCompacted?.();
   unlistenSessionBranchChanged?.();
   unlistenSubAgentChatRequested?.();
+  cleanupNotificationLifecycle?.();
+  cleanupNotificationLifecycle = null;
 });
 </script>
 
