@@ -136,106 +136,109 @@ const close = () => emit('update:modelValue', false);
 </script>
 
 <template>
-  <div v-if="modelValue && serverName" class="drawer-backdrop" @click.self="close">
-    <div class="drawer">
-      <div class="drawer-header">
-        <div>
-          <h3>{{ serverName }}</h3>
-          <p class="shared-note">{{ t('extensions.mcp.detailPanel.sharedNote') }}</p>
+  <!-- 经 Teleport 挂载至 body 顶层，避免被 .main-content 的独立层叠上下文锁死，从而防止侧边栏吸顶条与顶部标题栏穿模遮挡 -->
+  <Teleport to="body">
+    <div v-if="modelValue && serverName" class="drawer-backdrop" @click.self="close">
+      <div class="drawer">
+        <div class="drawer-header">
+          <div>
+            <h3>{{ serverName }}</h3>
+            <p class="shared-note">{{ t('extensions.mcp.detailPanel.sharedNote') }}</p>
+          </div>
+          <button class="close-btn" @click="close">{{ t('skillManager.close') }}</button>
         </div>
-        <button class="close-btn" @click="close">{{ t('skillManager.close') }}</button>
-      </div>
 
-      <div class="drawer-tabs">
-        <button :class="{ active: activeTab === 'tools' }" @click="activeTab = 'tools'">
-          {{ t('extensions.mcp.detailPanel.tabTools') }} ({{ tools.length }})
-        </button>
-        <button :class="{ active: activeTab === 'resources' }" @click="activeTab = 'resources'">
-          {{ t('extensions.mcp.detailPanel.tabResources') }} ({{ resources.length }})
-        </button>
-        <button :class="{ active: activeTab === 'prompts' }" @click="activeTab = 'prompts'">
-          {{ t('extensions.mcp.detailPanel.tabPrompts') }} ({{ prompts.length }})
-        </button>
-        <button :class="{ active: activeTab === 'logs' }" @click="activeTab = 'logs'">
-          {{ t('extensions.mcp.detailPanel.tabLogs') }} ({{ logs.length }})
-        </button>
-      </div>
+        <div class="drawer-tabs">
+          <button :class="{ active: activeTab === 'tools' }" @click="activeTab = 'tools'">
+            {{ t('extensions.mcp.detailPanel.tabTools') }} ({{ tools.length }})
+          </button>
+          <button :class="{ active: activeTab === 'resources' }" @click="activeTab = 'resources'">
+            {{ t('extensions.mcp.detailPanel.tabResources') }} ({{ resources.length }})
+          </button>
+          <button :class="{ active: activeTab === 'prompts' }" @click="activeTab = 'prompts'">
+            {{ t('extensions.mcp.detailPanel.tabPrompts') }} ({{ prompts.length }})
+          </button>
+          <button :class="{ active: activeTab === 'logs' }" @click="activeTab = 'logs'">
+            {{ t('extensions.mcp.detailPanel.tabLogs') }} ({{ logs.length }})
+          </button>
+        </div>
 
-      <div class="drawer-body">
-        <template v-if="activeTab === 'tools'">
-          <p v-if="tools.length === 0" class="empty-msg">{{ t('extensions.mcp.detailPanel.noTools') }}</p>
-          <div v-for="tool in tools" :key="tool.qualifiedName" class="item-card">
-            <div class="item-head">
-              <div class="item-title" @click="toggleSchema(tool.qualifiedName)">
-                <strong>{{ tool.name }}</strong>
-                <span class="mono-sub">{{ tool.qualifiedName }}</span>
+        <div class="drawer-body">
+          <template v-if="activeTab === 'tools'">
+            <p v-if="tools.length === 0" class="empty-msg">{{ t('extensions.mcp.detailPanel.noTools') }}</p>
+            <div v-for="tool in tools" :key="tool.qualifiedName" class="item-card">
+              <div class="item-head">
+                <div class="item-title" @click="toggleSchema(tool.qualifiedName)">
+                  <strong>{{ tool.name }}</strong>
+                  <span class="mono-sub">{{ tool.qualifiedName }}</span>
+                </div>
+                <input type="checkbox" :checked="tool.enabled" @change="toggleTool(tool)" />
               </div>
-              <input type="checkbox" :checked="tool.enabled" @change="toggleTool(tool)" />
+              <p class="item-desc">{{ tool.description }}</p>
+              <div v-if="expandedTools.has(tool.qualifiedName)" class="schema-box">
+                <div v-if="paramsOf(tool).length === 0" class="muted">
+                  {{ t('extensions.mcp.detailPanel.noParams') }}
+                </div>
+                <div v-for="p in paramsOf(tool)" :key="p.name" class="param-row">
+                  <span class="mono">{{ p.name }}</span>
+                  <span class="badge">{{ p.type }}</span>
+                  <span v-if="p.required" class="req">{{ t('extensions.mcp.detailPanel.required') }}</span>
+                  <span class="param-desc">{{ p.description }}</span>
+                </div>
+              </div>
             </div>
-            <p class="item-desc">{{ tool.description }}</p>
-            <div v-if="expandedTools.has(tool.qualifiedName)" class="schema-box">
-              <div v-if="paramsOf(tool).length === 0" class="muted">
-                {{ t('extensions.mcp.detailPanel.noParams') }}
-              </div>
-              <div v-for="p in paramsOf(tool)" :key="p.name" class="param-row">
-                <span class="mono">{{ p.name }}</span>
-                <span class="badge">{{ p.type }}</span>
-                <span v-if="p.required" class="req">{{ t('extensions.mcp.detailPanel.required') }}</span>
-                <span class="param-desc">{{ p.description }}</span>
-              </div>
-            </div>
-          </div>
-        </template>
+          </template>
 
-        <template v-else-if="activeTab === 'resources'">
-          <p v-if="resources.length === 0" class="empty-msg">{{ t('extensions.mcp.detailPanel.noResources') }}</p>
-          <div v-for="res in resources" :key="res.uri" class="item-card">
-            <div class="item-head">
-              <div>
-                <strong>{{ res.name }}</strong>
-                <div class="mono-sub">{{ res.uri }}</div>
+          <template v-else-if="activeTab === 'resources'">
+            <p v-if="resources.length === 0" class="empty-msg">{{ t('extensions.mcp.detailPanel.noResources') }}</p>
+            <div v-for="res in resources" :key="res.uri" class="item-card">
+              <div class="item-head">
+                <div>
+                  <strong>{{ res.name }}</strong>
+                  <div class="mono-sub">{{ res.uri }}</div>
+                </div>
+                <button class="small-btn" @click="handlePreviewResource(res)">
+                  {{ t('extensions.mcp.detailPanel.preview') }}
+                </button>
               </div>
-              <button class="small-btn" @click="handlePreviewResource(res)">
-                {{ t('extensions.mcp.detailPanel.preview') }}
+              <p v-if="res.description" class="item-desc">{{ res.description }}</p>
+            </div>
+          </template>
+
+          <template v-else-if="activeTab === 'prompts'">
+            <p v-if="prompts.length === 0" class="empty-msg">{{ t('extensions.mcp.detailPanel.noPrompts') }}</p>
+            <div v-for="p in prompts" :key="p.name" class="item-card">
+              <div class="item-head">
+                <strong>{{ p.name }}</strong>
+                <button class="small-btn" @click="handlePreviewPrompt(p)">
+                  {{ t('extensions.mcp.detailPanel.render') }}
+                </button>
+              </div>
+              <p v-if="p.description" class="item-desc">{{ p.description }}</p>
+            </div>
+          </template>
+
+          <template v-else-if="activeTab === 'logs'">
+            <div class="logs-head">
+              <button class="small-btn" @click="refreshLogs">
+                {{ t('extensions.mcp.detailPanel.refreshLogs') }}
               </button>
             </div>
-            <p v-if="res.description" class="item-desc">{{ res.description }}</p>
-          </div>
-        </template>
+            <p v-if="logs.length === 0" class="empty-msg">{{ t('extensions.mcp.detailPanel.noLogs') }}</p>
+            <pre v-else class="log-box">{{ logs.join('\n') }}</pre>
+          </template>
 
-        <template v-else-if="activeTab === 'prompts'">
-          <p v-if="prompts.length === 0" class="empty-msg">{{ t('extensions.mcp.detailPanel.noPrompts') }}</p>
-          <div v-for="p in prompts" :key="p.name" class="item-card">
-            <div class="item-head">
-              <strong>{{ p.name }}</strong>
-              <button class="small-btn" @click="handlePreviewPrompt(p)">
-                {{ t('extensions.mcp.detailPanel.render') }}
-              </button>
+          <div v-if="previewTitle" class="preview-box">
+            <div class="preview-head">
+              <strong>{{ previewTitle }}</strong>
+              <button class="small-btn" @click="previewTitle = null">x</button>
             </div>
-            <p v-if="p.description" class="item-desc">{{ p.description }}</p>
+            <pre class="preview-content">{{ previewContent }}</pre>
           </div>
-        </template>
-
-        <template v-else-if="activeTab === 'logs'">
-          <div class="logs-head">
-            <button class="small-btn" @click="refreshLogs">
-              {{ t('extensions.mcp.detailPanel.refreshLogs') }}
-            </button>
-          </div>
-          <p v-if="logs.length === 0" class="empty-msg">{{ t('extensions.mcp.detailPanel.noLogs') }}</p>
-          <pre v-else class="log-box">{{ logs.join('\n') }}</pre>
-        </template>
-
-        <div v-if="previewTitle" class="preview-box">
-          <div class="preview-head">
-            <strong>{{ previewTitle }}</strong>
-            <button class="small-btn" @click="previewTitle = null">x</button>
-          </div>
-          <pre class="preview-content">{{ previewContent }}</pre>
         </div>
       </div>
     </div>
-  </div>
+  </Teleport>
 </template>
 
 <style scoped>

@@ -588,6 +588,8 @@ defineExpose({
   padding: 10px 8px;
   transition: width 0.25s ease, padding 0.25s ease;
   flex-shrink: 0;
+  /* 创建独立层叠上下文，将内部双层吸顶条的 z-index(3/4) 约束在侧边栏内，避免泄露到主内容区上方 */
+  isolation: isolate;
 }
 
 .sidebar.collapsed {

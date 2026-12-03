@@ -74,55 +74,58 @@ const renderMarkdown = (text: string): string => {
 </script>
 
 <template>
-  <div v-if="modelValue" class="skill-detail-overlay" @click.self="close">
-    <div class="skill-detail-modal">
-      <div class="skill-detail-header">
-        <div class="header-title">
-          <svg viewBox="0 0 24 24" width="20" height="20" class="header-icon">
-            <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" fill="currentColor"></path>
-          </svg>
-          <h3>{{ skillName }}</h3>
-        </div>
-        <button class="close-btn" @click="close" :title="t('skillManager.close')">
-          <svg viewBox="0 0 24 24" width="20" height="20">
-            <path fill="currentColor" d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" />
-          </svg>
-        </button>
-      </div>
-
-      <div class="skill-detail-body">
-        <div v-if="loading" class="skill-detail-loading">
-          <div class="loading-spinner"></div>
-          <span>{{ t('skillManager.loading') }}</span>
+  <!-- 经 Teleport 挂载至 body 顶层，避免被 .main-content 的独立层叠上下文锁死，从而防止侧边栏吸顶条与顶部标题栏穿模 -->
+  <Teleport to="body">
+    <div v-if="modelValue" class="skill-detail-overlay" @click.self="close">
+      <div class="skill-detail-modal">
+        <div class="skill-detail-header">
+          <div class="header-title">
+            <svg viewBox="0 0 24 24" width="20" height="20" class="header-icon">
+              <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" fill="currentColor"></path>
+            </svg>
+            <h3>{{ skillName }}</h3>
+          </div>
+          <button class="close-btn" @click="close" :title="t('skillManager.close')">
+            <svg viewBox="0 0 24 24" width="20" height="20">
+              <path fill="currentColor" d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" />
+            </svg>
+          </button>
         </div>
 
-        <div v-else-if="error" class="skill-detail-error">
-          <p>{{ error }}</p>
-        </div>
+        <div class="skill-detail-body">
+          <div v-if="loading" class="skill-detail-loading">
+            <div class="loading-spinner"></div>
+            <span>{{ t('skillManager.loading') }}</span>
+          </div>
 
-        <div v-else-if="skill" class="skill-detail-content">
-          <div class="skill-meta">
-            <div class="meta-item">
-              <span class="meta-label">{{ t('skillManager.description') }}:</span>
-              <span class="meta-value">{{ skill.description }}</span>
+          <div v-else-if="error" class="skill-detail-error">
+            <p>{{ error }}</p>
+          </div>
+
+          <div v-else-if="skill" class="skill-detail-content">
+            <div class="skill-meta">
+              <div class="meta-item">
+                <span class="meta-label">{{ t('skillManager.description') }}:</span>
+                <span class="meta-value">{{ skill.description }}</span>
+              </div>
+              <div class="meta-item">
+                <span class="meta-label">{{ t('skillManager.path') }}:</span>
+                <span class="meta-value path-value">{{ skill.path }}</span>
+              </div>
             </div>
-            <div class="meta-item">
-              <span class="meta-label">{{ t('skillManager.path') }}:</span>
-              <span class="meta-value path-value">{{ skill.path }}</span>
+
+            <div class="skill-body">
+              <div class="body-content" v-html="renderMarkdown(skill.body)"></div>
             </div>
           </div>
 
-          <div class="skill-body">
-            <div class="body-content" v-html="renderMarkdown(skill.body)"></div>
+          <div v-else class="skill-detail-empty">
+            <p>{{ t('skillManager.noSkills') }}</p>
           </div>
-        </div>
-
-        <div v-else class="skill-detail-empty">
-          <p>{{ t('skillManager.noSkills') }}</p>
         </div>
       </div>
     </div>
-  </div>
+  </Teleport>
 </template>
 
 <style scoped>

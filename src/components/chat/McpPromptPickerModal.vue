@@ -86,63 +86,66 @@ const close = () => emit('update:modelValue', false);
 </script>
 
 <template>
-  <div v-if="modelValue" class="picker-backdrop" @click.self="close">
-    <div class="picker-modal">
-      <div class="picker-header">
-        <h3>{{ t('extensions.mcp.promptPicker.title') }}</h3>
-        <button class="btn" @click="close">{{ t('skillManager.close') }}</button>
-      </div>
-
-      <div class="picker-body">
-        <div v-if="loading" class="picker-state">{{ t('skillManager.loading') }}</div>
-        <div v-else-if="prompts.length === 0" class="picker-state">
-          {{ t('extensions.mcp.promptPicker.empty') }}
+  <!-- 经 Teleport 挂载至 body 顶层，避免被 .main-content 的独立层叠上下文锁死，从而防止侧边栏吸顶条与顶部标题栏穿模 -->
+  <Teleport to="body">
+    <div v-if="modelValue" class="picker-backdrop" @click.self="close">
+      <div class="picker-modal">
+        <div class="picker-header">
+          <h3>{{ t('extensions.mcp.promptPicker.title') }}</h3>
+          <button class="btn" @click="close">{{ t('skillManager.close') }}</button>
         </div>
-        <div v-else class="picker-layout">
-          <div class="prompt-list">
-            <button
-              v-for="p in prompts"
-              :key="`${p.serverName}::${p.name}`"
-              class="prompt-item"
-              :class="{ active: selected?.name === p.name && selected?.serverName === p.serverName }"
-              @click="selectPrompt(p)"
-            >
-              <strong>{{ p.name }}</strong>
-              <span class="srv-tag">{{ p.serverName }}</span>
-            </button>
+
+        <div class="picker-body">
+          <div v-if="loading" class="picker-state">{{ t('skillManager.loading') }}</div>
+          <div v-else-if="prompts.length === 0" class="picker-state">
+            {{ t('extensions.mcp.promptPicker.empty') }}
           </div>
-          <div v-if="selected" class="prompt-detail">
-            <p v-if="selected.description" class="desc">{{ selected.description }}</p>
-            <div v-if="selected.arguments.length > 0" class="args-form">
-              <div class="args-title">{{ t('extensions.mcp.promptPicker.arguments') }}</div>
-              <div v-for="arg in selected.arguments" :key="arg.name" class="arg-field">
-                <label>
-                  {{ arg.name }}
-                  <span v-if="arg.required" class="req">*</span>
-                </label>
-                <input
-                  v-model="argValues[arg.name]"
-                  type="text"
-                  :placeholder="arg.description || arg.name"
-                />
+          <div v-else class="picker-layout">
+            <div class="prompt-list">
+              <button
+                v-for="p in prompts"
+                :key="`${p.serverName}::${p.name}`"
+                class="prompt-item"
+                :class="{ active: selected?.name === p.name && selected?.serverName === p.serverName }"
+                @click="selectPrompt(p)"
+              >
+                <strong>{{ p.name }}</strong>
+                <span class="srv-tag">{{ p.serverName }}</span>
+              </button>
+            </div>
+            <div v-if="selected" class="prompt-detail">
+              <p v-if="selected.description" class="desc">{{ selected.description }}</p>
+              <div v-if="selected.arguments.length > 0" class="args-form">
+                <div class="args-title">{{ t('extensions.mcp.promptPicker.arguments') }}</div>
+                <div v-for="arg in selected.arguments" :key="arg.name" class="arg-field">
+                  <label>
+                    {{ arg.name }}
+                    <span v-if="arg.required" class="req">*</span>
+                  </label>
+                  <input
+                    v-model="argValues[arg.name]"
+                    type="text"
+                    :placeholder="arg.description || arg.name"
+                  />
+                </div>
               </div>
             </div>
           </div>
         </div>
-      </div>
 
-      <div class="picker-footer">
-        <button class="btn" @click="close">{{ t('extensions.mcp.editor.cancel') }}</button>
-        <button
-          class="btn primary"
-          :disabled="!selected || rendering"
-          @click="handleInsert"
-        >
-          {{ rendering ? t('extensions.mcp.promptPicker.rendering') : t('extensions.mcp.promptPicker.insertToDraft') }}
-        </button>
+        <div class="picker-footer">
+          <button class="btn" @click="close">{{ t('extensions.mcp.editor.cancel') }}</button>
+          <button
+            class="btn primary"
+            :disabled="!selected || rendering"
+            @click="handleInsert"
+          >
+            {{ rendering ? t('extensions.mcp.promptPicker.rendering') : t('extensions.mcp.promptPicker.insertToDraft') }}
+          </button>
+        </div>
       </div>
     </div>
-  </div>
+  </Teleport>
 </template>
 
 <style scoped>

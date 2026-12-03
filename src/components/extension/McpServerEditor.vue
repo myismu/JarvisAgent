@@ -205,179 +205,182 @@ const close = () => emit('update:modelValue', false);
 </script>
 
 <template>
-  <div v-if="modelValue" class="modal-backdrop" @click.self="close">
-    <div class="modal-box">
-      <div class="modal-header">
-        <h3>{{ editing ? t('extensions.mcp.editor.editTitle') : t('extensions.mcp.editor.addTitle') }}</h3>
-        <div v-if="!editing" class="mini-tabs">
-          <button :class="{ active: activeTab === 'form' }" @click="activeTab = 'form'">
-            {{ t('extensions.mcp.editor.tabForm') }}
+  <!-- 经 Teleport 挂载至 body 顶层，避免被 .main-content 的独立层叠上下文锁死，从而防止侧边栏吸顶条与顶部标题栏穿模 -->
+  <Teleport to="body">
+    <div v-if="modelValue" class="modal-backdrop" @click.self="close">
+      <div class="modal-box">
+        <div class="modal-header">
+          <h3>{{ editing ? t('extensions.mcp.editor.editTitle') : t('extensions.mcp.editor.addTitle') }}</h3>
+          <div v-if="!editing" class="mini-tabs">
+            <button :class="{ active: activeTab === 'form' }" @click="activeTab = 'form'">
+              {{ t('extensions.mcp.editor.tabForm') }}
+            </button>
+            <button :class="{ active: activeTab === 'json' }" @click="activeTab = 'json'">
+              {{ t('extensions.mcp.editor.tabJson') }}
+            </button>
+          </div>
+        </div>
+
+        <div v-if="activeTab === 'form'" class="modal-body">
+          <div class="field">
+            <label>{{ t('extensions.mcp.editor.name') }}</label>
+            <input
+              v-model="name"
+              type="text"
+              :disabled="Boolean(editing)"
+              :placeholder="t('extensions.mcp.editor.namePlaceholder')"
+            />
+          </div>
+
+          <div class="field">
+            <label>{{ t('extensions.mcp.editor.transport') }}</label>
+            <select v-model="transport">
+              <option value="stdio">{{ t('extensions.mcp.transport.stdio') }}</option>
+              <option value="streamable_http">{{ t('extensions.mcp.transport.streamable_http') }}</option>
+            </select>
+          </div>
+
+          <template v-if="transport === 'stdio'">
+            <div class="field">
+              <label>{{ t('extensions.mcp.editor.command') }}</label>
+              <input v-model="command" type="text" :placeholder="t('extensions.mcp.editor.commandPlaceholder')" />
+            </div>
+            <div class="field">
+              <label>{{ t('extensions.mcp.editor.args') }}</label>
+              <textarea v-model="argsText" rows="3" :placeholder="t('extensions.mcp.editor.argsPlaceholder')"></textarea>
+            </div>
+            <div class="field">
+              <label>{{ t('extensions.mcp.editor.cwd') }}</label>
+              <input v-model="cwd" type="text" />
+            </div>
+            <div class="field">
+              <div class="field-head">
+                <label>{{ t('extensions.mcp.editor.env') }}</label>
+                <button type="button" class="link-btn" @click="envPairs.push({ key: '', value: '', revealed: false })">
+                  + {{ t('extensions.mcp.editor.addPair') }}
+                </button>
+              </div>
+              <div v-for="(pair, idx) in envPairs" :key="idx" class="kv-row">
+                <input v-model="pair.key" type="text" :placeholder="t('extensions.mcp.editor.keyPlaceholder')" />
+                <input
+                  v-model="pair.value"
+                  :type="pair.revealed ? 'text' : 'password'"
+                  :placeholder="t('extensions.mcp.editor.valuePlaceholder')"
+                />
+                <button type="button" class="small-btn" @click="pair.revealed = !pair.revealed">
+                  {{ pair.revealed ? t('extensions.mcp.editor.hideSecret') : t('extensions.mcp.editor.showSecret') }}
+                </button>
+                <button type="button" class="small-btn danger" @click="envPairs.splice(idx, 1)">x</button>
+              </div>
+            </div>
+          </template>
+
+          <template v-else>
+            <div class="field">
+              <label>{{ t('extensions.mcp.editor.url') }}</label>
+              <input v-model="url" type="text" :placeholder="t('extensions.mcp.editor.urlPlaceholder')" />
+            </div>
+            <div class="field">
+              <div class="field-head">
+                <label>{{ t('extensions.mcp.editor.headers') }}</label>
+                <button type="button" class="link-btn" @click="headerPairs.push({ key: '', value: '', revealed: false })">
+                  + {{ t('extensions.mcp.editor.addPair') }}
+                </button>
+              </div>
+              <div v-for="(pair, idx) in headerPairs" :key="idx" class="kv-row">
+                <input v-model="pair.key" type="text" :placeholder="t('extensions.mcp.editor.keyPlaceholder')" />
+                <input
+                  v-model="pair.value"
+                  :type="pair.revealed ? 'text' : 'password'"
+                  :placeholder="t('extensions.mcp.editor.valuePlaceholder')"
+                />
+                <button type="button" class="small-btn" @click="pair.revealed = !pair.revealed">
+                  {{ pair.revealed ? t('extensions.mcp.editor.hideSecret') : t('extensions.mcp.editor.showSecret') }}
+                </button>
+                <button type="button" class="small-btn danger" @click="headerPairs.splice(idx, 1)">x</button>
+              </div>
+            </div>
+          </template>
+
+          <div class="two-col">
+            <div class="field">
+              <label>{{ t('extensions.mcp.editor.startupTimeout') }}</label>
+              <input v-model.number="startupTimeoutSec" type="number" min="1" max="600" />
+            </div>
+            <div class="field">
+              <label>{{ t('extensions.mcp.editor.callTimeout') }}</label>
+              <input v-model.number="callTimeoutSec" type="number" min="1" max="600" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label>{{ t('extensions.mcp.editor.authBridge') }}</label>
+            <select v-model="authBridge">
+              <option value="">{{ t('extensions.mcp.editor.authBridgeNone') }}</option>
+              <option value="github">{{ t('extensions.mcp.editor.authBridgeGithub') }}</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label>{{ t('extensions.mcp.editor.idleTimeout') }}</label>
+            <input v-model.number="idleTimeoutMin" type="number" min="0" max="1440" />
+          </div>
+
+          <label class="check-row">
+            <input v-model="autoStart" type="checkbox" />
+            <span>{{ t('extensions.mcp.editor.autoStart') }}</span>
+          </label>
+          <label class="check-row">
+            <input v-model="trusted" type="checkbox" />
+            <span>{{ t('extensions.mcp.editor.trusted') }}</span>
+          </label>
+
+          <div v-if="testResult" class="test-result" :class="{ ok: testResult.ok, fail: !testResult.ok }">
+            {{ testResult.message }}
+          </div>
+        </div>
+
+        <div v-else class="modal-body">
+          <textarea
+            v-model="rawJson"
+            rows="12"
+            class="json-area"
+            :placeholder="t('extensions.mcp.editor.jsonPlaceholder')"
+          ></textarea>
+          <div v-if="importReport" class="import-report">
+            <div v-for="item in importReport" :key="item.originalName" class="report-row" :class="{ fail: !item.ok }">
+              <span>{{ item.originalName }} -&gt; {{ item.savedName }}</span>
+              <span>{{ item.ok ? (item.message || 'OK') : item.message }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button v-if="activeTab === 'form'" class="btn" :disabled="testing" @click="handleTest">
+            {{ testing ? t('extensions.mcp.editor.testing') : t('extensions.mcp.editor.testConnection') }}
           </button>
-          <button :class="{ active: activeTab === 'json' }" @click="activeTab = 'json'">
-            {{ t('extensions.mcp.editor.tabJson') }}
+          <div class="spacer"></div>
+          <button class="btn" @click="close">{{ t('extensions.mcp.editor.cancel') }}</button>
+          <button
+            v-if="activeTab === 'form'"
+            class="btn primary"
+            :disabled="saving || !name.trim()"
+            @click="handleSave"
+          >
+            {{ t('extensions.mcp.editor.save') }}
+          </button>
+          <button
+            v-else
+            class="btn primary"
+            :disabled="saving || !rawJson.trim()"
+            @click="handleImport"
+          >
+            {{ t('extensions.mcp.editor.importSubmit') }}
           </button>
         </div>
-      </div>
-
-      <div v-if="activeTab === 'form'" class="modal-body">
-        <div class="field">
-          <label>{{ t('extensions.mcp.editor.name') }}</label>
-          <input
-            v-model="name"
-            type="text"
-            :disabled="Boolean(editing)"
-            :placeholder="t('extensions.mcp.editor.namePlaceholder')"
-          />
-        </div>
-
-        <div class="field">
-          <label>{{ t('extensions.mcp.editor.transport') }}</label>
-          <select v-model="transport">
-            <option value="stdio">{{ t('extensions.mcp.transport.stdio') }}</option>
-            <option value="streamable_http">{{ t('extensions.mcp.transport.streamable_http') }}</option>
-          </select>
-        </div>
-
-        <template v-if="transport === 'stdio'">
-          <div class="field">
-            <label>{{ t('extensions.mcp.editor.command') }}</label>
-            <input v-model="command" type="text" :placeholder="t('extensions.mcp.editor.commandPlaceholder')" />
-          </div>
-          <div class="field">
-            <label>{{ t('extensions.mcp.editor.args') }}</label>
-            <textarea v-model="argsText" rows="3" :placeholder="t('extensions.mcp.editor.argsPlaceholder')"></textarea>
-          </div>
-          <div class="field">
-            <label>{{ t('extensions.mcp.editor.cwd') }}</label>
-            <input v-model="cwd" type="text" />
-          </div>
-          <div class="field">
-            <div class="field-head">
-              <label>{{ t('extensions.mcp.editor.env') }}</label>
-              <button type="button" class="link-btn" @click="envPairs.push({ key: '', value: '', revealed: false })">
-                + {{ t('extensions.mcp.editor.addPair') }}
-              </button>
-            </div>
-            <div v-for="(pair, idx) in envPairs" :key="idx" class="kv-row">
-              <input v-model="pair.key" type="text" :placeholder="t('extensions.mcp.editor.keyPlaceholder')" />
-              <input
-                v-model="pair.value"
-                :type="pair.revealed ? 'text' : 'password'"
-                :placeholder="t('extensions.mcp.editor.valuePlaceholder')"
-              />
-              <button type="button" class="small-btn" @click="pair.revealed = !pair.revealed">
-                {{ pair.revealed ? t('extensions.mcp.editor.hideSecret') : t('extensions.mcp.editor.showSecret') }}
-              </button>
-              <button type="button" class="small-btn danger" @click="envPairs.splice(idx, 1)">x</button>
-            </div>
-          </div>
-        </template>
-
-        <template v-else>
-          <div class="field">
-            <label>{{ t('extensions.mcp.editor.url') }}</label>
-            <input v-model="url" type="text" :placeholder="t('extensions.mcp.editor.urlPlaceholder')" />
-          </div>
-          <div class="field">
-            <div class="field-head">
-              <label>{{ t('extensions.mcp.editor.headers') }}</label>
-              <button type="button" class="link-btn" @click="headerPairs.push({ key: '', value: '', revealed: false })">
-                + {{ t('extensions.mcp.editor.addPair') }}
-              </button>
-            </div>
-            <div v-for="(pair, idx) in headerPairs" :key="idx" class="kv-row">
-              <input v-model="pair.key" type="text" :placeholder="t('extensions.mcp.editor.keyPlaceholder')" />
-              <input
-                v-model="pair.value"
-                :type="pair.revealed ? 'text' : 'password'"
-                :placeholder="t('extensions.mcp.editor.valuePlaceholder')"
-              />
-              <button type="button" class="small-btn" @click="pair.revealed = !pair.revealed">
-                {{ pair.revealed ? t('extensions.mcp.editor.hideSecret') : t('extensions.mcp.editor.showSecret') }}
-              </button>
-              <button type="button" class="small-btn danger" @click="headerPairs.splice(idx, 1)">x</button>
-            </div>
-          </div>
-        </template>
-
-        <div class="two-col">
-          <div class="field">
-            <label>{{ t('extensions.mcp.editor.startupTimeout') }}</label>
-            <input v-model.number="startupTimeoutSec" type="number" min="1" max="600" />
-          </div>
-          <div class="field">
-            <label>{{ t('extensions.mcp.editor.callTimeout') }}</label>
-            <input v-model.number="callTimeoutSec" type="number" min="1" max="600" />
-          </div>
-        </div>
-
-        <div class="field">
-          <label>{{ t('extensions.mcp.editor.authBridge') }}</label>
-          <select v-model="authBridge">
-            <option value="">{{ t('extensions.mcp.editor.authBridgeNone') }}</option>
-            <option value="github">{{ t('extensions.mcp.editor.authBridgeGithub') }}</option>
-          </select>
-        </div>
-
-        <div class="field">
-          <label>{{ t('extensions.mcp.editor.idleTimeout') }}</label>
-          <input v-model.number="idleTimeoutMin" type="number" min="0" max="1440" />
-        </div>
-
-        <label class="check-row">
-          <input v-model="autoStart" type="checkbox" />
-          <span>{{ t('extensions.mcp.editor.autoStart') }}</span>
-        </label>
-        <label class="check-row">
-          <input v-model="trusted" type="checkbox" />
-          <span>{{ t('extensions.mcp.editor.trusted') }}</span>
-        </label>
-
-        <div v-if="testResult" class="test-result" :class="{ ok: testResult.ok, fail: !testResult.ok }">
-          {{ testResult.message }}
-        </div>
-      </div>
-
-      <div v-else class="modal-body">
-        <textarea
-          v-model="rawJson"
-          rows="12"
-          class="json-area"
-          :placeholder="t('extensions.mcp.editor.jsonPlaceholder')"
-        ></textarea>
-        <div v-if="importReport" class="import-report">
-          <div v-for="item in importReport" :key="item.originalName" class="report-row" :class="{ fail: !item.ok }">
-            <span>{{ item.originalName }} -&gt; {{ item.savedName }}</span>
-            <span>{{ item.ok ? (item.message || 'OK') : item.message }}</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="modal-footer">
-        <button v-if="activeTab === 'form'" class="btn" :disabled="testing" @click="handleTest">
-          {{ testing ? t('extensions.mcp.editor.testing') : t('extensions.mcp.editor.testConnection') }}
-        </button>
-        <div class="spacer"></div>
-        <button class="btn" @click="close">{{ t('extensions.mcp.editor.cancel') }}</button>
-        <button
-          v-if="activeTab === 'form'"
-          class="btn primary"
-          :disabled="saving || !name.trim()"
-          @click="handleSave"
-        >
-          {{ t('extensions.mcp.editor.save') }}
-        </button>
-        <button
-          v-else
-          class="btn primary"
-          :disabled="saving || !rawJson.trim()"
-          @click="handleImport"
-        >
-          {{ t('extensions.mcp.editor.importSubmit') }}
-        </button>
       </div>
     </div>
-  </div>
+  </Teleport>
 </template>
 
 <style scoped>
