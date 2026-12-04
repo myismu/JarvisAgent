@@ -55,6 +55,14 @@ function makeSnapshot(overrides: Partial<GitReleasePrepSnapshot> = {}): GitRelea
         currentVersion: "0.17.1",
         selectedByDefault: true,
         lockfilePath: null,
+        preview: {
+          lineNumber: 4,
+          beforeLines: ['  "name": "jarvisagent",', '  "private": true,'],
+          linePrefix: '  "version": "',
+          lineSuffix: '",',
+          afterLines: ['  "type": "module",'],
+        },
+        lockfilePreview: null,
       },
       {
         path: "src-tauri/Cargo.toml",
@@ -63,6 +71,20 @@ function makeSnapshot(overrides: Partial<GitReleasePrepSnapshot> = {}): GitRelea
         currentVersion: "0.17.1",
         selectedByDefault: true,
         lockfilePath: "src-tauri/Cargo.lock",
+        preview: {
+          lineNumber: 3,
+          beforeLines: ["[package]", 'name = "jarvisagent"'],
+          linePrefix: 'version = "',
+          lineSuffix: '"',
+          afterLines: ['edition = "2021"'],
+        },
+        lockfilePreview: {
+          lineNumber: 2107,
+          beforeLines: ["[[package]]", 'name = "jarvisagent"'],
+          linePrefix: 'version = "',
+          lineSuffix: '"',
+          afterLines: ["dependencies = ["],
+        },
       },
     ],
     notesTarget: {
@@ -232,5 +254,54 @@ describe("GitReleasePrepModal.vue 一键发版向导", () => {
     expect(modalEl.textContent).toContain("3 项未提交改动");
     const submitBtn = modalEl.querySelector<HTMLButtonElement>(".prep-btn.primary")!;
     expect(submitBtn.disabled).toBe(true);
+  });
+
+  it("支持逐项或一键折叠展开版本文件实时 Diff 预览（含 Cargo.lock 联动预览）", async () => {
+    await mountWizard(makeSnapshot());
+
+    const modalEl = document.body.querySelector(".prep-modal")!;
+    // 默认折叠，不展示抽屉内容
+    expect(modalEl.querySelectorAll(".file-diff-drawer")).toHaveLength(0);
+
+    // 点击勾选框只改选中态，不误触发展开 Diff
+    const checkboxes = modalEl.querySelectorAll<HTMLInputElement>('.file-check-hit input[type="checkbox"]');
+    checkboxes[0].click();
+    await nextTick();
+    expect(modalEl.querySelectorAll(".file-diff-drawer")).toHaveLength(0);
+    // 复原勾选
+    checkboxes[0].click();
+    await nextTick();
+
+    // 点击第二项（Cargo.toml）行本体，展开同时展示 Cargo.toml 与 Cargo.lock 两段 Diff
+    const triggers = modalEl.querySelectorAll<HTMLButtonElement>(".file-row-trigger");
+    triggers[1].click();
+    await nextTick();
+
+    const drawers = modalEl.querySelectorAll(".file-diff-drawer");
+    expect(drawers).toHaveLength(1);
+    expect(drawers[0].textContent).toContain("2107");
+    expect(drawers[0].textContent).toContain('version = "0.17.1"');
+    expect(drawers[0].textContent).toContain('version = "0.17.2"');
+
+    // 切换顶部「次版本 +1」到 0.18.0，展开的 Diff 绿色新增行实时联动更新
+    const bumpBtns = modalEl.querySelectorAll<HTMLButtonElement>(".bump-chip");
+    bumpBtns[1].click();
+    await nextTick();
+    const addedMarks = Array.from(modalEl.querySelectorAll(".diff-hl-add")).map((el) =>
+      el.textContent?.trim(),
+    );
+    expect(addedMarks).toEqual(["0.18.0", "0.18.0"]);
+
+    // 点击「展开全部 Diff」后两项全部展开，再点「收起全部 Diff」全部收起
+    const toggleAllBtn = modalEl.querySelector<HTMLButtonElement>(".prep-link-btn")!;
+    expect(toggleAllBtn.textContent?.trim()).toBe("展开全部 Diff");
+    toggleAllBtn.click();
+    await nextTick();
+    expect(modalEl.querySelectorAll(".file-diff-drawer")).toHaveLength(2);
+    expect(toggleAllBtn.textContent?.trim()).toBe("收起全部 Diff");
+
+    toggleAllBtn.click();
+    await nextTick();
+    expect(modalEl.querySelectorAll(".file-diff-drawer")).toHaveLength(0);
   });
 });

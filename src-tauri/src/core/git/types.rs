@@ -379,6 +379,23 @@ pub enum ReleaseVersionFileKind {
     Custom,
 }
 
+/// 版本号所在行及前后上下文片段（用于发版向导折叠预览实时行级 Diff）
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitReleaseVersionPreview {
+    /// 目标版本号所在行号（从 1 开始）
+    pub line_number: usize,
+    /// 目标行之前的 1~2 行上下文（保留原始缩进）
+    pub before_lines: Vec<String>,
+    /// 目标行中版本号之前的精确前缀（含缩进、键名与开引号等）
+    pub line_prefix: String,
+    /// 目标行中版本号之后的精确后缀（含闭引号、逗号或行尾注释等）
+    pub line_suffix: String,
+    /// 目标行之后的 1~2 行上下文（保留原始缩进）
+    pub after_lines: Vec<String>,
+}
+
 /// 探测到的单个版本声明文件目标
 #[derive(Serialize, Deserialize, Debug, Clone, TS)]
 #[serde(rename_all = "camelCase")]
@@ -397,6 +414,12 @@ pub struct GitReleaseVersionTarget {
     /// 若该文件为 Cargo.toml 且存在对应 Cargo.lock，附带同步锁文件相对路径
     #[ts(optional = nullable)]
     pub lockfile_path: Option<String>,
+    /// 目标文件版本号所在行的实时 Diff 预览上下文
+    #[ts(optional = nullable)]
+    pub preview: Option<GitReleaseVersionPreview>,
+    /// 若附带同步 `Cargo.lock`，提供锁文件中对应 crate 版本行的实时 Diff 预览上下文
+    #[ts(optional = nullable)]
+    pub lockfile_preview: Option<GitReleaseVersionPreview>,
 }
 
 /// 本地发版公告文件写入模式

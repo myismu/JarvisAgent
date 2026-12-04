@@ -17,9 +17,12 @@ import { useGitStore } from '../../stores/git';
 import { useGitHubStore } from '../../stores/github';
 import { showToast } from '../../composables/useToast';
 import { extractCommandErrorMessage } from '../../utils/commandError';
+import CollapseDrawer from '../common/CollapseDrawer.vue';
 import type {
   GitExecuteReleaseResult,
   GitReleasePrepSnapshot,
+  GitReleaseVersionPreview,
+  GitReleaseVersionTarget,
   ReleaseNotesMode,
 } from '../../types';
 
@@ -44,6 +47,8 @@ const version = ref('');
 const tagName = ref('');
 const tagEditedManually = ref(false);
 const selectedPaths = ref<string[]>([]);
+/** 当前展开查看行级 Diff 预览的版本文件路径集合 */
+const expandedPaths = ref<string[]>([]);
 const notesMode = ref<ReleaseNotesMode>('overwrite');
 const notesPath = ref('RELEASE_NOTES.md');
 const notesContent = ref('');
@@ -107,6 +112,56 @@ function handleCommitInput(raw: string) {
   commitMessage.value = raw;
 }
 
+/** 用于实时 Diff 预览的目标版本号（剥离误输入的前导 v，空时展示占位符） */
+const nextPreviewVersion = computed(() => {
+  const cleaned = version.value.trim().replace(/^v/i, '');
+  return cleaned || '?';
+});
+
+/** 是否已将所有探测到的版本文件全部展开预览 */
+const allFilesExpanded = computed(() => {
+  const targets = snapshot.value?.versionTargets ?? [];
+  return targets.length > 0 && targets.every((item) => expandedPaths.value.includes(item.path));
+});
+
+function isFileExpanded(path: string): boolean {
+  return expandedPaths.value.includes(path);
+}
+
+function toggleFileExpand(path: string) {
+  if (expandedPaths.value.includes(path)) {
+    expandedPaths.value = expandedPaths.value.filter((p) => p !== path);
+  } else {
+    expandedPaths.value = [...expandedPaths.value, path];
+  }
+}
+
+function toggleAllFilesExpand() {
+  const targets = snapshot.value?.versionTargets ?? [];
+  if (targets.length === 0) return;
+  if (allFilesExpanded.value) {
+    expandedPaths.value = [];
+  } else {
+    expandedPaths.value = targets.map((item) => item.path);
+  }
+}
+
+/** Flutter pubspec.yaml 输入显式 +build 后缀时，替换掉原有的 +build 尾部，保证与后端写入一致 */
+function resolveAddedLineSuffix(
+  item: GitReleaseVersionTarget,
+  preview: GitReleaseVersionPreview,
+): string {
+  const next = nextPreviewVersion.value;
+  if (
+    item.kind === 'pubspec_yaml' &&
+    next.includes('+') &&
+    preview.lineSuffix.startsWith('+')
+  ) {
+    return preview.lineSuffix.replace(/^\+[^\s#]*/, '');
+  }
+  return preview.lineSuffix;
+}
+
 function toggleFilePath(path: string) {
   if (selectedPaths.value.includes(path)) {
     selectedPaths.value = selectedPaths.value.filter((p) => p !== path);
@@ -139,6 +194,7 @@ async function loadPrepSnapshot() {
     selectedPaths.value = snap.versionTargets
       .filter((item) => item.selectedByDefault)
       .map((item) => item.path);
+    expandedPaths.value = [];
     notesMode.value = snap.notesTarget.mode;
     notesPath.value = snap.notesTarget.path;
     notesContent.value = '';
@@ -401,45 +457,192 @@ onBeforeUnmount(() => {
               </div>
             </section>
 
-            <!-- 2. 待同步版本号文件清单 -->
+            <!-- 2. 待同步版本号文件清单（支持逐项或一键折叠展开实时行级 Diff 预览） -->
             <section class="prep-section">
               <div class="prep-section-head">
                 <span class="prep-label">{{ t('git.releasePrepFilesLabel') }}</span>
-                <span v-if="snapshot.versionTargets.length > 0" class="prep-sub-count">
-                  {{
-                    t('git.releasePrepFilesCount', {
-                      selected: selectedPaths.length,
-                      total: snapshot.versionTargets.length,
-                    })
-                  }}
-                </span>
+                <div v-if="snapshot.versionTargets.length > 0" class="prep-head-right">
+                  <span class="prep-sub-count">
+                    {{
+                      t('git.releasePrepFilesCount', {
+                        selected: selectedPaths.length,
+                        total: snapshot.versionTargets.length,
+                      })
+                    }}
+                  </span>
+                  <button
+                    type="button"
+                    class="prep-link-btn"
+                    @click="toggleAllFilesExpand"
+                  >
+                    {{
+                      allFilesExpanded
+                        ? t('git.releasePrepCollapseAllDiffs')
+                        : t('git.releasePrepExpandAllDiffs')
+                    }}
+                  </button>
+                </div>
               </div>
 
               <div v-if="snapshot.versionTargets.length === 0" class="prep-empty-files">
                 {{ t('git.releasePrepNoVersionFiles') }}
               </div>
               <div v-else class="prep-file-list">
-                <label
+                <div
                   v-for="item in snapshot.versionTargets"
                   :key="item.path"
-                  class="prep-file-row"
-                  :class="{ checked: selectedPaths.includes(item.path) }"
+                  class="prep-file-card"
+                  :class="{
+                    checked: selectedPaths.includes(item.path),
+                    expanded: isFileExpanded(item.path),
+                  }"
                 >
-                  <input
-                    type="checkbox"
-                    :checked="selectedPaths.includes(item.path)"
-                    :disabled="busy"
-                    @change="toggleFilePath(item.path)"
-                  />
-                  <span class="file-stack-tag">{{ item.label }}</span>
-                  <span class="file-path mono" :title="item.path">{{ item.path }}</span>
-                  <span v-if="item.lockfilePath" class="file-lock-hint">
-                    + {{ t('git.releasePrepLockfileSync', { lock: item.lockfilePath }) }}
-                  </span>
-                  <span class="file-ver-diff mono">
-                    {{ item.currentVersion }} → {{ version.trim() || '?' }}
-                  </span>
-                </label>
+                  <div class="prep-file-row">
+                    <label class="file-check-hit" @click.stop>
+                      <input
+                        type="checkbox"
+                        :checked="selectedPaths.includes(item.path)"
+                        :disabled="busy"
+                        @change="toggleFilePath(item.path)"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      class="file-row-trigger"
+                      :aria-expanded="isFileExpanded(item.path)"
+                      :aria-label="t('git.releasePrepToggleDiffAria', { path: item.path })"
+                      @click="toggleFileExpand(item.path)"
+                    >
+                      <span class="file-stack-tag">{{ item.label }}</span>
+                      <span class="file-path mono" :title="item.path">{{ item.path }}</span>
+                      <span v-if="item.lockfilePath" class="file-lock-hint">
+                        + {{ t('git.releasePrepLockfileSync', { lock: item.lockfilePath }) }}
+                      </span>
+                      <span class="file-ver-diff mono">
+                        {{ item.currentVersion }} → {{ nextPreviewVersion }}
+                      </span>
+                      <svg
+                        class="file-chevron"
+                        :class="{ open: isFileExpanded(item.path) }"
+                        width="13"
+                        height="13"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
+                      >
+                        <polyline points="9 18 15 12 9 6" />
+                      </svg>
+                    </button>
+                  </div>
+
+                  <CollapseDrawer>
+                    <div v-if="isFileExpanded(item.path)" class="file-diff-drawer">
+                      <div v-if="item.preview" class="diff-preview-box mono">
+                        <div
+                          v-for="(line, idx) in item.preview.beforeLines"
+                          :key="`before-${idx}`"
+                          class="diff-row kind-ctx"
+                        >
+                          <span class="diff-ln">
+                            {{ item.preview.lineNumber - item.preview.beforeLines.length + idx }}
+                          </span>
+                          <span class="diff-sign">&nbsp;</span>
+                          <span class="diff-code">{{ line }}</span>
+                        </div>
+                        <div class="diff-row kind-del">
+                          <span class="diff-ln">{{ item.preview.lineNumber }}</span>
+                          <span class="diff-sign">-</span>
+                          <span class="diff-code"
+                            >{{ item.preview.linePrefix
+                            }}<mark class="diff-hl-del">{{ item.currentVersion }}</mark
+                            >{{ item.preview.lineSuffix }}</span
+                          >
+                        </div>
+                        <div class="diff-row kind-add">
+                          <span class="diff-ln">{{ item.preview.lineNumber }}</span>
+                          <span class="diff-sign">+</span>
+                          <span class="diff-code"
+                            >{{ item.preview.linePrefix
+                            }}<mark class="diff-hl-add">{{ nextPreviewVersion }}</mark
+                            >{{ resolveAddedLineSuffix(item, item.preview) }}</span
+                          >
+                        </div>
+                        <div
+                          v-for="(line, idx) in item.preview.afterLines"
+                          :key="`after-${idx}`"
+                          class="diff-row kind-ctx"
+                        >
+                          <span class="diff-ln">{{ item.preview.lineNumber + 1 + idx }}</span>
+                          <span class="diff-sign">&nbsp;</span>
+                          <span class="diff-code">{{ line }}</span>
+                        </div>
+                      </div>
+                      <div v-else class="diff-unavailable-hint">
+                        {{ t('git.releasePrepDiffUnavailable') }}
+                      </div>
+
+                      <!-- Cargo.toml 附带联动同步的 Cargo.lock 预览区块 -->
+                      <template v-if="item.lockfilePath">
+                        <div class="diff-subfile-head">
+                          <span class="mono">{{ item.lockfilePath }}</span>
+                          <span class="diff-subfile-note">
+                            {{ t('git.releasePrepLockfileAutoNote') }}
+                          </span>
+                        </div>
+                        <div v-if="item.lockfilePreview" class="diff-preview-box mono">
+                          <div
+                            v-for="(line, idx) in item.lockfilePreview.beforeLines"
+                            :key="`lock-before-${idx}`"
+                            class="diff-row kind-ctx"
+                          >
+                            <span class="diff-ln">
+                              {{
+                                item.lockfilePreview.lineNumber -
+                                item.lockfilePreview.beforeLines.length +
+                                idx
+                              }}
+                            </span>
+                            <span class="diff-sign">&nbsp;</span>
+                            <span class="diff-code">{{ line }}</span>
+                          </div>
+                          <div class="diff-row kind-del">
+                            <span class="diff-ln">{{ item.lockfilePreview.lineNumber }}</span>
+                            <span class="diff-sign">-</span>
+                            <span class="diff-code"
+                              >{{ item.lockfilePreview.linePrefix
+                              }}<mark class="diff-hl-del">{{ item.currentVersion }}</mark
+                              >{{ item.lockfilePreview.lineSuffix }}</span
+                            >
+                          </div>
+                          <div class="diff-row kind-add">
+                            <span class="diff-ln">{{ item.lockfilePreview.lineNumber }}</span>
+                            <span class="diff-sign">+</span>
+                            <span class="diff-code"
+                              >{{ item.lockfilePreview.linePrefix
+                              }}<mark class="diff-hl-add">{{ nextPreviewVersion }}</mark
+                              >{{ item.lockfilePreview.lineSuffix }}</span
+                            >
+                          </div>
+                          <div
+                            v-for="(line, idx) in item.lockfilePreview.afterLines"
+                            :key="`lock-after-${idx}`"
+                            class="diff-row kind-ctx"
+                          >
+                            <span class="diff-ln">
+                              {{ item.lockfilePreview.lineNumber + 1 + idx }}
+                            </span>
+                            <span class="diff-sign">&nbsp;</span>
+                            <span class="diff-code">{{ line }}</span>
+                          </div>
+                        </div>
+                      </template>
+                    </div>
+                  </CollapseDrawer>
+                </div>
               </div>
               <div class="prep-config-hint" :class="{ active: snapshot.hasCustomConfig }">
                 {{
@@ -704,10 +907,30 @@ body.dark-mode .prep-banner.warn {
   color: var(--text-soft);
 }
 
+.prep-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .prep-sub-count {
   font-size: 0.7rem;
   color: var(--text-muted);
   font-family: var(--font-mono);
+}
+
+.prep-link-btn {
+  border: none;
+  background: transparent;
+  color: var(--accent-blue);
+  font-size: 0.71rem;
+  font-weight: 500;
+  padding: 0;
+  cursor: pointer;
+}
+
+.prep-link-btn:hover {
+  text-decoration: underline;
 }
 
 .prep-bump-row {
@@ -807,27 +1030,170 @@ body.dark-mode .prep-banner.warn {
 .prep-file-list {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  max-height: 170px;
-  overflow-y: auto;
+  gap: 6px;
+}
+
+.prep-file-card {
+  border-radius: 8px;
+  border: 1px solid var(--glass-border-subtle);
+  background: var(--surface-1);
+  overflow: hidden;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.prep-file-card.checked {
+  border-color: color-mix(in srgb, var(--accent-blue) 35%, var(--glass-border-subtle));
+  background: color-mix(in srgb, var(--accent-blue) 5%, var(--surface-1));
 }
 
 .prep-file-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--glass-border-subtle);
-  background: var(--surface-1);
-  cursor: pointer;
   font-size: 0.74rem;
-  transition: border-color 0.12s ease, background 0.12s ease;
 }
 
-.prep-file-row.checked {
-  border-color: color-mix(in srgb, var(--accent-blue) 35%, var(--glass-border-subtle));
-  background: color-mix(in srgb, var(--accent-blue) 5%, var(--surface-1));
+.file-check-hit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 7px 4px 7px 10px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.file-row-trigger {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px 7px 4px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.file-row-trigger:hover .file-chevron {
+  color: var(--text-main);
+}
+
+.file-chevron {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  transition: transform 0.18s ease, color 0.14s ease;
+}
+
+.file-chevron.open {
+  transform: rotate(90deg);
+  color: var(--accent-blue);
+}
+
+.file-diff-drawer {
+  border-top: 1px solid var(--glass-border-subtle);
+  background: var(--bg-panel);
+  padding: 6px 0;
+}
+
+.diff-preview-box {
+  font-size: 0.71rem;
+  line-height: 1.55;
+  overflow-x: auto;
+}
+
+.diff-row {
+  display: flex;
+  align-items: baseline;
+  min-width: max-content;
+  padding-right: 10px;
+}
+
+.diff-row.kind-ctx {
+  color: var(--text-muted);
+}
+
+.diff-row.kind-del {
+  background: rgba(220, 38, 38, 0.11);
+}
+
+.diff-row.kind-add {
+  background: rgba(22, 163, 74, 0.11);
+}
+
+.diff-ln {
+  width: 44px;
+  padding: 0 6px;
+  text-align: right;
+  color: var(--text-muted);
+  opacity: 0.65;
+  user-select: none;
+  flex-shrink: 0;
+  border-right: 1px solid var(--glass-border-subtle);
+}
+
+.diff-sign {
+  width: 18px;
+  text-align: center;
+  user-select: none;
+  flex-shrink: 0;
+  font-weight: 600;
+}
+
+.diff-row.kind-del .diff-sign {
+  color: #dc2626;
+}
+
+.diff-row.kind-add .diff-sign {
+  color: #16a34a;
+}
+
+.diff-code {
+  white-space: pre;
+  color: var(--text-main);
+}
+
+.diff-row.kind-ctx .diff-code {
+  color: var(--text-muted);
+}
+
+.diff-hl-del {
+  background: rgba(220, 38, 38, 0.22);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.diff-hl-add {
+  background: rgba(22, 163, 74, 0.24);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.diff-unavailable-hint {
+  padding: 4px 12px;
+  font-size: 0.71rem;
+  color: var(--text-muted);
+}
+
+.diff-subfile-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  padding: 5px 10px 4px;
+  border-top: 1px dashed var(--glass-border-subtle);
+  font-size: 0.69rem;
+  color: var(--text-soft);
+}
+
+.diff-subfile-note {
+  color: var(--text-faint);
+  font-size: 0.67rem;
 }
 
 .file-stack-tag {

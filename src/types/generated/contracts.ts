@@ -1721,6 +1721,28 @@ export type GitOpResult = { message: string, summary: GitRepoSummary, };
 
 export type ReleaseVersionFileKind = "package_json" | "tauri_conf" | "cargo_toml" | "pyproject_toml" | "maven_pom" | "gradle_properties" | "pubspec_yaml" | "custom";
 
+export type GitReleaseVersionPreview = {
+/**
+ * 目标版本号所在行号（从 1 开始）
+ */
+lineNumber: number,
+/**
+ * 目标行之前的 1~2 行上下文（保留原始缩进）
+ */
+beforeLines: Array<string>,
+/**
+ * 目标行中版本号之前的精确前缀（含缩进、键名与开引号等）
+ */
+linePrefix: string,
+/**
+ * 目标行中版本号之后的精确后缀（含闭引号、逗号或行尾注释等）
+ */
+lineSuffix: string,
+/**
+ * 目标行之后的 1~2 行上下文（保留原始缩进）
+ */
+afterLines: Array<string>, };
+
 export type GitReleaseVersionTarget = {
 /**
  * 相对仓库根目录路径（统一正斜杠，如 `src-tauri/Cargo.toml`）
@@ -1745,7 +1767,15 @@ selectedByDefault: boolean,
 /**
  * 若该文件为 Cargo.toml 且存在对应 Cargo.lock，附带同步锁文件相对路径
  */
-lockfilePath?: string | null, };
+lockfilePath?: string | null,
+/**
+ * 目标文件版本号所在行的实时 Diff 预览上下文
+ */
+preview?: GitReleaseVersionPreview | null,
+/**
+ * 若附带同步 `Cargo.lock`，提供锁文件中对应 crate 版本行的实时 Diff 预览上下文
+ */
+lockfilePreview?: GitReleaseVersionPreview | null, };
 
 export type ReleaseNotesMode = "none" | "overwrite" | "prepend";
 

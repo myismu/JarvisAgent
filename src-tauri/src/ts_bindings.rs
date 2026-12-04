@@ -41,8 +41,8 @@ use crate::core::git::{
     GitExecuteReleaseRequest, GitExecuteReleaseResult, GitFileChange, GitIdentity,
     GitIdentityScope, GitImageDiff, GitImageVersion, GitLogCommit, GitLogResponse, GitMergeResult,
     GitMergeStatus, GitOpResult, GitRefsResponse, GitReleaseNotesTarget, GitReleasePrepSnapshot,
-    GitReleaseVersionTarget, GitRepoSummary, GitStashDetail, GitStashItem, GitStatusResponse,
-    ReleaseNotesMode, ReleaseVersionFileKind,
+    GitReleaseVersionPreview, GitReleaseVersionTarget, GitRepoSummary, GitStashDetail,
+    GitStashItem, GitStatusResponse, ReleaseNotesMode, ReleaseVersionFileKind,
 };
 use crate::core::github::{
     AiPrReviewResult, AiReviewFinding, AiReviewSeverity, GitHubAccountProfile,
@@ -294,6 +294,7 @@ fn render_contracts_ts() -> String {
         GitCommitMessageDraft::decl(),
         GitOpResult::decl(),
         ReleaseVersionFileKind::decl(),
+        GitReleaseVersionPreview::decl(),
         GitReleaseVersionTarget::decl(),
         ReleaseNotesMode::decl(),
         GitReleaseNotesTarget::decl(),

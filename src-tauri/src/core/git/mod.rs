@@ -44,8 +44,8 @@ pub use types::{
     GitExecuteReleaseRequest, GitExecuteReleaseResult, GitFileChange, GitIdentity,
     GitIdentityScope, GitImageDiff, GitImageVersion, GitLogCommit, GitLogResponse, GitMergeResult,
     GitMergeStatus, GitOpResult, GitRefsResponse, GitReleaseNotesTarget, GitReleasePrepSnapshot,
-    GitReleaseVersionTarget, GitRepoSummary, GitStashDetail, GitStashItem, GitStatusResponse,
-    ReleaseNotesMode, ReleaseVersionFileKind,
+    GitReleaseVersionPreview, GitReleaseVersionTarget, GitRepoSummary, GitStashDetail,
+    GitStashItem, GitStatusResponse, ReleaseNotesMode, ReleaseVersionFileKind,
 };
 
 #[cfg(test)]

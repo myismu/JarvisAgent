@@ -28,7 +28,8 @@ use super::runner::{resolve_repo_root, run_git, run_git_network, run_git_optiona
 use super::status::get_repo_summary;
 use super::types::{
     GitExecuteReleaseRequest, GitExecuteReleaseResult, GitReleaseNotesTarget,
-    GitReleasePrepSnapshot, GitReleaseVersionTarget, ReleaseNotesMode, ReleaseVersionFileKind,
+    GitReleasePrepSnapshot, GitReleaseVersionPreview, GitReleaseVersionTarget, ReleaseNotesMode,
+    ReleaseVersionFileKind,
 };
 
 #[cfg(target_os = "windows")]
@@ -117,6 +118,43 @@ pub fn validate_semver(raw: &str) -> Result<String, String> {
         }
     }
     Ok(trimmed.to_string())
+}
+
+/// 解析 SemVer 核心三段数字与是否预发布，用于比较版本高低（同核心号时正式版高于预发布版）
+fn semver_sort_key(raw: &str) -> Option<(u64, u64, u64, bool)> {
+    let valid = validate_semver(raw).ok()?;
+    let without_build = valid.split('+').next().unwrap_or(&valid);
+    let (core, is_stable) = match without_build.split_once('-') {
+        Some((c, _)) => (c, false),
+        None => (without_build, true),
+    };
+    let parts: Vec<u64> = core
+        .split('.')
+        .filter_map(|p| p.parse::<u64>().ok())
+        .collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    Some((parts[0], parts[1], parts[2], is_stable))
+}
+
+/// 在文件当前版本与最新标签版本之间择优取较大者作为 SemVer 递增基线，避免推荐已存在的标签号
+pub fn pick_higher_semver(first: Option<&str>, second: Option<&str>) -> Option<String> {
+    match (
+        first.and_then(|s| validate_semver(s).ok().map(|v| (v, semver_sort_key(s)))),
+        second.and_then(|s| validate_semver(s).ok().map(|v| (v, semver_sort_key(s)))),
+    ) {
+        (Some((v1, Some(k1))), Some((v2, Some(k2)))) => {
+            if k2 > k1 {
+                Some(v2)
+            } else {
+                Some(v1)
+            }
+        }
+        (Some((v1, _)), _) => Some(v1),
+        (None, Some((v2, _))) => Some(v2),
+        (None, None) => None,
+    }
 }
 
 /// 计算 SemVer 的下一个补丁、次版本与主版本候选
@@ -219,10 +257,11 @@ fn find_json_top_level_version_span(content: &str) -> Option<(usize, usize)> {
     None
 }
 
-/// 在 TOML 指定节（如 `["package", "workspace.package"]` 或 `["project", "tool.poetry"]`）内定位 `version = "..."` 的值字节区间
-fn find_toml_section_version_span(
+/// 在 TOML 指定节内定位 `target_key = "..."`（支持单/双引号）的字符串值字节区间
+fn find_toml_section_string_span(
     content: &str,
     allowed_sections: &[&str],
+    target_key: &str,
 ) -> Option<(usize, usize)> {
     let mut current_section = String::new();
     let mut offset = 0usize;
@@ -246,7 +285,7 @@ fn find_toml_section_version_span(
         // 剥离行内注释前先定位 key = value
         if let Some(eq_idx) = raw_line.find('=') {
             let key = raw_line[..eq_idx].trim();
-            if key != "version" {
+            if key != target_key {
                 continue;
             }
             let rhs = &raw_line[eq_idx + 1..];
@@ -264,6 +303,187 @@ fn find_toml_section_version_span(
         }
     }
     None
+}
+
+/// 在 TOML 指定节（如 `["package", "workspace.package"]` 或 `["project", "tool.poetry"]`）内定位 `version = "..."` 的值字节区间
+fn find_toml_section_version_span(
+    content: &str,
+    allowed_sections: &[&str],
+) -> Option<(usize, usize)> {
+    find_toml_section_string_span(content, allowed_sections, "version")
+}
+
+/// 提取 `Cargo.toml` 中 `[package]` 下的 crate 名称，用于精准匹配 `Cargo.lock` 中自身包区块
+fn extract_cargo_package_name(cargo_toml: &str) -> Option<String> {
+    let (s, e) = find_toml_section_string_span(cargo_toml, &["package"], "name")?;
+    let name = cargo_toml[s..e].trim();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
+    }
+}
+
+/// 解析 TOML 键值行中的单/双引号字符串字面量区间
+fn parse_toml_kv_quoted_span(
+    raw_line: &str,
+    line_start: usize,
+    expected_key: &str,
+) -> Option<(usize, usize)> {
+    let eq_idx = raw_line.find('=')?;
+    if raw_line[..eq_idx].trim() != expected_key {
+        return None;
+    }
+    let rhs = &raw_line[eq_idx + 1..];
+    let rhs_trim_start = rhs.len() - rhs.trim_start().len();
+    let rhs_trimmed = &rhs[rhs_trim_start..];
+    let quote = rhs_trimmed.as_bytes().first().copied()?;
+    if quote != b'"' && quote != b'\'' {
+        return None;
+    }
+    let inner = &rhs_trimmed[1..];
+    let close_rel = inner.find(quote as char)?;
+    let val_start = line_start + eq_idx + 1 + rhs_trim_start + 1;
+    let val_end = val_start + close_rel;
+    Some((val_start, val_end))
+}
+
+/// 在 `Cargo.lock` 中定位目标 crate 对应 `[[package]]` 区块的 `version = "..."` 字节区间
+///（优先匹配无 `source` 字段的本地工作区包，避免误命中外部同名依赖）
+fn find_cargo_lock_package_version_span(
+    lock_content: &str,
+    package_name: &str,
+) -> Option<(usize, usize)> {
+    let mut in_pkg = false;
+    let mut name_matches = false;
+    let mut has_source = false;
+    let mut version_span: Option<(usize, usize)> = None;
+    let mut fallback: Option<(usize, usize)> = None;
+    let mut offset = 0usize;
+
+    let flush_block = |in_pkg: bool,
+                       name_matches: bool,
+                       has_source: bool,
+                       version_span: Option<(usize, usize)>,
+                       fallback: &mut Option<(usize, usize)>|
+     -> Option<(usize, usize)> {
+        if in_pkg && name_matches {
+            if let Some(span) = version_span {
+                if !has_source {
+                    return Some(span);
+                }
+                if fallback.is_none() {
+                    *fallback = Some(span);
+                }
+            }
+        }
+        None
+    };
+
+    for raw_line in lock_content.split_inclusive('\n') {
+        let line_start = offset;
+        offset += raw_line.len();
+        let trimmed = raw_line.trim();
+        if trimmed == "[[package]]" {
+            if let Some(found) = flush_block(
+                in_pkg,
+                name_matches,
+                has_source,
+                version_span,
+                &mut fallback,
+            ) {
+                return Some(found);
+            }
+            in_pkg = true;
+            name_matches = false;
+            has_source = false;
+            version_span = None;
+            continue;
+        }
+        if !in_pkg || trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with('[') {
+            if let Some(found) = flush_block(
+                in_pkg,
+                name_matches,
+                has_source,
+                version_span,
+                &mut fallback,
+            ) {
+                return Some(found);
+            }
+            in_pkg = false;
+            continue;
+        }
+        if let Some((s, e)) = parse_toml_kv_quoted_span(raw_line, line_start, "name") {
+            name_matches = lock_content[s..e].trim() == package_name;
+        } else if let Some(span) = parse_toml_kv_quoted_span(raw_line, line_start, "version") {
+            version_span = Some(span);
+        } else if let Some(eq_idx) = raw_line.find('=') {
+            if raw_line[..eq_idx].trim() == "source" {
+                has_source = true;
+            }
+        }
+    }
+
+    flush_block(
+        in_pkg,
+        name_matches,
+        has_source,
+        version_span,
+        &mut fallback,
+    )
+    .or(fallback)
+}
+
+/// 从已定位的版本号字节区间提取前后各最多 2 行上下文及行内精确前后缀，供前端零开销实时渲染 Diff
+fn build_version_preview(
+    content: &str,
+    start: usize,
+    end: usize,
+) -> Option<GitReleaseVersionPreview> {
+    if start > end
+        || end > content.len()
+        || !content.is_char_boundary(start)
+        || !content.is_char_boundary(end)
+    {
+        return None;
+    }
+
+    let mut line_spans: Vec<(usize, usize)> = Vec::new();
+    let mut offset = 0usize;
+    for raw_line in content.split_inclusive('\n') {
+        let line_start = offset;
+        offset += raw_line.len();
+        let trimmed_len = raw_line.trim_end_matches(['\r', '\n']).len();
+        line_spans.push((line_start, line_start + trimmed_len));
+    }
+
+    let target_idx = line_spans
+        .iter()
+        .position(|&(ls, le)| ls <= start && end <= le)?;
+    let (ls, le) = line_spans[target_idx];
+
+    let before_start = target_idx.saturating_sub(2);
+    let before_lines = line_spans[before_start..target_idx]
+        .iter()
+        .map(|&(s, e)| content[s..e].to_string())
+        .collect();
+
+    let after_end = (target_idx + 3).min(line_spans.len());
+    let after_lines = line_spans[target_idx + 1..after_end]
+        .iter()
+        .map(|&(s, e)| content[s..e].to_string())
+        .collect();
+
+    Some(GitReleaseVersionPreview {
+        line_number: target_idx + 1,
+        before_lines,
+        line_prefix: content[ls..start].to_string(),
+        line_suffix: content[end..le].to_string(),
+        after_lines,
+    })
 }
 
 /// 在 Maven `pom.xml` 中精准定位 `<project>` 直接子节点的 `<version>...</version>` 内容区间，
@@ -626,7 +846,8 @@ fn detect_version_targets(
         if current_version.is_empty() {
             continue;
         }
-        let lockfile_path = if kind == ReleaseVersionFileKind::CargoToml {
+        let preview = build_version_preview(&raw, s, e);
+        let (lockfile_path, lockfile_preview) = if kind == ReleaseVersionFileKind::CargoToml {
             let sibling_lock = Path::new(rel)
                 .parent()
                 .map(|p| {
@@ -637,15 +858,22 @@ fn detect_version_targets(
                     }
                 })
                 .unwrap_or_else(|| "Cargo.lock".to_string());
-            if root.join(&sibling_lock).exists() {
+            let resolved_lock = if root.join(&sibling_lock).exists() {
                 Some(sibling_lock)
             } else if root.join("Cargo.lock").exists() {
                 Some("Cargo.lock".to_string())
             } else {
                 None
-            }
+            };
+            let lock_prev = resolved_lock.as_deref().and_then(|lock_rel| {
+                let pkg_name = extract_cargo_package_name(&raw)?;
+                let lock_raw = fs::read_to_string(root.join(lock_rel)).ok()?;
+                let (ls, le) = find_cargo_lock_package_version_span(&lock_raw, &pkg_name)?;
+                build_version_preview(&lock_raw, ls, le)
+            });
+            (resolved_lock, lock_prev)
         } else {
-            None
+            (None, None)
         };
 
         seen.insert(rel.to_string());
@@ -657,6 +885,8 @@ fn detect_version_targets(
                 current_version,
                 selected_by_default: true,
                 lockfile_path,
+                preview,
+                lockfile_preview,
             },
             None,
         ));
@@ -681,6 +911,7 @@ fn detect_version_targets(
             if current_version.is_empty() {
                 continue;
             }
+            let preview = build_version_preview(&raw, s, e);
             seen.insert(rel.clone());
             found.push((
                 GitReleaseVersionTarget {
@@ -696,6 +927,8 @@ fn detect_version_targets(
                     current_version,
                     selected_by_default: true,
                     lockfile_path: None,
+                    preview,
+                    lockfile_preview: None,
                 },
                 Some(rule.pattern.clone()),
             ));
@@ -771,12 +1004,12 @@ pub fn inspect_release_prep(working_dir: &Path) -> Result<GitReleasePrepSnapshot
     let notes_target = detect_notes_target(&root, custom_cfg.as_ref());
     let latest_tag = detect_latest_tag(&root);
 
-    let current_version = version_targets
-        .first()
-        .map(|t| t.current_version.clone())
-        .or_else(|| latest_tag.as_deref().and_then(|t| validate_semver(t).ok()));
-    let (next_patch, next_minor, next_major) =
-        compute_next_semver_candidates(current_version.as_deref());
+    let latest_tag_semver = latest_tag.as_deref().and_then(|t| validate_semver(t).ok());
+    let file_version = version_targets.first().map(|t| t.current_version.clone());
+    let current_version = file_version.clone().or_else(|| latest_tag_semver.clone());
+    // 递增候选以文件版本与最新标签中的较大者为基线，避免本地已有更高标签时仍推荐撞车版本号
+    let bump_base = pick_higher_semver(file_version.as_deref(), latest_tag_semver.as_deref());
+    let (next_patch, next_minor, next_major) = compute_next_semver_candidates(bump_base.as_deref());
 
     let project_name = root
         .file_name()
@@ -1169,6 +1402,12 @@ mod tests {
         assert_eq!(snap.next_patch, "1.0.1");
         assert_eq!(snap.version_targets.len(), 1);
         assert_eq!(snap.version_targets[0].path, "package.json");
+        let pkg_preview = snap.version_targets[0].preview.as_ref().unwrap();
+        assert_eq!(pkg_preview.line_number, 3);
+        assert_eq!(pkg_preview.line_prefix, "  \"version\": \"");
+        assert_eq!(pkg_preview.line_suffix, "\"");
+        assert_eq!(pkg_preview.before_lines, vec!["{", "  \"name\": \"demo\","]);
+        assert_eq!(pkg_preview.after_lines, vec!["}"]);
         assert_eq!(snap.notes_target.path, "RELEASE_NOTES.md");
         assert_eq!(snap.notes_target.mode, ReleaseNotesMode::Overwrite);
 
@@ -1206,5 +1445,50 @@ mod tests {
         assert!(tags.lines().any(|l| l.trim() == "v1.0.1"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cargo_lock_preview_and_higher_tag_baseline_work_accurately() {
+        // 1. Cargo.lock 匹配本地工作区包（跳过同名远程包）并生成准确行号与上下文
+        let lock = r#"[[package]]
+name = "demo-app"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "demo-app"
+version = "0.17.1"
+dependencies = [
+ "serde",
+]
+"#;
+        let (s, e) = find_cargo_lock_package_version_span(lock, "demo-app").unwrap();
+        assert_eq!(&lock[s..e], "0.17.1");
+        let prev = build_version_preview(lock, s, e).unwrap();
+        assert_eq!(prev.line_number, 8);
+        assert_eq!(prev.line_prefix, "version = \"");
+        assert_eq!(prev.line_suffix, "\"");
+        assert_eq!(
+            prev.before_lines,
+            vec!["[[package]]", "name = \"demo-app\""]
+        );
+        assert_eq!(prev.after_lines, vec!["dependencies = [", " \"serde\","]);
+
+        // 2. 文件版本 0.17.1、本地标签 v0.17.2 时，递增基线应取 0.17.2，补丁推荐 0.17.3
+        let base = pick_higher_semver(Some("0.17.1"), Some("0.17.2"));
+        assert_eq!(base.as_deref(), Some("0.17.2"));
+        assert_eq!(
+            compute_next_semver_candidates(base.as_deref()),
+            (
+                "0.17.3".to_string(),
+                "0.18.0".to_string(),
+                "1.0.0".to_string()
+            )
+        );
+        // 正式版高于同号预发布版
+        assert_eq!(
+            pick_higher_semver(Some("1.0.0-rc.1"), Some("1.0.0")).as_deref(),
+            Some("1.0.0")
+        );
     }
 }
