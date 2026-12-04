@@ -22,6 +22,7 @@ pub mod background;
 pub mod credentials;
 pub mod debug_logger;
 pub mod log_maintenance;
+pub mod process_mitigation;
 pub mod shell_command;
 pub mod shell_dialect;
 pub mod shell_env;

@@ -63,3 +63,6 @@ jobs:
           releaseBody: ${{ steps.notes.outputs.BODY }}   # 公告内容来自 RELEASE_NOTES.md
           releaseDraft: true                # 草稿：只有你能看到，确认后再点发布
           prerelease: false
+          # Windows 统一走 NSIS 安装与自动更新（与 src-tauri/tauri.windows.conf.json 互为双重保险），
+          # 彻底规避 WiX MSI 由 msiexec.exe 自动拉起应用时继承 RedirectionGuard (os error 448) 的问题。
+          updaterJsonPreferNsis: true

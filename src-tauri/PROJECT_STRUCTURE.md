@@ -19,6 +19,7 @@ src-tauri/
 ├── Cargo.lock                   # Rust 依赖锁文件
 ├── build.rs                     # Tauri 构建脚本
 ├── tauri.conf.json              # Tauri 应用配置：窗口、打包、bundle、权限等
+├── tauri.windows.conf.json      # Windows 平台打包覆盖配置：统一收口为 NSIS 安装器（规避 msiexec RedirectionGuard）
 ├── .taurignore                  # Tauri 打包忽略规则
 ├── .gitignore                   # src-tauri 内部 Git 忽略规则
 ├── model_registry.json          # 模型能力注册表（include_str! 编译时内嵌，context/thinking/vision 等）
@@ -91,6 +92,7 @@ infra/
 ├── background.rs                # 后台任务状态、锁外 spawn_blocking 进程树查杀与 bg-task-done 事件推送
 ├── debug_logger.rs              # 有界异步通道（mpsc::sync_channel）后台写线程 + 增量 JSONL 日志 + 零分配体积计数
 ├── log_maintenance.rs           # 日志按大小分片、归档与超期清理策略
+├── process_mitigation.rs        # Windows 进程重定向信任策略（RedirectionGuard）启动自检与失败诊断提示
 ├── shell_command.rs             # 跨平台 Shell 命令分段、引号解析与无窗口执行辅助
 └── shell_dialect.rs             # PowerShell / Bash 方言探测与统一口径
 ```

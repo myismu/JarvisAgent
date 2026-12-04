@@ -137,6 +137,9 @@ pub fn run() {
     // Shell 方言必须在任何工具 schema 生成之前定下来：工具描述、只读判定、
     // 提示词注入都以它为唯一口径。这里读配置并写入进程级 OnceLock。
     infra::shell_dialect::init(&infra::config::app_config::get_shell_settings());
+    // 启动期自检 Windows 重定向信任策略（RedirectionGuard）：若进程意外由旧版 MSI 安装器或
+    // 受限启动器拉起，立即记入启动告警并供后续命令失败时附带根因提示。
+    infra::process_mitigation::check_and_log_startup_mitigations();
 
     let startup_session_id = core::session::get_last_active_session_id()
         .filter(|id| core::session::get_session_meta(id).is_ok());

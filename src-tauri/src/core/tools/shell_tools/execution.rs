@@ -887,6 +887,11 @@ pub async fn run_shell(
                 output.push_str(&format!("\n\n[警告]\n{}", warnings.join("\n")));
             }
             if is_exit_code_error(cmd, exit_code) {
+                if let Some(hint) =
+                    crate::infra::process_mitigation::redirection_trust_warning_hint()
+                {
+                    output.push_str(&format!("\n\n[环境诊断]\n{}", hint));
+                }
                 framework::ToolCallResult::error(output)
             } else {
                 framework::ToolCallResult::ok(output)
@@ -936,7 +941,11 @@ pub async fn run_shell(
             framework::ToolCallResult::error(msg)
         }
         ProgressiveRunOutcome::SpawnFailed(e) => {
-            framework::ToolCallResult::error(format!("[exit code: -1]\n执行失败: {}", e))
+            let mut msg = format!("[exit code: -1]\n执行失败: {}", e);
+            if let Some(hint) = crate::infra::process_mitigation::redirection_trust_warning_hint() {
+                msg.push_str(&format!("\n\n[环境诊断]\n{}", hint));
+            }
+            framework::ToolCallResult::error(msg)
         }
     }
 }
