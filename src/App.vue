@@ -797,7 +797,8 @@ onBeforeUnmount(() => {
   left: 0;
   right: 0;
   z-index: 100;
-  padding: 0 40px 32px;
+  /* 底部遥测条（.token-bar）已常驻占 26px 固定槽位，此处留 16px 底边距即可平衡视觉并消除上下跳动 */
+  padding: 0 40px 16px;
   pointer-events: none;
   display: flex;
   /* column：权限卡堆叠在输入框正上方（0px 间隔，Codex 风格），整体随输入框浮动 */

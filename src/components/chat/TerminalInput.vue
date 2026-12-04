@@ -186,6 +186,11 @@ const {
 });
 const showBalanceTip = ref(false);
 
+/** 遥测条是否有任意可见内容（上下文/token 统计或当前激活预设余额）；槽位本身常驻固定高度以防输入框上下跳动 */
+const hasTokenBarContent = computed(
+  () => contextTokens.value > 0 || sessionTokenTotal.value > 0 || shouldShowBalanceInBar.value,
+);
+
 const handleToggleProfileMenu = () => {
   showWorkModeMenu.value = false;
   showOptionsMenu.value = false;
@@ -852,8 +857,13 @@ const handleRecallEdit = async () => {
       @insert="insertMcpPromptDraft"
     />
 
-    <!-- 上下文、缓存与平台余额遥测条：外置到输入框卡片正下方，让卡片本体保持两层轻盈 -->
-    <div class="token-bar" v-if="contextTokens > 0 || sessionTokenTotal > 0 || shouldShowBalanceInBar">
+    <!-- 上下文、缓存与平台余额遥测条：外置到输入框卡片正下方，常驻固定高度槽位确保状态切换时输入框 0px 上下位移 -->
+    <div
+      class="token-bar"
+      :class="{ 'is-empty': !hasTokenBarContent }"
+      :aria-hidden="!hasTokenBarContent ? 'true' : undefined"
+    >
+      <template v-if="hasTokenBarContent">
         <!-- 上下文占用：概览栏只留一个进度环，读数收进悬停浮层（Codex / WorkBuddy 同款）。
              环的填充比例 = 已用 / 窗口；窗口未登记时只画灰轨道，浮层文字里注明「窗口未知」。
 
@@ -947,7 +957,8 @@ const handleRecallEdit = async () => {
         </span>
         <span v-if="shouldShowBalanceInBar && activeBalanceSnapshot" class="token-bar-sep">·</span>
         <span class="token-bar-item token-bar-model">{{ agentModel }}</span>
-      </div>
+      </template>
+    </div>
   </div>
 
   <ConfirmModal
@@ -1789,23 +1800,34 @@ const handleRecallEdit = async () => {
   background: #ffffff;
 }
 
-/* ── Token 统计栏（外置到卡片正下方，与输入框等宽对齐）── */
+/* ── Token 统计栏（外置到卡片正下方，常驻固定高度槽位，防止缓存命中/余额异步出现时顶跳输入框）── */
 .token-bar {
   display: flex;
   align-items: center;
   gap: 6px;
   width: 100%;
   max-width: min(85%, 960px);
-  padding: 6px 14px 0;
+  height: 20px;
+  margin-top: 6px;
+  padding: 0 14px;
+  box-sizing: border-box;
   font-size: 0.68rem;
+  line-height: 1;
   color: var(--text-faint);
   user-select: none;
+  flex-shrink: 0;
+}
+
+.token-bar.is-empty {
+  pointer-events: none;
 }
 
 .token-bar-item {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  height: 18px;
+  line-height: 1;
   white-space: nowrap;
 }
 
@@ -1903,6 +1925,8 @@ const handleRecallEdit = async () => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  height: 18px;
+  line-height: 1;
   position: relative; /* 明细浮层（CacheHitTooltip）的定位上下文 */
   cursor: pointer;
   border-radius: 4px;
@@ -1948,6 +1972,8 @@ const handleRecallEdit = async () => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  height: 18px;
+  line-height: 1;
   cursor: pointer;
   padding: 0 4px;
   border-radius: 4px;
