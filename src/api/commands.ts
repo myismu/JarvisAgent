@@ -92,6 +92,7 @@ import type {
   MergeResult,
   ModelCapabilities,
   ModelRegistryEntry,
+  ProviderBalanceSnapshot,
   ProviderPreset,
   PagedSessionMessages,
   Patch,
@@ -302,6 +303,14 @@ export interface CommandMap {
   get_config: { args: undefined; result: AppConfig };
   save_config_cmd: { args: { newConfig: AppConfig }; result: void };
   get_image_compress_config: { args: undefined; result: ImageCompressConfig };
+  get_profile_balance: {
+    args: { profileId: string; forceRefresh?: boolean | null };
+    result: ProviderBalanceSnapshot;
+  };
+  query_draft_balance: {
+    args: { baseUrl: string; apiKey: string; forceRefresh?: boolean | null };
+    result: ProviderBalanceSnapshot;
+  };
   get_model_capabilities: { args: { modelId: string }; result: ModelCapabilities | null };
   list_model_registry: { args: undefined; result: ModelRegistryEntry[] };
   list_provider_presets: { args: undefined; result: ProviderPreset[] };

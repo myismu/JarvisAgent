@@ -21,9 +21,11 @@ import { useMediaAttachments, type MediaFile } from '../../composables/input/use
 import { openImageLightbox, type LightboxImageItem } from '../../composables/useImageLightbox';
 import { useProfileSwitcher } from '../../composables/input/useProfileSwitcher';
 import { useSessionControlModes } from '../../composables/input/useSessionControlModes';
+import { useActiveProfileBalance } from '../../composables/useProviderBalance';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import { listenTyped } from '../../api';
 import ConfirmModal from '../common/ConfirmModal.vue';
+import BalanceBadgeTooltip from './BalanceBadgeTooltip.vue';
 import CacheHitTooltip from './CacheHitTooltip.vue';
 import McpPromptPickerModal from './McpPromptPickerModal.vue';
 import ModelSelectorMenu from './ModelSelectorMenu.vue';
@@ -164,6 +166,25 @@ const {
 watch(canModelVision, (vision) => {
   chat.canModelVision = vision;
 }, { immediate: true });
+
+// ── 当前激活模型预设的官方平台余额（受全局开关与单预设开关双重控制） ──
+const activeProfile = computed(
+  () => appConfig.value?.profiles.find((p) => p.id === appConfig.value?.activeProfileId) ?? null,
+);
+const globalBalanceEnabled = computed(() => uiPrefs.showProviderBalance);
+const {
+  snapshot: activeBalanceSnapshot,
+  loading: activeBalanceLoading,
+  shouldShowInBar: shouldShowBalanceInBar,
+  balanceLevel: activeBalanceLevel,
+  primaryBalanceText: activeBalanceText,
+  refreshBalance: refreshActiveBalance,
+} = useActiveProfileBalance({
+  activeProfile,
+  globalEnabled: globalBalanceEnabled,
+  isRunning,
+});
+const showBalanceTip = ref(false);
 
 const handleToggleProfileMenu = () => {
   showWorkModeMenu.value = false;
@@ -831,8 +852,8 @@ const handleRecallEdit = async () => {
       @insert="insertMcpPromptDraft"
     />
 
-    <!-- 上下文与缓存遥测条：外置到输入框卡片正下方，让卡片本体保持两层轻盈 -->
-    <div class="token-bar" v-if="contextTokens > 0 || sessionTokenTotal > 0">
+    <!-- 上下文、缓存与平台余额遥测条：外置到输入框卡片正下方，让卡片本体保持两层轻盈 -->
+    <div class="token-bar" v-if="contextTokens > 0 || sessionTokenTotal > 0 || shouldShowBalanceInBar">
         <!-- 上下文占用：概览栏只留一个进度环，读数收进悬停浮层（Codex / WorkBuddy 同款）。
              环的填充比例 = 已用 / 窗口；窗口未登记时只画灰轨道，浮层文字里注明「窗口未知」。
 
@@ -899,6 +920,32 @@ const handleRecallEdit = async () => {
           <span v-if="throughputLabel" class="token-bar-throughput">{{ throughputLabel }}</span>
         </span>
         <span class="token-bar-spacer"></span>
+        <!-- 当前激活预设的官方平台余额微标：悬停看明细浮层，单击强制刷新；不支持或关闭时完全不渲染 -->
+        <span
+          v-if="shouldShowBalanceInBar && activeBalanceSnapshot"
+          class="token-bar-balance"
+          :class="[`level-${activeBalanceLevel}`, { 'is-loading': activeBalanceLoading }]"
+          @mouseenter="showBalanceTip = true"
+          @mouseleave="showBalanceTip = false"
+          @click="refreshActiveBalance(true)"
+        >
+          <span
+            v-if="activeBalanceLevel !== 'normal'"
+            class="token-bar-balance-dot"
+            aria-hidden="true"
+          ></span>
+          <span class="token-bar-balance-value">
+            {{ activeBalanceSnapshot.status === 'ok' ? activeBalanceText : t('balance.shortError') }}
+          </span>
+          <BalanceBadgeTooltip
+            v-if="showBalanceTip"
+            :snapshot="activeBalanceSnapshot"
+            :loading="activeBalanceLoading"
+            :level="activeBalanceLevel"
+            @refresh="refreshActiveBalance(true)"
+          />
+        </span>
+        <span v-if="shouldShowBalanceInBar && activeBalanceSnapshot" class="token-bar-sep">·</span>
         <span class="token-bar-item token-bar-model">{{ agentModel }}</span>
       </div>
   </div>
@@ -1893,6 +1940,54 @@ const handleRecallEdit = async () => {
 /* 吞吐数字用等宽数字：读数每轮跳一次，比例数字会让整条栏左右抖 */
 .token-bar-throughput {
   font-variant-numeric: tabular-nums;
+}
+
+/* 当前激活预设官方平台余额微标：继承遥测条无衬线字体与字号，等宽数字防抖动 */
+.token-bar-balance {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  color: var(--text-muted);
+  transition: background-color 0.15s, color 0.15s, opacity 0.15s;
+}
+
+.token-bar-balance:hover {
+  background: var(--glass-bg);
+}
+
+.token-bar-balance-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.token-bar-balance.level-normal {
+  color: var(--accent-green);
+}
+
+.token-bar-balance.level-low {
+  color: var(--text-warning);
+}
+
+.token-bar-balance.level-depleted,
+.token-bar-balance.level-error {
+  color: var(--accent-red);
+}
+
+.token-bar-balance.is-loading {
+  opacity: 0.6;
+}
+
+.token-bar-balance-value {
+  white-space: nowrap;
 }
 
 .token-bar-model {

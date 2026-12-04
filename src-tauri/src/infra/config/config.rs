@@ -70,6 +70,9 @@ pub struct AgentConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub thinking_effort: Option<String>,
+    /// 单预设级平台余额查询开关（默认开启，可针对单个预设单独关闭）
+    #[serde(default = "default_true")]
+    pub balance_query_enabled: bool,
     /// [兼容旧配置] 旧版图片/子模型字段，读取后忽略
     #[serde(default, skip_serializing)]
     #[ts(skip)]
@@ -108,6 +111,7 @@ impl Default for AgentConfig {
             thinking_default: None,
             max_tokens: None,
             thinking_effort: None,
+            balance_query_enabled: true,
             image_max_width: None,
             image_max_height: None,
             image_quality: None,
@@ -128,6 +132,10 @@ pub struct ModelProfile {
 
 fn default_reflection_mode() -> String {
     "smart".to_string()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// 清洗可选的思考强度字符串（去首尾空白，空串统一归一化为 None）
@@ -380,6 +388,10 @@ mod tests {
         assert_eq!(cfg.active_profile_id, "p2");
         assert_eq!(cfg.active_thinking_effort, None);
         assert_eq!(cfg.active_context_window, None);
+        assert!(
+            cfg.profiles.iter().all(|p| p.config.balance_query_enabled),
+            "旧配置缺少 balanceQueryEnabled 字段时应默认开启"
+        );
 
         // 重新序列化后不再包含已移除的 globalProfileId 字段
         let reserialized = serde_json::to_string(&cfg).expect("序列化不应失败");

@@ -72,6 +72,7 @@ function createConfig(overrides: Partial<AppConfig> = {}): AppConfig {
           mainModel: "claude-sonnet-4-6",
           utilityModel: "claude-sonnet-4-6",
           reflectionMode: "smart",
+          balanceQueryEnabled: true,
         },
       },
       {
@@ -84,6 +85,7 @@ function createConfig(overrides: Partial<AppConfig> = {}): AppConfig {
           mainModel: "deepseek-chat",
           utilityModel: "deepseek-chat",
           reflectionMode: "smart",
+          balanceQueryEnabled: true,
         },
       },
     ],

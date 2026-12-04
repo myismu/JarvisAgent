@@ -91,8 +91,13 @@ use crate::infra::config::app_config::{
     CustomWindowState, LspLanguageOverride, LspSettings, ThemeColorConfig, UiPreferences,
 };
 use crate::infra::config::config::{AgentConfig, AppConfig, ModelProfile};
+use crate::infra::llm::balance::{
+    BalanceCurrencyInfo, BalanceDetailItem, BalanceItemKind, BalanceQueryStatus,
+    ProviderBalanceSnapshot,
+};
 use crate::infra::llm::registry::{
-    ModelCapabilities, ModelRegistryEntry, ProviderEndpoint, ProviderPreset,
+    ModelCapabilities, ModelRegistryEntry, ProviderBalanceCapability, ProviderEndpoint,
+    ProviderPreset,
 };
 use crate::infra::shell_dialect::{ShellMode, ShellResolution, ShellSettings};
 use crate::infra::types::error::{CommandError, ErrorCode};
@@ -149,7 +154,13 @@ fn render_contracts_ts() -> String {
         ModelCapabilities::decl(),
         ModelRegistryEntry::decl(),
         ProviderEndpoint::decl(),
+        ProviderBalanceCapability::decl(),
         ProviderPreset::decl(),
+        BalanceQueryStatus::decl(),
+        BalanceItemKind::decl(),
+        BalanceDetailItem::decl(),
+        BalanceCurrencyInfo::decl(),
+        ProviderBalanceSnapshot::decl(),
         // 权限状态与决议契约（command/permission.rs）
         ResolvePermissionResult::decl(),
         PendingPermissionItem::decl(),

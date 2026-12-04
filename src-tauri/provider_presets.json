@@ -25,7 +25,15 @@
       ],
       "recommendedMainModel": "deepseek-flash",
       "recommendedUtilityModel": "deepseek-flash",
-      "docsUrl": "https://platform.deepseek.com/api_keys"
+      "docsUrl": "https://platform.deepseek.com/api_keys",
+      "balanceCapability": {
+        "adapter": "deepseek",
+        "endpointUrl": "https://api.deepseek.com/user/balance",
+        "allowedHosts": [
+          "api.deepseek.com"
+        ],
+        "billingUrl": "https://platform.deepseek.com/top_up"
+      }
     },
     {
       "id": "moonshot",
@@ -52,7 +60,16 @@
       ],
       "recommendedMainModel": "kimi-k3.1-pro",
       "recommendedUtilityModel": "kimi-k3.1-pro-highspeed",
-      "docsUrl": "https://platform.moonshot.cn/console/api-keys"
+      "docsUrl": "https://platform.moonshot.cn/console/api-keys",
+      "balanceCapability": {
+        "adapter": "moonshot",
+        "endpointUrl": "https://api.moonshot.cn/v1/users/me/balance",
+        "allowedHosts": [
+          "api.moonshot.cn",
+          "api.moonshot.ai"
+        ],
+        "billingUrl": "https://platform.moonshot.cn/console/account"
+      }
     },
     {
       "id": "zhipu",
@@ -156,7 +173,15 @@
       ],
       "recommendedMainModel": "mimo-v2.6-pro",
       "recommendedUtilityModel": "mimo-v2.6-flash",
-      "docsUrl": "https://platform.xiaomimimo.com/"
+      "docsUrl": "https://platform.xiaomimimo.com/",
+      "balanceCapability": {
+        "adapter": "xiaomi",
+        "endpointUrl": "https://api.xiaomimimo.com/v1/platform/balance",
+        "allowedHosts": [
+          "api.xiaomimimo.com"
+        ],
+        "billingUrl": "https://platform.xiaomimimo.com/"
+      }
     },
     {
       "id": "minimax",

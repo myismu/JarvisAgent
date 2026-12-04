@@ -287,7 +287,11 @@ maxTokens?: number | null,
  * 用户指定的思考深度档位（如 "low" / "medium" / "high" / "xhigh" / "max"），
  * None 表示跟随模型注册表默认策略（不高于 high 的最高档）
  */
-thinkingEffort?: string | null, };
+thinkingEffort?: string | null,
+/**
+ * 单预设级平台余额查询开关（默认开启，可针对单个预设单独关闭）
+ */
+balanceQueryEnabled: boolean, };
 
 export type ModelProfile = { id: string, name: string, config: AgentConfig, };
 
@@ -511,7 +515,11 @@ showMemoryIndicator: boolean,
 /**
  * 内存微标显示单位："mb"（默认，如 418 MB）/ "percent"（占宿主机总物理内存百分比，如 2.6%）
  */
-memoryIndicatorUnit: string, };
+memoryIndicatorUnit: string,
+/**
+ * 是否全局启用模型平台余额查询与输入栏遥测条展示（默认开启，关闭后停止所有余额查询请求）
+ */
+showProviderBalance: boolean, };
 
 export type PromptMeta = { path: string, displayName: string, description: string,
 /**
@@ -729,6 +737,24 @@ note?: string,
  */
 noteEn?: string, };
 
+export type ProviderBalanceCapability = {
+/**
+ * 后端适配器标识（如 "deepseek" / "moonshot" / "xiaomi"）
+ */
+adapter: string,
+/**
+ * 官方默认查询余额接口完整地址
+ */
+endpointUrl: string,
+/**
+ * 允许命中该余额适配器的官方按量直连主机白名单（精确隔离第三方代理与订阅套餐专属域名）
+ */
+allowedHosts: Array<string>,
+/**
+ * 官方充值或财务控制台跳转地址（可选）
+ */
+billingUrl?: string, };
+
 export type ProviderPreset = {
 /**
  * 预设唯一标识（如 "deepseek"、"moonshot"、"zhipu"）
@@ -785,7 +811,73 @@ recommendedUtilityModel: string,
 /**
  * 官方控制台 / API Key 申请入口链接
  */
-docsUrl: string, };
+docsUrl: string,
+/**
+ * 官方余额查询能力声明（None 表示该平台未开放普通 API Key 查余额接口）
+ */
+balanceCapability?: ProviderBalanceCapability, };
+
+export type BalanceQueryStatus = "ok" | "unsupported" | "disabled" | "missing_key" | "auth_error" | "rate_limited" | "network_error" | "parse_error";
+
+export type BalanceItemKind = "cash" | "granted" | "voucher" | "frozen" | "credit_available";
+
+export type BalanceDetailItem = { kind: BalanceItemKind, amount: number, currency: string, };
+
+export type BalanceCurrencyInfo = {
+/**
+ * 币种代码（如 "CNY"、"USD"）
+ */
+currency: string,
+/**
+ * 当前可用总余额
+ */
+totalAvailable: number,
+/**
+ * 该币种维度是否可用
+ */
+isAvailable: boolean,
+/**
+ * 构成明细（现金 / 赠金 / 代金券等）
+ */
+items: Array<BalanceDetailItem>, };
+
+export type ProviderBalanceSnapshot = { status: BalanceQueryStatus,
+/**
+ * 匹配到的内置厂商预设 ID（如 "deepseek"、"moonshot"、"xiaomi"）
+ */
+providerId?: string | null,
+/**
+ * 匹配到的厂商中文名称（未命中时为 None）
+ */
+providerName?: string | null,
+/**
+ * 账户当前是否可用（false 通常代表余额耗尽或冻结）
+ */
+isAvailable?: boolean | null,
+/**
+ * 主展示币种（优先 CNY，其次首个币种）
+ */
+primary?: BalanceCurrencyInfo | null,
+/**
+ * 完整币种余额列表
+ */
+currencies: Array<BalanceCurrencyInfo>,
+/**
+ * 查询完成的 Unix 毫秒时间戳
+ */
+fetchedAtMs: number,
+/**
+ * 本次结果是否命中进程内短周期缓存
+ */
+fromCache: boolean,
+/**
+ * 失败时的脱敏可读说明（仅错误态存在）
+ */
+errorMessage?: string | null,
+/**
+ * 官方财务/充值页面链接（可选）
+ */
+billingUrl?: string | null, };
 
 export type ResolvePermissionResult = { needsResume: boolean, resumeWith?: string, };
 

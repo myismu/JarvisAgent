@@ -33,6 +33,12 @@ const mockProviderPresets = [
     recommendedMainModel: "deepseek-flash",
     recommendedUtilityModel: "deepseek-flash",
     docsUrl: "https://platform.deepseek.com/api_keys",
+    balanceCapability: {
+      adapter: "deepseek",
+      endpointUrl: "https://api.deepseek.com/user/balance",
+      allowedHosts: ["api.deepseek.com"],
+      billingUrl: "https://platform.deepseek.com/top_up",
+    },
   },
   {
     id: "moonshot",
@@ -170,6 +176,38 @@ const invokeMock = vi.fn(async (cmd: string, args?: Record<string, unknown>) => 
     return found?.capabilities ?? null;
   }
   if (cmd === "save_config_cmd") return null;
+  if (cmd === "query_draft_balance") {
+    return {
+      status: "ok",
+      providerId: "deepseek",
+      providerName: "DeepSeek（深度求索）",
+      isAvailable: true,
+      primary: {
+        currency: "CNY",
+        totalAvailable: 110.5,
+        isAvailable: true,
+        items: [
+          { kind: "cash", amount: 100.5, currency: "CNY" },
+          { kind: "granted", amount: 10, currency: "CNY" },
+        ],
+      },
+      currencies: [
+        {
+          currency: "CNY",
+          totalAvailable: 110.5,
+          isAvailable: true,
+          items: [
+            { kind: "cash", amount: 100.5, currency: "CNY" },
+            { kind: "granted", amount: 10, currency: "CNY" },
+          ],
+        },
+      ],
+      fetchedAtMs: Date.now(),
+      fromCache: false,
+      errorMessage: null,
+      billingUrl: "https://platform.deepseek.com/top_up",
+    };
+  }
   return null;
 });
 
@@ -443,5 +481,73 @@ describe("SettingsPanel.vue", () => {
     expect(wrapper.find(".main-model-badges").exists()).toBe(true);
     expect(wrapper.findAll(".main-model-badges .badge")).toHaveLength(0);
     expect(wrapper.text()).toContain("输出上限 (max_tokens)");
+  });
+
+  it("新建尚未保存的空白或厂商预设点删除可直接移除；复制但未保存的预设确认后也能移除", async () => {
+    const wrapper = await openPresetsTab();
+    expect(wrapper.findAll(".profile-item")).toHaveLength(1);
+
+    // 1. 新建 DeepSeek 模板预设（未填 API Key，未落盘）
+    await wrapper.find(".add-btn").trigger("click");
+    await nextTick();
+    await wrapper.findAll(".provider-card")[0].trigger("click");
+    await flushPromises();
+    await nextTick();
+    expect(wrapper.findAll(".profile-item")).toHaveLength(2);
+
+    // 直接点击新建预设的删除按钮：应立即从列表中移除，不调用 save_config_cmd
+    const deleteBtns = wrapper.findAll(".profile-item .delete-btn");
+    await deleteBtns[1].trigger("click");
+    await nextTick();
+    expect(wrapper.findAll(".profile-item")).toHaveLength(1);
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "save_config_cmd")).toHaveLength(0);
+
+    // 2. 复制已有预设（带 API Key 但未保存）：点删除弹确认框，确认后应从草稿列表彻底移除
+    await wrapper.find(".copy-btn").trigger("click");
+    await nextTick();
+    expect(wrapper.findAll(".profile-item")).toHaveLength(2);
+
+    await wrapper.findAll(".profile-item .delete-btn")[1].trigger("click");
+    await nextTick();
+    const confirmModal = wrapper.findComponent({ name: "ConfirmModal" });
+    expect(confirmModal.props("open")).toBe(true);
+    confirmModal.vm.$emit("confirm");
+    await flushPromises();
+    await nextTick();
+
+    expect(wrapper.findAll(".profile-item")).toHaveLength(1);
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "save_config_cmd")).toHaveLength(0);
+  });
+
+  it("支持余额查询的官方预设在填入 API Key 后可手动刷新并展示余额明细", async () => {
+    const wrapper = await openPresetsTab();
+
+    // 通过“+”新建 DeepSeek 预设（默认未填 API Key）
+    await wrapper.find(".add-btn").trigger("click");
+    await nextTick();
+    await wrapper.findAll(".provider-card")[0].trigger("click");
+    await flushPromises();
+    await nextTick();
+
+    expect(wrapper.text()).toContain("填写上方 API Key 后");
+
+    // 填入 API Key 后点击刷新按钮，应调用 query_draft_balance 并展示余额和明细
+    const apiKeyInput = wrapper.find('input[placeholder="sk-..."]');
+    await apiKeyInput.setValue("sk-deepseek-demo");
+    await nextTick();
+
+    const refreshBtn = wrapper.find(".balance-action-btn.primary");
+    await refreshBtn.trigger("click");
+    await flushPromises();
+    await nextTick();
+
+    expect(invokeMock).toHaveBeenCalledWith("query_draft_balance", {
+      baseUrl: "https://api.deepseek.com",
+      apiKey: "sk-deepseek-demo",
+      forceRefresh: true,
+    });
+    expect(wrapper.find(".balance-amount").text()).toBe("¥110.50");
+    expect(wrapper.text()).toContain("现金余额");
+    expect(wrapper.text()).toContain("赠送余额");
   });
 });

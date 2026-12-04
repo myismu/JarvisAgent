@@ -5,7 +5,7 @@
 //!
 //! ## Key Exports
 //! - `ModelCapabilities` / `ModelRegistryEntry`: 模型能力与注册表条目 DTO
-//! - `ProviderEndpoint` / `ProviderPreset`: 厂商协议端点与预设模板 DTO
+//! - `ProviderEndpoint` / `ProviderBalanceCapability` / `ProviderPreset`: 厂商协议端点、余额能力与预设模板 DTO
 //! - `load_registry()` / `query_capabilities()` / `list_model_registry()`: 模型注册表查询与命令
 //! - `load_provider_presets()` / `list_provider_presets()`: 厂商预设模板加载与命令
 //! - `plan_anthropic_thinking()` / `apply_thinking_for_model()`: 思考参数统一决策口
@@ -158,6 +158,23 @@ pub struct ProviderEndpoint {
     pub note_en: Option<String>,
 }
 
+/// 厂商官方 API Key 余额查询能力声明（仅官方公开支持普通推理 API Key 查余额的厂商填写）
+#[derive(Serialize, Deserialize, Debug, Clone, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct ProviderBalanceCapability {
+    /// 后端适配器标识（如 "deepseek" / "moonshot" / "xiaomi"）
+    pub adapter: String,
+    /// 官方默认查询余额接口完整地址
+    pub endpoint_url: String,
+    /// 允许命中该余额适配器的官方按量直连主机白名单（精确隔离第三方代理与订阅套餐专属域名）
+    pub allowed_hosts: Vec<String>,
+    /// 官方充值或财务控制台跳转地址（可选）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub billing_url: Option<String>,
+}
+
 /// 主流厂商模型预设模板（与 `model_registry.json` 同源联动）
 #[derive(Serialize, Deserialize, Debug, Clone, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
@@ -191,6 +208,10 @@ pub struct ProviderPreset {
     pub recommended_utility_model: String,
     /// 官方控制台 / API Key 申请入口链接
     pub docs_url: String,
+    /// 官方余额查询能力声明（None 表示该平台未开放普通 API Key 查余额接口）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub balance_capability: Option<ProviderBalanceCapability>,
 }
 
 /// 厂商预设根结构
@@ -1429,5 +1450,34 @@ mod provider_preset_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn balance_capabilities_reference_registered_adapters_and_valid_hosts() {
+        let presets = load_provider_presets();
+        let mut supported_ids = Vec::new();
+        for preset in &presets {
+            if let Some(cap) = &preset.balance_capability {
+                assert!(
+                    crate::infra::llm::balance::is_supported_balance_adapter(&cap.adapter),
+                    "厂商「{}」声明了未实现的余额适配器: {}",
+                    preset.id,
+                    cap.adapter
+                );
+                assert!(
+                    cap.endpoint_url.starts_with("https://"),
+                    "厂商「{}」余额端点必须使用 HTTPS: {}",
+                    preset.id,
+                    cap.endpoint_url
+                );
+                assert!(
+                    !cap.allowed_hosts.is_empty(),
+                    "厂商「{}」余额白名单域名不得为空",
+                    preset.id
+                );
+                supported_ids.push(preset.id.as_str());
+            }
+        }
+        assert_eq!(supported_ids, vec!["deepseek", "moonshot", "xiaomi"]);
     }
 }

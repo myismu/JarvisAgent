@@ -127,10 +127,11 @@ describe('GeneralTab.vue', () => {
   it('展开通知与对话分组时，自解释配置项不渲染多余说明文本', async () => {
     const wrapper = await mountGeneralTab()
 
-    // 对话与消息：自动跟随滚动无描述，仅图片压缩档位保留一行简短说明
+    // 对话与消息：折叠态摘要应包含余额总开关状态；展开后自动跟随滚动无描述，仅平台余额总开关与图片压缩档位保留简短说明
     const conversationSection = wrapper.find('[data-section="conversation"]')
+    expect(conversationSection.find('.section-summary').text()).toContain('余额开')
     await conversationSection.find('.section-header-btn').trigger('click')
-    expect(conversationSection.findAll('.setting-desc')).toHaveLength(1)
+    expect(conversationSection.findAll('.setting-desc')).toHaveLength(2)
 
     // 通知与提示音：音色与音量项无冗余描述，仅触发时机与任务栏闪烁保留简短说明
     const notificationSection = wrapper.find('[data-section="notification"]')

@@ -200,6 +200,20 @@
         </label>
       </div>
 
+      <!-- 平台余额查询全局总开关：控制所有预设的余额网络请求与输入栏遥测条显示 -->
+      <div class="setting-item">
+        <label>{{ t('settings.general.showProviderBalance') }}</label>
+        <label class="toggle-switch">
+          <input
+            type="checkbox"
+            :checked="showProviderBalance"
+            @change="setShowProviderBalance(($event.target as HTMLInputElement).checked)"
+          />
+          <span class="toggle-slider"></span>
+        </label>
+        <div class="setting-desc">{{ t('settings.general.showProviderBalanceDesc') }}</div>
+      </div>
+
       <!-- 图片压缩档位：全局偏好（UiPreferences），所有模型预设共用 -->
       <div class="setting-item">
         <label>{{ t('settings.general.imageCompressTier') }}</label>
@@ -577,6 +591,8 @@ const expandExecutionWhileRunning = computed(() => uiPrefs.expandExecutionWhileR
 const setExpandExecutionWhileRunning = (val: boolean) => uiPrefs.setExpandExecutionWhileRunning(val)
 const autoScroll = computed(() => uiPrefs.autoScroll)
 const setAutoScroll = (val: boolean) => uiPrefs.setAutoScroll(val)
+const showProviderBalance = computed(() => uiPrefs.showProviderBalance)
+const setShowProviderBalance = (val: boolean) => uiPrefs.setShowProviderBalance(val)
 
 // 通知与提示音（默认仅离开 Jarvis 软件界面时发声并同步闪烁任务栏）
 const notificationSoundMode = computed(() => uiPrefs.notificationSoundMode)
@@ -665,6 +681,9 @@ const conversationSummary = computed(() => {
   const scrollText = t('settings.general.summaryAutoScroll', {
     state: boolStateLabel(autoScroll.value),
   })
+  const balanceText = t('settings.general.summaryProviderBalance', {
+    state: boolStateLabel(showProviderBalance.value),
+  })
   const tierKey =
     imageCompressTier.value === 'eco'
       ? 'settings.general.imageCompressTierEco'
@@ -672,7 +691,7 @@ const conversationSummary = computed(() => {
         ? 'settings.general.imageCompressTierHd'
         : 'settings.general.imageCompressTierStandard'
   const tierText = t('settings.general.summaryImageTier', { tier: t(tierKey) })
-  return `${scrollText} · ${tierText}`
+  return `${scrollText} · ${balanceText} · ${tierText}`
 })
 
 const notificationSummary = computed(() => {

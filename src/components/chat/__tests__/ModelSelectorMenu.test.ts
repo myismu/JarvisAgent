@@ -29,6 +29,7 @@ function makeProfile(id: string, name: string, mainModel: string): ModelProfile 
       maxTokens: 0,
       temperature: null,
       thinkingEffort: null,
+      balanceQueryEnabled: true,
     },
   };
 }

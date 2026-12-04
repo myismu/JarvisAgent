@@ -203,6 +203,8 @@ interface UiPreferences {
   showMemoryIndicator: boolean;
   /** 内存微标显示单位：MB（默认）或百分比 */
   memoryIndicatorUnit: MemoryIndicatorUnit;
+  /** 是否全局启用模型平台余额查询与输入栏遥测条展示（默认开启） */
+  showProviderBalance: boolean;
 }
 
 /**
@@ -274,6 +276,7 @@ const defaults: UiPreferences = {
   notificationTaskbarFlash: true,
   showMemoryIndicator: true,
   memoryIndicatorUnit: "mb",
+  showProviderBalance: true,
   promptLanguage: "auto",
 };
 
@@ -400,6 +403,10 @@ export function normalizePrefs(value: unknown): UiPreferences {
       : defaults.showMemoryIndicator;
   result.memoryIndicatorUnit =
     result.memoryIndicatorUnit === "percent" ? "percent" : "mb";
+  result.showProviderBalance =
+    typeof result.showProviderBalance === "boolean"
+      ? result.showProviderBalance
+      : defaults.showProviderBalance;
   return result;
 }
 
@@ -687,6 +694,7 @@ function startWatchers() {
   watch(() => prefs.value.notificationTaskbarFlash, () => scheduleSave());
   watch(() => prefs.value.showMemoryIndicator, () => scheduleSave());
   watch(() => prefs.value.memoryIndicatorUnit, () => scheduleSave());
+  watch(() => prefs.value.showProviderBalance, () => scheduleSave());
   watch(() => prefs.value.promptLanguage, () => scheduleSave());
   // 图片压缩档位是唯一"档位→数值"的写入点：改档位必须同时把三组数值写进去，
   // 否则后端拿到的是旧数值、界面显示的是新档位。
@@ -945,6 +953,10 @@ export function usePreferences() {
     get memoryIndicatorUnit() { return prefs.value.memoryIndicatorUnit; },
     setMemoryIndicatorUnit: (val: MemoryIndicatorUnit) => {
       prefs.value.memoryIndicatorUnit = val === "percent" ? "percent" : "mb";
+    },
+    get showProviderBalance() { return prefs.value.showProviderBalance; },
+    setShowProviderBalance: (val: boolean) => {
+      prefs.value.showProviderBalance = val;
     },
   };
 }

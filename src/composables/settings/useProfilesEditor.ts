@@ -76,6 +76,8 @@ const normalizeProfileConfig = (config: AppConfig): AppConfig => {
     p.config.maxTokens = p.config.maxTokens == null ? null : Number(p.config.maxTokens);
     const effort = p.config.thinkingEffort?.trim();
     p.config.thinkingEffort = effort ? effort : null;
+    // 老配置文件缺省该字段时默认开启单预设余额查询
+    p.config.balanceQueryEnabled = p.config.balanceQueryEnabled !== false;
   });
   return config;
 };
@@ -126,6 +128,7 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
       topK: null,
       maxTokens: null,
       thinkingEffort: null,
+      balanceQueryEnabled: true,
     },
   });
 
@@ -620,6 +623,7 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
         topK: null,
         maxTokens: null,
         thinkingEffort: null,
+        balanceQueryEnabled: true,
       },
     };
 
@@ -747,10 +751,43 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
     },
   });
 
+  /** 判断指定预设是否尚未落盘到 savedConfig（新建空白、从厂商模板建档、或复制但尚未保存） */
+  const isUnsavedDraftProfile = (id: string): boolean =>
+    !savedConfig.value.profiles.some((p) => p.id === id);
+
+  /**
+   * 仅从内存草稿列表移除一个尚未落盘的预设，并把选中态平滑落到相邻预设。
+   * 用于根治「新建未保存预设点击删除毫无反应」的问题。
+   */
+  const removeUnsavedDraftProfile = (targetId: string) => {
+    const draftIndex = draftConfig.value.profiles.findIndex((p) => p.id === targetId);
+    if (draftIndex === -1 || draftConfig.value.profiles.length <= 1) {
+      deleteConfirm.value = null;
+      return;
+    }
+    draftConfig.value.profiles.splice(draftIndex, 1);
+    const fallbackIndex = Math.min(draftIndex, draftConfig.value.profiles.length - 1);
+    const fallbackId = draftConfig.value.profiles[fallbackIndex]?.id ?? draftConfig.value.profiles[0].id;
+    if (selectedProfileId.value === targetId) {
+      selectedProfileId.value = fallbackId;
+    }
+    ensureValidSelection(draftConfig.value, selectedProfileId.value);
+    deleteConfirm.value = null;
+    setSuccessStatus(t("settings.profiles.deleteSuccess"));
+  };
+
   const requestDeleteProfile = (id: string) => {
     if (draftConfig.value.profiles.length <= 1) return;
     const profile = draftConfig.value.profiles.find((p) => p.id === id);
     if (!profile) return;
+
+    // 尚未保存且未填写 API Key 的新建草稿（例如刚点“+”新建或仅点开厂商模板预览）：
+    // 无持久化数据可损毁，直接从列表移除，避免弹窗确认却删不掉或多余打扰
+    if (isUnsavedDraftProfile(id) && !hasMeaningfulDraftValue(profile.config.apiKey)) {
+      resetStatus();
+      removeUnsavedDraftProfile(id);
+      return;
+    }
 
     deleteConfirm.value = {
       id,
@@ -763,14 +800,21 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
   const confirmDeleteProfile = async () => {
     if (!deleteConfirm.value || actionLoading.value) return;
 
+    const targetId = deleteConfirm.value.id;
+    // 未落盘草稿（如已填 API Key 或刚复制但未点击保存的预设）直接从草稿移除，无需写磁盘
+    if (isUnsavedDraftProfile(targetId)) {
+      resetStatus();
+      removeUnsavedDraftProfile(targetId);
+      return;
+    }
+
     actionLoading.value = true;
     resetStatus();
     try {
-      const targetId = deleteConfirm.value.id;
       const nextConfig = cloneConfig(savedConfig.value);
       const index = nextConfig.profiles.findIndex((p) => p.id === targetId);
       if (index === -1) {
-        deleteConfirm.value = null;
+        removeUnsavedDraftProfile(targetId);
         return;
       }
 

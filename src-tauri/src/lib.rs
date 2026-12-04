@@ -19,6 +19,7 @@ use crate::core::rollback::session_manager::SnapshotManagerRegistry;
 use crate::core::runtime::{SessionManager, SnapshotRegistry, WorkspaceState};
 use crate::infra::background::{BackgroundState, CompactingState};
 use crate::infra::config::config::{load_config, ConfigState};
+use crate::infra::llm::balance::BalanceCacheState;
 use tauri::Manager;
 
 use std::path::PathBuf;
@@ -160,6 +161,7 @@ pub fn run() {
         .manage(CompactingState::default())
         .manage(SubAgentMonitorState::default())
         .manage(ConfigState(std::sync::Arc::new(Mutex::new(load_config()))))
+        .manage(BalanceCacheState::default())
         .manage(WorkspaceState(Mutex::new(None)))
         .manage(SnapshotRegistry(tokio::sync::RwLock::new(
             SnapshotManagerRegistry::new(),
@@ -391,6 +393,8 @@ pub fn run() {
             command::config::get_config,
             command::config::save_config_cmd,
             command::config::get_image_compress_config,
+            command::config::get_profile_balance,
+            command::config::query_draft_balance,
             command::history::get_session_messages,
             command::history::get_session_messages_paged,
             command::checkpoint::list_checkpoints,

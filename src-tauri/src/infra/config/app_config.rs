@@ -254,6 +254,9 @@ pub struct UiPreferences {
     /// 内存微标显示单位："mb"（默认，如 418 MB）/ "percent"（占宿主机总物理内存百分比，如 2.6%）
     #[serde(default = "default_memory_indicator_unit")]
     pub memory_indicator_unit: String,
+    /// 是否全局启用模型平台余额查询与输入栏遥测条展示（默认开启，关闭后停止所有余额查询请求）
+    #[serde(default = "default_true")]
+    pub show_provider_balance: bool,
 }
 
 fn default_font_size() -> i32 {
@@ -405,6 +408,7 @@ impl Default for UiPreferences {
             notification_taskbar_flash: true,
             show_memory_indicator: true,
             memory_indicator_unit: default_memory_indicator_unit(),
+            show_provider_balance: true,
         }
     }
 }

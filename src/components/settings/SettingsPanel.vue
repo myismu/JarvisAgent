@@ -314,6 +314,152 @@
                   </div>
                   <div class="setting-desc">{{ t('settings.profileEditor.apiKeyDesc') }}</div>
                 </div>
+
+                <!-- 平台官方余额：严格遵循设置页“左标题、右控件、下描述”行式秩序，消除框套框 -->
+                <div class="setting-item balance-row">
+                  <div class="balance-row-left">
+                    <span class="balance-row-title">{{ t('settings.profileEditor.balanceTitle') }}</span>
+                    <template v-if="draftBalanceSupported && globalBalanceEnabled && draftBalanceProfileEnabled && editingProfile.config.apiKey.trim()">
+                      <span
+                        v-if="draftBalanceSnapshot?.status === 'ok' && draftBalanceSnapshot.primary"
+                        class="balance-amount"
+                        :class="`level-${draftBalanceLevel}`"
+                      >
+                        {{ formatCurrencyAmount(draftBalanceSnapshot.primary.totalAvailable, draftBalanceSnapshot.primary.currency) }}
+                      </span>
+                      <span
+                        v-if="draftBalanceSnapshot?.status === 'ok' && draftBalanceSnapshot.primary"
+                        class="balance-status-tag"
+                        :class="`is-${draftBalanceLevel}`"
+                      >
+                        {{
+                          draftBalanceLevel === 'depleted'
+                            ? t('balance.statusDepleted')
+                            : draftBalanceLevel === 'low'
+                              ? t('balance.statusLow')
+                              : t('balance.statusNormal')
+                        }}
+                      </span>
+                      <span v-else-if="draftBalanceLoading" class="balance-inline-muted">
+                        {{ t('balance.loading') }}
+                      </span>
+                    </template>
+                  </div>
+
+                  <!-- 右侧操作与单预设独立开关：与上方 320px 控件右基线干净齐平 -->
+                  <div v-if="draftBalanceSupported" class="balance-row-controls">
+                    <template v-if="globalBalanceEnabled && draftBalanceProfileEnabled && editingProfile.config.apiKey.trim()">
+                      <button
+                        v-if="draftBillingUrl"
+                        type="button"
+                        class="balance-ghost-btn"
+                        @click="copyBalanceUrl(draftBillingUrl)"
+                      >
+                        {{ copiedBalanceUrl === draftBillingUrl ? t('common.copied') : t('balance.copyBillingUrl') }}
+                      </button>
+                      <button
+                        type="button"
+                        class="balance-ghost-btn balance-action-btn primary"
+                        :disabled="draftBalanceLoading"
+                        :title="draftBalanceLoading ? t('balance.refreshing') : t('balance.refresh')"
+                        @click="refreshDraftBalance"
+                      >
+                        <svg
+                          class="balance-refresh-icon"
+                          :class="{ spinning: draftBalanceLoading }"
+                          viewBox="0 0 24 24"
+                          width="12"
+                          height="12"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          aria-hidden="true"
+                        >
+                          <polyline points="23 4 23 10 17 10" />
+                          <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+                        </svg>
+                        <span>{{ draftBalanceLoading ? t('balance.refreshing') : t('balance.refresh') }}</span>
+                      </button>
+                      <span class="balance-control-sep" aria-hidden="true"></span>
+                    </template>
+
+                    <label
+                      class="balance-toggle"
+                      :title="t('settings.profileEditor.balanceToggleDesc')"
+                    >
+                      <input
+                        type="checkbox"
+                        :aria-label="t('settings.profileEditor.balanceEnableForProfile')"
+                        :checked="editingProfile.config.balanceQueryEnabled !== false"
+                        @change="editingProfile.config.balanceQueryEnabled = ($event.target as HTMLInputElement).checked"
+                      />
+                      <span class="balance-toggle-slider"></span>
+                    </label>
+                  </div>
+
+                  <!-- 整行次级区（与上方 setting-desc 左基线对齐，平铺明细或状态提示） -->
+                  <div class="setting-desc balance-subline">
+                    <template v-if="!draftBalanceSupported">
+                      <span>{{ t('settings.profileEditor.balanceUnsupported') }}</span>
+                      <button
+                        v-if="matchedProviderPreset?.docsUrl"
+                        type="button"
+                        class="balance-inline-link"
+                        @click="copyBalanceUrl(matchedProviderPreset.docsUrl)"
+                      >
+                        {{ copiedBalanceUrl === matchedProviderPreset.docsUrl ? t('common.copied') : t('settings.profileEditor.balanceCopyConsole') }}
+                      </button>
+                    </template>
+
+                    <template v-else-if="!globalBalanceEnabled">
+                      <span>{{ t('settings.profileEditor.balanceGlobalDisabled') }}</span>
+                      <button
+                        type="button"
+                        class="balance-inline-link"
+                        @click="enableGlobalBalance"
+                      >{{ t('settings.profileEditor.balanceEnableGlobalNow') }}</button>
+                    </template>
+
+                    <template v-else-if="!draftBalanceProfileEnabled">
+                      <span>{{ t('settings.profileEditor.balanceProfileDisabled') }}</span>
+                    </template>
+
+                    <template v-else-if="!editingProfile.config.apiKey.trim()">
+                      <span>{{ t('settings.profileEditor.balanceMissingKey') }}</span>
+                    </template>
+
+                    <template v-else-if="draftBalanceSnapshot?.status === 'ok' && draftBalanceSnapshot.primary">
+                      <span
+                        v-for="(item, idx) in draftBalanceSnapshot.primary.items"
+                        :key="`${item.currency}-${item.kind}`"
+                        class="balance-meta-segment"
+                      >
+                        <span v-if="idx > 0" class="balance-meta-dot" aria-hidden="true">·</span>
+                        <span>{{ balanceItemLabel(item.kind) }}</span>
+                        <span class="balance-meta-num">{{ formatCurrencyAmount(item.amount, item.currency) }}</span>
+                      </span>
+                      <span
+                        v-for="cur in draftBalanceSnapshot.currencies.filter((c) => c.currency !== draftBalanceSnapshot?.primary?.currency)"
+                        :key="cur.currency"
+                        class="balance-meta-segment"
+                      >
+                        <span class="balance-meta-dot" aria-hidden="true">·</span>
+                        <span>{{ cur.currency }}</span>
+                        <span class="balance-meta-num">{{ formatCurrencyAmount(cur.totalAvailable, cur.currency) }}</span>
+                      </span>
+                    </template>
+
+                    <template v-else-if="draftBalanceSnapshot && isBalanceErrorStatus(draftBalanceSnapshot.status)">
+                      <span class="balance-error-inline">{{ draftBalanceErrorText }}</span>
+                    </template>
+
+                    <template v-else-if="!draftBalanceLoading">
+                      <span>{{ t('balance.clickToQuery') }}</span>
+                    </template>
+                  </div>
+                </div>
               </div>
 
               <!-- 模型配置卡片 -->
@@ -528,11 +674,17 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useWindow } from '../../composables/useWindow'
+import { usePreferences } from '../../composables/usePreferences'
+import {
+  formatCurrencyAmount,
+  isBalanceErrorStatus,
+  useDraftProfileBalance,
+} from '../../composables/useProviderBalance'
 import { useProfilesEditor } from '../../composables/settings/useProfilesEditor'
-import type { ProviderPreset } from '../../types'
+import type { BalanceItemKind, ProviderPreset } from '../../types'
 import { extractCommandErrorMessage } from '../../utils/commandError'
 import { resolveProfileBrand } from '../../utils/providerIdentity'
 import ConfirmModal from '../common/ConfirmModal.vue'
@@ -550,6 +702,7 @@ import ModelComboInput from './ModelComboInput.vue'
 
 const { t } = useI18n()
 const { resetWindowStates } = useWindow()
+const uiPrefs = usePreferences()
 
 const apiKeyInputRef = ref<HTMLInputElement | null>(null)
 const baseUrlInputRef = ref<HTMLInputElement | null>(null)
@@ -645,6 +798,83 @@ const handleSelectCustomProvider = async () => {
   await nextTick()
   baseUrlInputRef.value?.focus()
 }
+
+// ── 当前编辑预设的官方平台余额查看（受全局总开关 + 单预设开关共同控制） ──
+const globalBalanceEnabled = computed(() => uiPrefs.showProviderBalance)
+const isPresetsTabActive = computed(() => props.modelValue && activeTab.value === 'presets')
+
+const {
+  snapshot: draftBalanceSnapshot,
+  loading: draftBalanceLoading,
+  matchedBalanceTarget: draftBalanceTarget,
+  isSupported: draftBalanceSupported,
+  profileEnabled: draftBalanceProfileEnabled,
+  balanceLevel: draftBalanceLevel,
+  refreshNow: refreshDraftBalance,
+} = useDraftProfileBalance({
+  editingProfile,
+  presets: providerPresets,
+  globalEnabled: globalBalanceEnabled,
+  active: isPresetsTabActive,
+})
+
+const draftBillingUrl = computed(
+  () => draftBalanceSnapshot.value?.billingUrl || draftBalanceTarget.value?.capability.billingUrl || '',
+)
+
+const draftBalanceErrorText = computed(() => {
+  const snap = draftBalanceSnapshot.value
+  if (!snap) return ''
+  if (snap.status === 'auth_error') return t('balance.errorAuth')
+  if (snap.status === 'rate_limited') return t('balance.errorRateLimited')
+  if (snap.status === 'parse_error') return t('balance.errorParse')
+  return snap.errorMessage || t('balance.errorNetwork')
+})
+
+const balanceItemLabel = (kind: BalanceItemKind): string => {
+  switch (kind) {
+    case 'cash':
+      return t('balance.itemCash')
+    case 'granted':
+      return t('balance.itemGranted')
+    case 'voucher':
+      return t('balance.itemVoucher')
+    case 'frozen':
+      return t('balance.itemFrozen')
+    case 'credit_available':
+      return t('balance.itemCreditAvailable')
+    default:
+      return kind
+  }
+}
+
+const enableGlobalBalance = () => {
+  uiPrefs.setShowProviderBalance(true)
+}
+
+const copiedBalanceUrl = ref('')
+let copyBalanceUrlTimer: ReturnType<typeof setTimeout> | null = null
+
+const copyBalanceUrl = async (url: string) => {
+  if (!url) return
+  try {
+    await navigator.clipboard.writeText(url)
+    copiedBalanceUrl.value = url
+    if (copyBalanceUrlTimer) clearTimeout(copyBalanceUrlTimer)
+    copyBalanceUrlTimer = setTimeout(() => {
+      copiedBalanceUrl.value = ''
+    }, 1800)
+  } catch {
+    // 忽略剪贴板权限异常
+  }
+}
+
+onBeforeUnmount(() => {
+  if (copyBalanceUrlTimer) {
+    clearTimeout(copyBalanceUrlTimer)
+    copyBalanceUrlTimer = null
+  }
+})
 
 const resetDefaultWindows = async () => {
   if (actionLoading.value) return
@@ -1478,6 +1708,220 @@ body.dark-mode .model-status-hint.hint-deprecated { color: #fbbf24; }
 .icon-btn:hover {
   background: var(--glass-bg-light);
   color: var(--text-main);
+}
+
+/* ── 平台余额行式排版（严格对齐设置页“左标题、右控件、下描述”视觉秩序） ── */
+.balance-row {
+  justify-content: space-between;
+}
+
+.balance-row-left {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.balance-row-title {
+  font-size: 0.8667rem;
+  font-weight: 500;
+  color: var(--text-main);
+}
+
+.balance-amount {
+  font-variant-numeric: tabular-nums;
+  font-size: 0.94rem;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--text-main);
+}
+
+.balance-amount.level-normal {
+  color: var(--accent-green);
+}
+
+.balance-amount.level-low {
+  color: var(--text-warning);
+}
+
+.balance-amount.level-depleted {
+  color: var(--accent-red);
+}
+
+.balance-status-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 500;
+}
+
+.balance-status-tag.is-normal {
+  background: color-mix(in srgb, var(--accent-green) 12%, transparent);
+  color: var(--accent-green);
+}
+
+.balance-status-tag.is-low {
+  background: var(--surface-warning);
+  color: var(--text-warning);
+}
+
+.balance-status-tag.is-depleted {
+  background: color-mix(in srgb, var(--accent-red) 12%, transparent);
+  color: var(--accent-red);
+}
+
+.balance-inline-muted {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.balance-row-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.balance-ghost-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 0.76rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.balance-ghost-btn:hover:not(:disabled) {
+  background: var(--surface-1);
+  border-color: var(--glass-border-subtle);
+  color: var(--text-main);
+}
+
+.balance-ghost-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.balance-control-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--glass-border);
+  margin: 0 2px;
+}
+
+.balance-toggle {
+  position: relative;
+  display: inline-block;
+  flex: 0 0 36px !important;
+  width: 36px;
+  height: 20px;
+  cursor: pointer;
+}
+
+.balance-toggle input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.balance-toggle-slider {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--glass-border);
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+.balance-toggle-slider::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--surface-strong);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  transition: transform var(--transition-fast);
+}
+
+.balance-toggle input:checked + .balance-toggle-slider {
+  background: var(--sel-fill);
+  border-color: transparent;
+}
+
+.balance-toggle input:checked + .balance-toggle-slider::before {
+  transform: translateX(16px);
+}
+
+.balance-refresh-icon.spinning {
+  animation: balanceSpin 0.85s linear infinite;
+}
+
+@keyframes balanceSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.balance-subline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  line-height: 1.5;
+}
+
+.balance-meta-segment {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.balance-meta-dot {
+  opacity: 0.4;
+  margin-right: 1px;
+}
+
+.balance-meta-num {
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  color: var(--text-soft);
+}
+
+.balance-error-inline {
+  color: var(--accent-red);
+}
+
+.balance-inline-link {
+  border: none;
+  background: transparent;
+  padding: 0;
+  margin-left: 2px;
+  color: var(--accent-blue);
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.balance-inline-link:hover {
+  text-decoration: underline;
 }
 </style>
 
