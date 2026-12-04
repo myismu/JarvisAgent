@@ -20,6 +20,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { useI18n } from "vue-i18n";
 import type { ProfileMenuRowMeta } from "../../composables/input/useProfileSwitcher";
 import type { ModelProfile } from "../../types";
+import { resolveProfileBrand } from "../../utils/providerIdentity";
+import ProviderAvatar from "../common/ProviderAvatar.vue";
 
 interface ContextWindowOption {
   value: number | null;
@@ -67,10 +69,13 @@ const lastHoveredItemEl = ref<HTMLElement | null>(null);
 /** 当前悬停展开说明浮层的图标标识（使用自定义浮层取代 WebView2 下延迟或不显示的原生 title） */
 const activeInfoTip = ref<"effort" | "context" | null>(null);
 
-const activeProfileName = computed(() => {
-  const active = props.profiles.find((p) => p.id === props.activeProfileId);
-  return active?.name || t("input.selectModel");
-});
+const activeProfile = computed(
+  () => props.profiles.find((p) => p.id === props.activeProfileId) ?? null,
+);
+
+const activeProfileName = computed(
+  () => activeProfile.value?.name || t("input.selectModel"),
+);
 
 const isEffortControlDisabled = computed(
   () => props.isHoveredActiveProfile && !props.isThinkingActive && !props.isThinkingForced,
@@ -190,6 +195,12 @@ defineExpose({
       aria-haspopup="menu"
       @click="emit('toggle')"
     >
+      <ProviderAvatar
+        v-if="activeProfile"
+        class="trigger-avatar"
+        :brand="resolveProfileBrand(activeProfile)"
+        :size="14"
+      />
       <span class="trigger-name">{{ activeProfileName }}</span>
       <span v-if="activeBadge" class="trigger-sub">{{ activeBadge }}</span>
       <svg
@@ -236,6 +247,11 @@ defineExpose({
             @click="handleRowClick(profile.id)"
           >
             <span class="model-row-main">
+              <ProviderAvatar
+                class="model-row-avatar"
+                :brand="resolveProfileBrand(profile)"
+                :size="15"
+              />
               <span class="model-row-name">{{ profile.name }}</span>
               <span
                 v-if="getProfileRowMeta(profile).secondaryText"

@@ -1,3 +1,18 @@
+<!--
+# SettingsPanel.vue — 系统设置主弹窗（含模型预设管理与主流厂商快捷建档）
+
+聚合常规设置、外观、模型预设、提示词、工具、语言服务、账号与关于八大页签；
+模型预设页接入后端主流厂商预设模板与模型注册表，支持一键从厂商模板新建预设、
+协议切换自动联动官方 Base URL 以及组合框快选在售模型。
+
+## Key Exports
+- `SettingsTabId`: 设置弹窗支持直达的页签枚举类型
+- 默认导出组件：系统设置弹窗（`v-model` 控制显隐，支持 `initialTab` 直达）
+
+## Dependencies
+- Internal: `@/composables/settings/useProfilesEditor`, `./ProviderPresetPickerModal.vue`, `./ModelComboInput.vue`
+- External: `vue`, `vue-i18n`
+-->
 <template>
   <div v-if="modelValue" class="settings-overlay" @click.self="close">
     <div class="settings-modal">
@@ -120,9 +135,9 @@
             <div class="sidebar-divider"></div>
             <div class="sidebar-section-header">
               <span>{{ t('settings.profiles.section') }}</span>
-              <button class="add-btn" @click="addProfile" :title="t('settings.profiles.add')">+</button>
+              <button class="add-btn" @click="openPresetPicker" :title="t('settings.profiles.add')">+</button>
             </div>
-            <div class="profile-list">
+            <div class="profile-list" :class="{ 'is-sorting': isSorting }">
               <div
                 v-for="(profile, index) in draftConfig.profiles"
                 :key="profile.id"
@@ -130,14 +145,30 @@
                 :class="{
                   'active': selectedProfileId === profile.id,
                   'is-running': draftConfig.activeProfileId === profile.id,
-                  'drag-over': dragIndex !== null && dragOverIndex === index && dragIndex !== index,
+                  'can-drag': draftConfig.profiles.length > 1,
                   'dragging': dragIndex === index && dragMoved
                 }"
-                :style="dragIndex === index && dragMoved ? { transform: `translateY(${dragOffsetY}px)`, zIndex: 10 } : {}"
-                @mousedown="onMouseDown($event, index)"
-                @mousemove="onMouseMove($event)"
-                @mouseup="onMouseUp($event, index)"
+                :style="getProfileItemStyle(index)"
+                @pointerdown="onProfilePointerDown($event, index)"
               >
+                <span
+                  v-if="draftConfig.profiles.length > 1"
+                  class="drag-grip"
+                  aria-hidden="true"
+                >
+                  <svg viewBox="0 0 10 14" width="10" height="14" fill="currentColor">
+                    <circle cx="3" cy="3" r="1.15" />
+                    <circle cx="7" cy="3" r="1.15" />
+                    <circle cx="3" cy="7" r="1.15" />
+                    <circle cx="7" cy="7" r="1.15" />
+                    <circle cx="3" cy="11" r="1.15" />
+                    <circle cx="7" cy="11" r="1.15" />
+                  </svg>
+                </span>
+                <ProviderAvatar
+                  :brand="resolveProfileBrand(profile, providerPresets, modelRegistry)"
+                  :size="16"
+                />
                 <span class="profile-name">{{ profile.name }}</span>
                 <div class="profile-actions">
                   <button
@@ -205,6 +236,15 @@
 
             <!-- 预设编辑页 -->
             <div v-else-if="activeTab === 'presets' && editingProfile" class="tab-content">
+              <!-- 顶部 5×2 厂商头像宫格平铺直选卡片 -->
+              <ProviderPresetGrid
+                v-if="providerPresets.length > 0"
+                :presets="providerPresets"
+                :matched-preset="matchedProviderPreset"
+                @select-preset="applyProviderPreset"
+                @select-custom="handleSelectCustomProvider"
+              />
+
               <!-- 基本信息卡片 -->
               <div class="setting-card">
                 <div class="card-header">
@@ -225,20 +265,28 @@
                 </div>
                 <div class="setting-item">
                   <label>{{ t('settings.profileEditor.apiFormat') }}</label>
-                  <select v-model="editingProfile.config.apiFormat" class="format-select">
+                  <select
+                    :value="editingProfile.config.apiFormat"
+                    class="format-select"
+                    @change="onApiFormatChange(($event.target as HTMLSelectElement).value)"
+                  >
                     <option value="anthropic">{{ t('settings.profileEditor.anthropicNative') }}</option>
                     <option value="openai">{{ t('settings.profileEditor.openaiCompatible') }}</option>
                   </select>
                 </div>
                 <div class="setting-item">
                   <label>Base URL</label>
-                  <input type="text" v-model="editingProfile.config.baseUrl" placeholder="https://..." />
+                  <input ref="baseUrlInputRef" type="text" v-model="editingProfile.config.baseUrl" placeholder="https://..." />
+                  <div v-if="matchedEndpointNote" class="setting-desc endpoint-note-hint">
+                    {{ matchedEndpointNote }}
+                  </div>
                 </div>
                 <div class="setting-item">
                   <label>API Key</label>
                   <!-- 明文切换按钮常驻：保存后也能随时核对（以前只有输入时能看到自己刚敲的内容） -->
                   <div class="input-with-toggle">
                     <input
+                      ref="apiKeyInputRef"
                       :type="showApiKey ? 'text' : 'password'"
                       v-model="editingProfile.config.apiKey"
                       placeholder="sk-..."
@@ -276,27 +324,31 @@
                 </div>
                 <div class="setting-item">
                   <label>{{ t('settings.profileEditor.mainModel') }}</label>
-                  <input
-                    type="text"
+                  <ModelComboInput
                     v-model="editingProfile.config.mainModel"
-                    placeholder="claude-3-5-sonnet-..."
+                    :models="modelRegistry"
+                    :preferred-provider="matchedProviderPreset?.registryProvider ?? null"
+                    placeholder="deepseek-flash"
                     @input="onMainModelInput"
+                    @select="queryMainModelCapsNow($event.id)"
                   />
-                  <!-- 能力徽章 -->
-                  <div class="capability-badges" v-if="mainModelCaps !== null">
-                    <span
-                      v-if="editingMainStatus"
-                      class="badge"
-                      :class="statusBadgeClass(editingMainStatus)"
-                    >{{ statusLabel(editingMainStatus) }}</span>
-                    <span class="badge" :class="mainModelCaps ? 'badge-ok' : 'badge-none'">
-                      <span>{{ mainModelCaps ? t('settings.profileEditor.recognized') : t('settings.profileEditor.unknownModel') }}</span>
-                    </span>
-                    <template v-if="mainModelCaps">
-                      <span v-if="mainModelCaps.thinking" class="badge badge-think">{{ t('settings.profileEditor.thinking') }}</span>
-                      <span v-if="mainModelCaps.vision" class="badge badge-ok">{{ t('settings.profileEditor.vision') }}</span>
-                      <span v-if="mainModelCaps.maxContextTokens" class="badge badge-info">{{ t('settings.profileEditor.contextTokens', { count: formatTokenCompact(mainModelCaps.maxContextTokens) }) }}</span>
-                      <span class="badge badge-info">{{ t('settings.profileEditor.outputTokens', { count: formatTokenCompact(mainModelCaps.maxTokens) }) }}</span>
+                  <!-- 能力徽章：固定常驻单行最小高度槽位（main-model-badges），空输入与防抖切换时下方控件零位移 -->
+                  <div class="capability-badges main-model-badges" aria-live="polite">
+                    <template v-if="mainModelCaps !== undefined">
+                      <span
+                        v-if="editingMainStatus"
+                        class="badge"
+                        :class="statusBadgeClass(editingMainStatus)"
+                      >{{ statusLabel(editingMainStatus) }}</span>
+                      <span v-if="!mainModelCaps" class="badge badge-none">
+                        {{ t('settings.profileEditor.unknownModel') }}
+                      </span>
+                      <template v-else>
+                        <span v-if="mainModelCaps.thinking" class="badge badge-think">{{ t('settings.profileEditor.thinking') }}</span>
+                        <span v-if="mainModelCaps.vision" class="badge badge-ok">{{ t('settings.profileEditor.vision') }}</span>
+                        <span v-if="mainModelCaps.maxContextTokens" class="badge badge-info">{{ t('settings.profileEditor.contextTokens', { count: formatTokenCompact(mainModelCaps.maxContextTokens) }) }}</span>
+                        <span class="badge badge-info">{{ t('settings.profileEditor.outputTokens', { count: formatTokenCompact(mainModelCaps.maxTokens) }) }}</span>
+                      </template>
                     </template>
                   </div>
                   <!-- 生命周期提示：退役=红色阻断，即将下线=黄色告警，未能验证/旧名=中性说明 -->
@@ -305,7 +357,8 @@
                     class="setting-desc model-status-hint"
                     :class="'hint-' + editingMainStatus"
                   >{{ statusHint(editingMainStatus) }}</div>
-                  <div class="setting-item" v-if="mainModelCaps !== null">
+                  <!-- 输出上限始终常驻渲染，不随模型探测拆装导致卡片上下跳动 -->
+                  <div class="setting-item">
                     <label>{{ t('settings.profileEditor.maxTokensLabel') }}</label>
                     <select
                       :value="editingProfile.config.maxTokens ?? ''"
@@ -327,7 +380,12 @@
                 </div>
                 <div class="setting-item">
                   <label>{{ t('settings.profileEditor.utilityModel') }}</label>
-                  <input type="text" v-model="editingProfile.config.utilityModel" placeholder="claude-3-5-haiku-..." />
+                  <ModelComboInput
+                    v-model="editingProfile.config.utilityModel"
+                    :models="modelRegistry"
+                    :preferred-provider="matchedProviderPreset?.registryProvider ?? null"
+                    placeholder="deepseek-flash"
+                  />
                   <!-- 工具代理模型同样受退役拦截约束（徽章紧跟输入框，与主模型版式一致） -->
                   <div class="capability-badges" v-if="editingUtilityStatus">
                     <span class="badge" :class="statusBadgeClass(editingUtilityStatus)">{{ statusLabel(editingUtilityStatus) }}</span>
@@ -445,6 +503,15 @@
       </div>
     </div>
 
+    <ProviderPresetPickerModal
+      :open="showPresetPicker"
+      :presets="providerPresets"
+      :models="modelRegistry"
+      @close="closePresetPicker"
+      @select-preset="handleSelectProviderPreset"
+      @create-blank="addProfile"
+    />
+
     <ConfirmModal
       :open="!!deleteConfirm"
       :title="deleteConfirm?.title || ''"
@@ -461,12 +528,15 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useWindow } from '../../composables/useWindow'
 import { useProfilesEditor } from '../../composables/settings/useProfilesEditor'
+import type { ProviderPreset } from '../../types'
 import { extractCommandErrorMessage } from '../../utils/commandError'
+import { resolveProfileBrand } from '../../utils/providerIdentity'
 import ConfirmModal from '../common/ConfirmModal.vue'
+import ProviderAvatar from '../common/ProviderAvatar.vue'
 import GeneralTab from './GeneralTab.vue'
 import AppearanceTab from './AppearanceTab.vue'
 import PromptsTab from './PromptsTab.vue'
@@ -474,9 +544,15 @@ import ToolsPanel from './ToolsPanel.vue'
 import LspTab from './LspTab.vue'
 import AccountTab from './AccountTab.vue'
 import AboutTab from './AboutTab.vue'
+import ProviderPresetGrid from './ProviderPresetGrid.vue'
+import ProviderPresetPickerModal from './ProviderPresetPickerModal.vue'
+import ModelComboInput from './ModelComboInput.vue'
 
 const { t } = useI18n()
 const { resetWindowStates } = useWindow()
+
+const apiKeyInputRef = ref<HTMLInputElement | null>(null)
+const baseUrlInputRef = ref<HTMLInputElement | null>(null)
 
 export type SettingsTabId = 'general' | 'appearance' | 'presets' | 'prompts' | 'tools' | 'lsp' | 'account' | 'about'
 
@@ -506,6 +582,9 @@ const {
   selectedProfileId,
   showAdvanced,
   showApiKey,
+  showPresetPicker,
+  providerPresets,
+  modelRegistry,
   isSaving,
   actionLoading,
   statusMsg,
@@ -513,6 +592,8 @@ const {
   isSuccess,
   deleteConfirm,
   editingProfile,
+  matchedProviderPreset,
+  matchedEndpointNote,
   mainModelCaps,
   samplingParamsSupported,
   thinkingEffortOptions,
@@ -523,9 +604,8 @@ const {
   editingMainStatus,
   editingUtilityStatus,
   dragIndex,
-  dragOverIndex,
-  dragOffsetY,
   dragMoved,
+  isSorting,
   statusBadgeClass,
   statusLabel,
   statusHint,
@@ -533,11 +613,17 @@ const {
   setErrorStatus,
   setSuccessStatus,
   onMainModelInput,
+  queryMainModelCapsNow,
+  openPresetPicker,
+  closePresetPicker,
   addProfile,
+  addProfileFromPreset,
+  applyProviderPreset,
+  switchToCustomProvider,
+  onApiFormatChange,
   copyProfile,
-  onMouseDown,
-  onMouseMove,
-  onMouseUp,
+  onProfilePointerDown,
+  getProfileItemStyle,
   requestDeleteProfile,
   confirmDeleteProfile,
   close,
@@ -547,6 +633,18 @@ const {
   activeTab,
   onClose: () => emit('update:modelValue', false),
 })
+
+const handleSelectProviderPreset = async (preset: ProviderPreset, preferredFormat?: string) => {
+  addProfileFromPreset(preset, preferredFormat)
+  await nextTick()
+  apiKeyInputRef.value?.focus()
+}
+
+const handleSelectCustomProvider = async () => {
+  switchToCustomProvider()
+  await nextTick()
+  baseUrlInputRef.value?.focus()
+}
 
 const resetDefaultWindows = async () => {
   if (actionLoading.value) return
@@ -727,21 +825,58 @@ const resetDefaultWindows = async () => {
 .profile-list {
   flex: 1;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 4px 12px 12px;
 }
 
 .profile-item {
-  padding: 8px 10px 8px 12px;
+  position: relative;
+  padding: 7px 10px 7px 6px;
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
   cursor: pointer;
   margin-bottom: 2px;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 8px;
-  transition: all var(--transition-fast);
+  gap: 6px;
+  /* 刻意只过渡颜色类属性，绝不用 transition: all，避免拖拽位移被强行拖慢 */
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
   color: var(--text-muted);
   font-size: 0.8667rem;
+  touch-action: none;
+}
+
+.profile-item.can-drag {
+  cursor: grab;
+}
+
+.profile-item:not(.can-drag) {
+  padding-left: 12px;
+}
+
+.drag-grip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 10px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--text-faint);
+  opacity: 0;
+  transition: opacity var(--transition-fast), color var(--transition-fast);
+}
+
+.profile-item:hover .drag-grip {
+  opacity: 0.55;
+}
+
+.profile-item.dragging .drag-grip {
+  opacity: 0.9;
+  color: var(--text-soft);
 }
 
 .profile-item:hover {
@@ -751,7 +886,7 @@ const resetDefaultWindows = async () => {
 
 .profile-item.active {
   background: var(--bg-panel);
-  border: 1px solid var(--glass-border-subtle);
+  border-color: var(--glass-border-subtle);
   color: var(--text-main);
   font-weight: 600;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
@@ -783,10 +918,34 @@ const resetDefaultWindows = async () => {
 .copy-btn:hover { color: var(--text-main); }
 .delete-btn:hover { color: var(--accent-red); }
 
-.profile-item { cursor: grab; }
-.profile-item.dragging { opacity: 0.5; cursor: grabbing; }
-.profile-item.drag-over {
-  border-top: 2px solid var(--text-main);
+/* 拖拽排序态：
+   - 被拖拽项零延迟跟手（关闭 transition，实心微浮起阴影，不再发虚）
+   - 兄弟项平滑 160ms 让位并关闭 pointer-events 防止 hover 灰底与按钮闪烁 */
+.profile-list.is-sorting {
+  user-select: none;
+}
+
+.profile-list.is-sorting .profile-item:not(.dragging) {
+  transition: transform 160ms cubic-bezier(0.2, 0, 0, 1);
+  will-change: transform;
+  pointer-events: none;
+}
+
+.profile-item.dragging {
+  transition: none !important;
+  will-change: transform;
+  cursor: grabbing;
+  background: var(--bg-panel);
+  border-color: var(--border-strong);
+  color: var(--text-main);
+  box-shadow: var(--shadow-md);
+  opacity: 1;
+}
+
+.profile-item.dragging .copy-btn,
+.profile-item.dragging .delete-btn {
+  opacity: 0;
+  pointer-events: none;
 }
 
 /* 内容区域样式：微浅灰底托起纯白圆角分组卡片（macOS / Linear 设置页层级） */
@@ -1125,6 +1284,10 @@ const resetDefaultWindows = async () => {
   line-height: 1.5;
 }
 
+.endpoint-note-hint {
+  color: var(--text-soft);
+}
+
 /* 高级参数折叠 */
 .advanced-toggle {
   display: flex;
@@ -1176,11 +1339,20 @@ const resetDefaultWindows = async () => {
 .capability-badges {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
   margin-top: 4px;
 }
 
+/* 主模型能力徽章保留单行固定最小高度，空输入或查询切换时下方控件 0px 位移 */
+.capability-badges.main-model-badges {
+  min-height: 24px;
+}
+
 .badge {
+  display: inline-flex;
+  align-items: center;
+  line-height: 1.4;
   padding: 2px 8px;
   border-radius: 4px;
   font-size: 0.7333rem;

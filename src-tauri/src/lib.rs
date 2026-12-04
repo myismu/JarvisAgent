@@ -439,6 +439,7 @@ pub fn run() {
             command::merge::merge_get_conflicts,
             infra::llm::registry::get_model_capabilities,
             infra::llm::registry::list_model_registry,
+            infra::llm::registry::list_provider_presets,
             command::skill::list_skills,
             command::skill::get_skill_detail,
             command::tool::list_tools,

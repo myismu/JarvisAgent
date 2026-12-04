@@ -4,7 +4,7 @@
  * 封装模型配置预设、模型能力查询、Shell 执行方言、UI 偏好与自定义窗口状态的强类型 IPC。
  *
  * ## Key Exports
- * - 模型配置：`getConfig` / `saveConfig` / `getImageCompressConfig` / `getModelCapabilities` / `listModelRegistry`
+ * - 模型配置：`getConfig` / `saveConfig` / `getImageCompressConfig` / `getModelCapabilities` / `listModelRegistry` / `listProviderPresets`
  * - Shell 方言：`getShellSettings` / `saveShellSettings`
  * - UI 偏好与窗口状态：`getUiPreferences` / `saveUiPreferences` / `getCustomWindowState` / `saveCustomWindowState` / `clearCustomWindowStates`
  *
@@ -22,6 +22,7 @@ export const getImageCompressConfig = () => invokeTyped("get_image_compress_conf
 export const getModelCapabilities = (modelId: string) =>
   invokeTyped("get_model_capabilities", { modelId });
 export const listModelRegistry = () => invokeTyped("list_model_registry");
+export const listProviderPresets = () => invokeTyped("list_provider_presets");
 
 export const getShellSettings = () => invokeTyped("get_shell_settings");
 export const saveShellSettings = (settings: ShellSettings) =>

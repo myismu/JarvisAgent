@@ -92,6 +92,7 @@ import type {
   MergeResult,
   ModelCapabilities,
   ModelRegistryEntry,
+  ProviderPreset,
   PagedSessionMessages,
   Patch,
   PermissionStateView,
@@ -303,6 +304,7 @@ export interface CommandMap {
   get_image_compress_config: { args: undefined; result: ImageCompressConfig };
   get_model_capabilities: { args: { modelId: string }; result: ModelCapabilities | null };
   list_model_registry: { args: undefined; result: ModelRegistryEntry[] };
+  list_provider_presets: { args: undefined; result: ProviderPreset[] };
   get_shell_settings: { args: undefined; result: ShellResolution };
   save_shell_settings: { args: { settings: ShellSettings }; result: ShellResolution };
   get_custom_window_state: { args: { label: string }; result: CustomWindowState | null };

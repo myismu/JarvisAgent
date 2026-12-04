@@ -91,7 +91,9 @@ use crate::infra::config::app_config::{
     CustomWindowState, LspLanguageOverride, LspSettings, ThemeColorConfig, UiPreferences,
 };
 use crate::infra::config::config::{AgentConfig, AppConfig, ModelProfile};
-use crate::infra::llm::registry::{ModelCapabilities, ModelRegistryEntry};
+use crate::infra::llm::registry::{
+    ModelCapabilities, ModelRegistryEntry, ProviderEndpoint, ProviderPreset,
+};
 use crate::infra::shell_dialect::{ShellMode, ShellResolution, ShellSettings};
 use crate::infra::types::error::{CommandError, ErrorCode};
 use crate::infra::types::events::{
@@ -146,6 +148,8 @@ fn render_contracts_ts() -> String {
         SkillDetail::decl(),
         ModelCapabilities::decl(),
         ModelRegistryEntry::decl(),
+        ProviderEndpoint::decl(),
+        ProviderPreset::decl(),
         // 权限状态与决议契约（command/permission.rs）
         ResolvePermissionResult::decl(),
         PendingPermissionItem::decl(),

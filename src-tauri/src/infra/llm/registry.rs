@@ -1,6 +1,17 @@
-// --- 模型能力注册表 ---
-// 从 model_registry.json 编译时内嵌，提供模型能力查询接口。
-// 使用 include_str!() 宏确保数据随二进制一起打包，无需运行时外部文件。
+//! # registry.rs — 模型能力注册表与主流厂商预设目录
+//!
+//! 从 `model_registry.json` 与 `provider_presets.json` 编译时内嵌数据，提供模型能力查询、
+//! 思考参数决策以及主流厂商预设模板加载，确保前后端单一真相源且无运行时外部文件依赖。
+//!
+//! ## Key Exports
+//! - `ModelCapabilities` / `ModelRegistryEntry`: 模型能力与注册表条目 DTO
+//! - `ProviderEndpoint` / `ProviderPreset`: 厂商协议端点与预设模板 DTO
+//! - `load_registry()` / `query_capabilities()` / `list_model_registry()`: 模型注册表查询与命令
+//! - `load_provider_presets()` / `list_provider_presets()`: 厂商预设模板加载与命令
+//! - `plan_anthropic_thinking()` / `apply_thinking_for_model()`: 思考参数统一决策口
+//!
+//! ## Constraints
+//! - `provider_presets.json` 中所有推荐模型必须在 `model_registry.json` 中存在且为 `active` 状态（由单元测试强制守门）
 
 use serde::{Deserialize, Serialize};
 
@@ -128,8 +139,71 @@ struct RegistryRoot {
     models: Vec<ModelRegistryEntry>,
 }
 
+/// 厂商在单个 API 协议下的官方端点定义
+#[derive(Serialize, Deserialize, Debug, Clone, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct ProviderEndpoint {
+    /// 协议格式："openai" 或 "anthropic"
+    pub api_format: String,
+    /// 官方默认 Base URL（不带尾部斜杠，发请求时由 `normalize_endpoint_url` 补齐路径）
+    pub base_url: String,
+    /// 端点补充说明（中文，可选）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub note: Option<String>,
+    /// 端点补充说明（英文，可选）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub note_en: Option<String>,
+}
+
+/// 主流厂商模型预设模板（与 `model_registry.json` 同源联动）
+#[derive(Serialize, Deserialize, Debug, Clone, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct ProviderPreset {
+    /// 预设唯一标识（如 "deepseek"、"moonshot"、"zhipu"）
+    pub id: String,
+    /// 对应 `model_registry.json` 中的 `provider` 字段，用于动态筛选该厂商在售模型
+    pub registry_provider: String,
+    /// 区域分组："cn"（中国厂商）或 "global"（海外厂商）
+    pub region: String,
+    /// 厂商中文名称
+    pub name: String,
+    /// 厂商英文名称
+    pub name_en: String,
+    /// 新建配置预设时的默认中文名称
+    pub default_profile_name: String,
+    /// 新建配置预设时的默认英文名称
+    pub default_profile_name_en: String,
+    /// 厂商简短说明（中文）
+    pub description: String,
+    /// 厂商简短说明（英文）
+    pub description_en: String,
+    /// 推荐默认协议格式："openai" 或 "anthropic"
+    pub default_api_format: String,
+    /// 该厂商官方支持的协议端点列表（支持双协议的厂商含 openai 与 anthropic 两项）
+    pub endpoints: Vec<ProviderEndpoint>,
+    /// 推荐默认对话主模型 ID（必须在注册表中存在且状态为 active）
+    pub recommended_main_model: String,
+    /// 推荐默认工具代理模型 ID（必须在注册表中存在且状态为 active）
+    pub recommended_utility_model: String,
+    /// 官方控制台 / API Key 申请入口链接
+    pub docs_url: String,
+}
+
+/// 厂商预设根结构
+#[derive(Deserialize, Debug)]
+struct ProviderPresetsRoot {
+    presets: Vec<ProviderPreset>,
+}
+
 /// 编译时内嵌注册表 JSON，确保打包后无需外部文件
 const REGISTRY_JSON: &str = include_str!("../../../model_registry.json");
+
+/// 编译时内嵌主流厂商预设 JSON，确保与模型注册表随二进制同步发布
+const PROVIDER_PRESETS_JSON: &str = include_str!("../../../provider_presets.json");
 
 /// 加载全量注册表列表
 pub fn load_registry() -> Vec<ModelRegistryEntry> {
@@ -138,6 +212,17 @@ pub fn load_registry() -> Vec<ModelRegistryEntry> {
         Err(e) => {
             // 编译时内嵌，理论上不会失败；若失败则说明 JSON 格式错误
             eprintln!("[Registry] 解析 model_registry.json 失败: {}", e);
+            vec![]
+        }
+    }
+}
+
+/// 加载全量厂商预设模板列表
+pub fn load_provider_presets() -> Vec<ProviderPreset> {
+    match serde_json::from_str::<ProviderPresetsRoot>(PROVIDER_PRESETS_JSON) {
+        Ok(root) => root.presets,
+        Err(e) => {
+            eprintln!("[Registry] 解析 provider_presets.json 失败: {}", e);
             vec![]
         }
     }
@@ -551,6 +636,12 @@ pub fn apply_utility_thinking_for_openai(
 #[tauri::command]
 pub fn list_model_registry() -> Vec<ModelRegistryEntry> {
     load_registry()
+}
+
+/// Tauri 命令：返回内置主流厂商预设模板列表（用于设置页快捷建档与协议端点联动）
+#[tauri::command]
+pub fn list_provider_presets() -> Vec<ProviderPreset> {
+    load_provider_presets()
 }
 
 #[cfg(test)]
@@ -1210,6 +1301,133 @@ mod status_tests {
                 m.id,
                 status
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod provider_preset_tests {
+    //! 守门测试：锁住 `provider_presets.json` 与 `model_registry.json` 的零漂移一致性。
+    //!
+    //! 每次更新 `model_registry.json`（如某模型下线变为 retired/deprecated）时，
+    //! 若厂商预设仍指向该模型，本测试会直接红灯提醒同步更新预设，杜绝“开箱即报错”。
+
+    use super::*;
+    use crate::infra::config::config::normalize_endpoint_url;
+    use crate::infra::llm::api_format::ApiFormat;
+    use std::collections::HashSet;
+
+    #[test]
+    fn provider_presets_parse_and_cover_all_nine_chinese_vendors() {
+        let presets = load_provider_presets();
+        assert_eq!(presets.len(), 9, "应覆盖全部 9 家中国主流模型厂商");
+
+        let mut ids = HashSet::new();
+        for preset in &presets {
+            assert!(
+                ids.insert(preset.id.as_str()),
+                "厂商预设 ID 重复: {}",
+                preset.id
+            );
+            assert_eq!(preset.region, "cn", "当前首批厂商应全部归属 cn 区域");
+            assert!(!preset.name.trim().is_empty());
+            assert!(!preset.name_en.trim().is_empty());
+            assert!(!preset.default_profile_name.trim().is_empty());
+            assert!(!preset.default_profile_name_en.trim().is_empty());
+            assert!(!preset.docs_url.trim().is_empty());
+            assert!(
+                !preset.endpoints.is_empty(),
+                "厂商「{}」至少需要提供一个官方端点",
+                preset.id
+            );
+            assert!(
+                preset
+                    .endpoints
+                    .iter()
+                    .any(|ep| ep.api_format == preset.default_api_format),
+                "厂商「{}」的 defaultApiFormat={} 必须在 endpoints 中存在",
+                preset.id,
+                preset.default_api_format
+            );
+        }
+    }
+
+    #[test]
+    fn recommended_models_exist_in_registry_and_are_active() {
+        let models = load_registry();
+        let presets = load_provider_presets();
+
+        for preset in &presets {
+            let provider_active_models: Vec<&ModelRegistryEntry> = models
+                .iter()
+                .filter(|m| {
+                    m.provider == preset.registry_provider && m.capabilities.status == "active"
+                })
+                .collect();
+            assert!(
+                !provider_active_models.is_empty(),
+                "厂商预设「{}」关联的 provider={} 在注册表中没有任何在售模型",
+                preset.id,
+                preset.registry_provider
+            );
+
+            for (field, model_id) in [
+                ("recommendedMainModel", &preset.recommended_main_model),
+                ("recommendedUtilityModel", &preset.recommended_utility_model),
+            ] {
+                let entry = models
+                    .iter()
+                    .find(|m| m.id == *model_id)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "厂商预设「{}」的 {}={} 不存在于 model_registry.json",
+                            preset.id, field, model_id
+                        )
+                    });
+                assert_eq!(
+                    entry.provider, preset.registry_provider,
+                    "厂商预设「{}」的 {}={} 归属厂商应为 {}，实际为 {}",
+                    preset.id, field, model_id, preset.registry_provider, entry.provider
+                );
+                assert_eq!(
+                    entry.capabilities.status, "active",
+                    "厂商预设「{}」的 {}={} 状态为 {}，不得推荐非在售模型",
+                    preset.id, field, model_id, entry.capabilities.status
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn all_preset_endpoints_normalize_without_duplicate_version_prefix() {
+        let presets = load_provider_presets();
+        for preset in &presets {
+            for ep in &preset.endpoints {
+                let fmt = ApiFormat::from_str(&ep.api_format);
+                let normalized = normalize_endpoint_url(&ep.base_url, fmt);
+                assert!(
+                    !normalized.contains("/v2/v1/")
+                        && !normalized.contains("/v3/v1/")
+                        && !normalized.contains("/v4/v1/")
+                        && !normalized.contains("/v1/v1/"),
+                    "厂商「{}」端点规范化出现重复版本前缀: {} -> {}",
+                    preset.id,
+                    ep.base_url,
+                    normalized
+                );
+                match fmt {
+                    ApiFormat::OpenAI => assert!(
+                        normalized.ends_with("/chat/completions"),
+                        "OpenAI 端点应规范化为 /chat/completions: {}",
+                        normalized
+                    ),
+                    ApiFormat::Anthropic => assert!(
+                        normalized.ends_with("/messages"),
+                        "Anthropic 端点应规范化为 /messages: {}",
+                        normalized
+                    ),
+                }
+            }
         }
     }
 }

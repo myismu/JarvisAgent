@@ -1,0 +1,229 @@
+{
+  "_comment": "主流中国模型厂商预设目录 - 通过 include_str!() 编译期内嵌，与 model_registry.json 同源受单元测试防漂移校验。",
+  "_lastUpdated": "2026-12-04",
+  "presets": [
+    {
+      "id": "deepseek",
+      "registryProvider": "DeepSeek",
+      "region": "cn",
+      "name": "DeepSeek（深度求索）",
+      "nameEn": "DeepSeek",
+      "defaultProfileName": "DeepSeek 官方",
+      "defaultProfileNameEn": "DeepSeek Official",
+      "description": "1M 上下文、384K 超长输出与深度思考，官方同时支持 OpenAI 兼容与 Anthropic 协议",
+      "descriptionEn": "1M context, 384K output, and deep reasoning with official OpenAI and Anthropic endpoints",
+      "defaultApiFormat": "openai",
+      "endpoints": [
+        {
+          "apiFormat": "openai",
+          "baseUrl": "https://api.deepseek.com"
+        },
+        {
+          "apiFormat": "anthropic",
+          "baseUrl": "https://api.deepseek.com/anthropic"
+        }
+      ],
+      "recommendedMainModel": "deepseek-flash",
+      "recommendedUtilityModel": "deepseek-flash",
+      "docsUrl": "https://platform.deepseek.com/api_keys"
+    },
+    {
+      "id": "moonshot",
+      "registryProvider": "Moonshot",
+      "region": "cn",
+      "name": "Kimi（月之暗面）",
+      "nameEn": "Kimi (Moonshot)",
+      "defaultProfileName": "Kimi 官方",
+      "defaultProfileNameEn": "Kimi Official",
+      "description": "Kimi K3.1 旗舰 1M 原生多模态与长程编码能力，支持 OpenAI 与 Anthropic 兼容接口",
+      "descriptionEn": "Kimi K3.1 1M native multimodal flagship for long-horizon coding, supporting OpenAI and Anthropic endpoints",
+      "defaultApiFormat": "openai",
+      "endpoints": [
+        {
+          "apiFormat": "openai",
+          "baseUrl": "https://api.moonshot.cn/v1"
+        },
+        {
+          "apiFormat": "anthropic",
+          "baseUrl": "https://api.moonshot.cn/anthropic",
+          "note": "如使用 Kimi Code 订阅套餐，请将 Base URL 改为 https://api.kimi.com/coding",
+          "noteEn": "For Kimi Code subscription plans, set Base URL to https://api.kimi.com/coding"
+        }
+      ],
+      "recommendedMainModel": "kimi-k3.1-pro",
+      "recommendedUtilityModel": "kimi-k3.1-pro-highspeed",
+      "docsUrl": "https://platform.moonshot.cn/console/api-keys"
+    },
+    {
+      "id": "zhipu",
+      "registryProvider": "ZhipuAI",
+      "region": "cn",
+      "name": "智谱 AI（GLM）",
+      "nameEn": "Zhipu AI (GLM)",
+      "defaultProfileName": "智谱 GLM 官方",
+      "defaultProfileNameEn": "Zhipu GLM Official",
+      "description": "GLM-5.4 全模态旗舰与高性价比 Flash 系列，官方支持 OpenAI 与 Anthropic 兼容接口",
+      "descriptionEn": "GLM-5.4 multimodal flagship and fast Flash series with OpenAI and Anthropic endpoints",
+      "defaultApiFormat": "openai",
+      "endpoints": [
+        {
+          "apiFormat": "openai",
+          "baseUrl": "https://open.bigmodel.cn/api/paas/v4"
+        },
+        {
+          "apiFormat": "anthropic",
+          "baseUrl": "https://open.bigmodel.cn/api/anthropic"
+        }
+      ],
+      "recommendedMainModel": "glm-5.4",
+      "recommendedUtilityModel": "glm-5.3-flash",
+      "docsUrl": "https://open.bigmodel.cn/usercenter/apikeys"
+    },
+    {
+      "id": "alibaba",
+      "registryProvider": "Alibaba",
+      "region": "cn",
+      "name": "阿里云百炼（通义千问）",
+      "nameEn": "Alibaba DashScope (Qwen)",
+      "defaultProfileName": "通义千问（百炼）",
+      "defaultProfileNameEn": "Qwen (DashScope)",
+      "description": "Qwen4 Max 1M 窗口与多模态推理，提供国内百炼 OpenAI 兼容与 Anthropic 兼容端点",
+      "descriptionEn": "Qwen4 Max 1M multimodal reasoning via Alibaba DashScope OpenAI and Anthropic endpoints",
+      "defaultApiFormat": "openai",
+      "endpoints": [
+        {
+          "apiFormat": "openai",
+          "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        },
+        {
+          "apiFormat": "anthropic",
+          "baseUrl": "https://dashscope.aliyuncs.com/apps/anthropic"
+        }
+      ],
+      "recommendedMainModel": "qwen4-max",
+      "recommendedUtilityModel": "qwen3.8-flash",
+      "docsUrl": "https://bailian.console.aliyun.com/?apiKey=1"
+    },
+    {
+      "id": "bytedance",
+      "registryProvider": "ByteDance",
+      "region": "cn",
+      "name": "字节跳动（火山方舟 / 豆包）",
+      "nameEn": "ByteDance Ark (Doubao)",
+      "defaultProfileName": "豆包（火山方舟）",
+      "defaultProfileNameEn": "Doubao (Volcengine Ark)",
+      "description": "豆包 Seed 2.1 系列深度思考与 Agent 编排模型，基于火山方舟企业级推理平台",
+      "descriptionEn": "Doubao Seed 2.1 reasoning and agentic models hosted on Volcengine Ark",
+      "defaultApiFormat": "openai",
+      "endpoints": [
+        {
+          "apiFormat": "openai",
+          "baseUrl": "https://ark.cn-beijing.volces.com/api/v3"
+        },
+        {
+          "apiFormat": "anthropic",
+          "baseUrl": "https://ark.cn-beijing.volces.com/api/compatible",
+          "note": "Coding Plan / Agent Plan 套餐用户请按火山方舟控制台将路径改为 /api/coding 或 /api/plan",
+          "noteEn": "Coding Plan / Agent Plan users should update the path to /api/coding or /api/plan per console docs"
+        }
+      ],
+      "recommendedMainModel": "doubao-seed-2-1-pro-260915",
+      "recommendedUtilityModel": "doubao-seed-2-1-turbo",
+      "docsUrl": "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey"
+    },
+    {
+      "id": "xiaomi",
+      "registryProvider": "XiaoMi",
+      "region": "cn",
+      "name": "小米 MiMo",
+      "nameEn": "Xiaomi MiMo",
+      "defaultProfileName": "小米 MiMo 官方",
+      "defaultProfileNameEn": "Xiaomi MiMo Official",
+      "description": "MiMo V2.6 全模态 1M 上下文推理系列，官方提供 OpenAI 兼容与 Anthropic 协议端点",
+      "descriptionEn": "MiMo V2.6 1M multimodal reasoning models with official OpenAI and Anthropic endpoints",
+      "defaultApiFormat": "openai",
+      "endpoints": [
+        {
+          "apiFormat": "openai",
+          "baseUrl": "https://api.xiaomimimo.com/v1"
+        },
+        {
+          "apiFormat": "anthropic",
+          "baseUrl": "https://api.xiaomimimo.com/anthropic",
+          "note": "如使用 Token Plan 套餐，请改用 https://token-plan-cn.xiaomimimo.com/anthropic",
+          "noteEn": "For Token Plan subscriptions, use https://token-plan-cn.xiaomimimo.com/anthropic"
+        }
+      ],
+      "recommendedMainModel": "mimo-v2.6-pro",
+      "recommendedUtilityModel": "mimo-v2.6-flash",
+      "docsUrl": "https://platform.xiaomimimo.com/"
+    },
+    {
+      "id": "minimax",
+      "registryProvider": "MiniMax",
+      "region": "cn",
+      "name": "MiniMax（稀宇科技）",
+      "nameEn": "MiniMax",
+      "defaultProfileName": "MiniMax 官方",
+      "defaultProfileNameEn": "MiniMax Official",
+      "description": "MiniMax M3.1 稀疏注意力 1M 窗口与多模态理解，支持 OpenAI 与 Anthropic 协议",
+      "descriptionEn": "MiniMax M3.1 1M sparse-attention multimodal models with OpenAI and Anthropic endpoints",
+      "defaultApiFormat": "openai",
+      "endpoints": [
+        {
+          "apiFormat": "openai",
+          "baseUrl": "https://api.minimaxi.com/v1"
+        },
+        {
+          "apiFormat": "anthropic",
+          "baseUrl": "https://api.minimaxi.com/anthropic"
+        }
+      ],
+      "recommendedMainModel": "MiniMax-M3.1-Flash",
+      "recommendedUtilityModel": "MiniMax-M3.1-Flash",
+      "docsUrl": "https://platform.minimaxi.com/user-center/basic-information/interface-key"
+    },
+    {
+      "id": "tencent",
+      "registryProvider": "Tencent",
+      "region": "cn",
+      "name": "腾讯混元（Hunyuan）",
+      "nameEn": "Tencent Hunyuan",
+      "defaultProfileName": "腾讯混元官方",
+      "defaultProfileNameEn": "Tencent Hunyuan Official",
+      "description": "混元 Hy4 1M 窗口旗舰多模态生产力模型，提供标准 OpenAI 兼容接口",
+      "descriptionEn": "Hunyuan Hy4 1M multimodal flagship via Tencent Cloud OpenAI-compatible API",
+      "defaultApiFormat": "openai",
+      "endpoints": [
+        {
+          "apiFormat": "openai",
+          "baseUrl": "https://api.hunyuan.cloud.tencent.com/v1"
+        }
+      ],
+      "recommendedMainModel": "hy4",
+      "recommendedUtilityModel": "hy3",
+      "docsUrl": "https://console.cloud.tencent.com/hunyuan/api-key"
+    },
+    {
+      "id": "baidu",
+      "registryProvider": "Baidu",
+      "region": "cn",
+      "name": "百度千帆（文心 ERNIE）",
+      "nameEn": "Baidu Qianfan (ERNIE)",
+      "defaultProfileName": "百度千帆（文心）",
+      "defaultProfileNameEn": "Baidu Qianfan (ERNIE)",
+      "description": "文心 ERNIE 5.5 / Light 1M 窗口推理模型，基于百度千帆 v2 OpenAI 兼容端点",
+      "descriptionEn": "ERNIE 5.5 and Light 1M reasoning models via Baidu Qianfan v2 OpenAI-compatible API",
+      "defaultApiFormat": "openai",
+      "endpoints": [
+        {
+          "apiFormat": "openai",
+          "baseUrl": "https://qianfan.baidubce.com/v2"
+        }
+      ],
+      "recommendedMainModel": "ernie-5.5-flash-preview",
+      "recommendedUtilityModel": "ernie-light-dt-1.0",
+      "docsUrl": "https://console.bce.baidu.com/iam/#/iam/apikey/list"
+    }
+  ]
+}

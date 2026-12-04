@@ -1,26 +1,45 @@
 /**
- * # useProfilesEditor.ts — 设置面板模型预设管理、生命周期探测与拖拽排序
+ * # useProfilesEditor.ts — 设置面板模型预设管理、厂商模板联动、生命周期探测与拖拽排序
  *
- * 封装预设草稿（`draftConfig`）与已保存态（`savedConfig`）的同步、模型能力与
- * 生命周期（retired / deprecated / unverifiable / alias）缓存探测、新引入退役模型
- * 保存阻断、预设增删复制/拖拽排序以及关窗前未保存新预设的自动落盘逻辑。
+ * 封装预设草稿（`draftConfig`）与已保存态（`savedConfig`）的同步、后端厂商预设与模型注册表
+ * 加载、从厂商预设模板一键建档、协议切换时的官方 Base URL 自动联动、模型能力与生命周期
+ * （retired / deprecated / unverifiable / alias）缓存探测、新引入退役模型保存阻断、
+ * 预设增删复制/拖拽排序以及关窗前未保存完整新预设的自动落盘逻辑。
  *
  * ## Key Exports
  * - `RetiredHit`: 阻断保存的单条退役模型命中记录
+ * - `formatTokenCompact()`: 将 token 数值格式化为紧凑人类可读标签（如 1M / 384K）
  * - `useProfilesEditor()`: 提供预设管理页所需的全部响应式状态与操作方法
  *
  * ## Dependencies
- * - Internal: `@/types`
- * - External: `@tauri-apps/api/core`, `vue`, `vue-i18n`
+ * - Internal: `@/api`, `@/types`, `@/utils/commandError`
+ * - External: `vue`, `vue-i18n`
  *
  * ## Constraints
  * - 退役阻断判据为“草稿相比已保存态**新引入**的 retired 模型”，避免老默认预设卡死保存按钮
+ * - 切换 `API 风格` 时仅当当前 `baseUrl` 命中该厂商官方端点（或为空）才联动替换，绝不覆盖用户自定义代理地址
+ * - 从厂商模板新建但尚未填写 `apiKey` 的未完成草稿在关窗时自动丢弃，避免卡死设置弹窗
  */
-import { computed, onMounted, onUnmounted, ref, watch, type Ref } from "vue";
+import { computed, onBeforeUnmount, ref, watch, type Ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { getConfig, getModelCapabilities, saveConfig } from "../../api";
-import type { AgentConfig, AppConfig, ModelCapabilities, ModelProfile } from "../../types";
+import {
+  getConfig,
+  getModelCapabilities,
+  listModelRegistry,
+  listProviderPresets,
+  saveConfig,
+} from "../../api";
+import type {
+  AgentConfig,
+  AppConfig,
+  ModelCapabilities,
+  ModelProfile,
+  ModelRegistryEntry,
+  ProviderPreset,
+} from "../../types";
 import { extractCommandErrorMessage } from "../../utils/commandError";
+import { urlMatchesEndpoint } from "../../utils/providerIdentity";
+import { useProfileDragSort } from "./useProfileDragSort";
 
 export interface RetiredHit {
   profileName: string;
@@ -39,8 +58,6 @@ interface ProfilesEditorOptions {
   >;
   onClose: () => void;
 }
-
-const DRAG_THRESHOLD = 5;
 
 const createEmptyConfig = (): AppConfig => ({
   activeProfileId: "default",
@@ -92,7 +109,7 @@ const hasMeaningfulDraftValue = (value: unknown): boolean => {
 
 export function useProfilesEditor(options: ProfilesEditorOptions) {
   const { open, activeTab, onClose } = options;
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
 
   const createBlankProfile = (id: string): ModelProfile => ({
     id,
@@ -117,6 +134,10 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
   const selectedProfileId = ref("default");
   const showAdvanced = ref(false);
   const showApiKey = ref(false);
+  const showPresetPicker = ref(false);
+  const providerPresets = ref<ProviderPreset[]>([]);
+  const modelRegistry = ref<ModelRegistryEntry[]>([]);
+  const catalogLoaded = ref(false);
   const isSaving = ref(false);
   const actionLoading = ref(false);
   const statusMsg = ref("");
@@ -160,6 +181,74 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
   const editingProfile = computed(() =>
     draftConfig.value.profiles.find((p) => p.id === selectedProfileId.value),
   );
+
+  /**
+   * 识别当前正在编辑的预设归属于哪一家厂商预设模板：
+   * 1. 优先按 Base URL 精确/归一匹配官方端点（最可靠，能区分官方直连与第三方代理）；
+   * 2. 若 Base URL 未命中（例如刚清空或走了自定义中转），再按主模型在注册表里的 provider 反查兜底。
+   */
+  const matchedProviderPreset = computed<ProviderPreset | null>(() => {
+    const profile = editingProfile.value;
+    if (!profile || providerPresets.value.length === 0) return null;
+
+    const baseUrl = profile.config.baseUrl?.trim() ?? "";
+    if (baseUrl) {
+      const byUrl = providerPresets.value.find((preset) =>
+        preset.endpoints.some((ep) => urlMatchesEndpoint(baseUrl, ep.baseUrl)),
+      );
+      if (byUrl) return byUrl;
+    }
+
+    const mainModel = profile.config.mainModel?.trim().toLowerCase() ?? "";
+    if (mainModel && modelRegistry.value.length > 0) {
+      const entry = modelRegistry.value.find((m) => m.id.toLowerCase() === mainModel);
+      if (entry) {
+        return (
+          providerPresets.value.find((preset) => preset.registryProvider === entry.provider) ?? null
+        );
+      }
+    }
+    return null;
+  });
+
+  /** 当前正在编辑的端点若命中了带补充说明的官方端点（如套餐专属路径提示），则返回本地化说明文案 */
+  const matchedEndpointNote = computed<string>(() => {
+    const profile = editingProfile.value;
+    const preset = matchedProviderPreset.value;
+    if (!profile || !preset) return "";
+    const baseUrl = profile.config.baseUrl?.trim() ?? "";
+    const ep = preset.endpoints.find(
+      (item) =>
+        item.apiFormat === profile.config.apiFormat &&
+        (!baseUrl || urlMatchesEndpoint(baseUrl, item.baseUrl)),
+    );
+    if (!ep) return "";
+    const isZh = locale.value.toLowerCase().startsWith("zh");
+    return (isZh ? ep.note : ep.noteEn) || ep.note || ep.noteEn || "";
+  });
+
+  /** 生成防重名的默认预设名称（如“DeepSeek 官方”已存在时自动顺延为“DeepSeek 官方 2”） */
+  const buildUniqueProfileName = (baseName: string, excludeId?: string): string => {
+    const existing = new Set(
+      draftConfig.value.profiles
+        .filter((p) => p.id !== excludeId)
+        .map((p) => p.name.trim().toLowerCase()),
+    );
+    if (!existing.has(baseName.trim().toLowerCase())) {
+      return baseName;
+    }
+    let suffix = 2;
+    while (existing.has(`${baseName} ${suffix}`.toLowerCase())) {
+      suffix += 1;
+    }
+    return `${baseName} ${suffix}`;
+  };
+
+  /** 按当前语言环境取厂商预设的本地化默认预设名称 */
+  const localizedDefaultProfileName = (preset: ProviderPreset): string => {
+    const isZh = locale.value.toLowerCase().startsWith("zh");
+    return isZh ? preset.defaultProfileName : preset.defaultProfileNameEn;
+  };
 
   // ── 模型能力与生命周期状态缓存 ──
   const mainModelCaps = ref<ModelCapabilities | null | undefined>(undefined);
@@ -282,14 +371,20 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
     { immediate: true },
   );
 
-  const editingMainStatus = computed(() => {
-    const id = editingProfile.value?.config.mainModel?.trim();
-    return id ? lifecycleOf(id).status : "";
-  });
-  const editingUtilityStatus = computed(() => {
-    const id = editingProfile.value?.config.utilityModel?.trim();
-    return id ? lifecycleOf(id).status : "";
-  });
+  /** 仅提取需要展示徽章/提示的非在售生命周期状态（active 正常在售不渲染空徽章占位） */
+  const nonActiveStatusOf = (modelId?: string): string => {
+    const id = modelId?.trim();
+    if (!id) return "";
+    const status = lifecycleOf(id).status;
+    return status && status !== "active" ? status : "";
+  };
+
+  const editingMainStatus = computed(() =>
+    nonActiveStatusOf(editingProfile.value?.config.mainModel),
+  );
+  const editingUtilityStatus = computed(() =>
+    nonActiveStatusOf(editingProfile.value?.config.utilityModel),
+  );
 
   const statusBadgeClass = (status: string) => {
     switch (status) {
@@ -354,32 +449,99 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
     isSuccess.value = true;
   };
 
-  const onMainModelInput = () => {
-    if (capQueryTimer) clearTimeout(capQueryTimer);
-    mainModelCaps.value = undefined;
-    capQueryTimer = setTimeout(async () => {
-      const modelId = editingProfile.value?.config.mainModel?.trim();
-      if (!modelId) {
-        mainModelCaps.value = undefined;
-        return;
-      }
-      try {
-        const caps = await getModelCapabilities(modelId);
-        mainModelCaps.value = caps;
-        cacheLifecycle(modelId, caps);
-      } catch {
-        mainModelCaps.value = null;
-        cacheLifecycle(modelId, null);
-      }
-    }, 400);
+  /** 单调递增的探测代次号：防止旧请求的慢返回反过来覆盖更新的输入结果 */
+  let capQuerySeq = 0;
+
+  /** 立即查询并刷新当前主模型能力徽章（下拉选中或套用厂商预设时调用，无需等防抖） */
+  const queryMainModelCapsNow = async (overrideModelId?: string) => {
+    if (capQueryTimer) {
+      clearTimeout(capQueryTimer);
+      capQueryTimer = null;
+    }
+    const seq = ++capQuerySeq;
+    const modelId = (overrideModelId ?? editingProfile.value?.config.mainModel ?? "").trim();
+    if (!modelId) {
+      mainModelCaps.value = undefined;
+      return;
+    }
+    try {
+      const caps = await getModelCapabilities(modelId);
+      if (seq !== capQuerySeq) return;
+      mainModelCaps.value = caps;
+      cacheLifecycle(modelId, caps);
+    } catch {
+      if (seq !== capQuerySeq) return;
+      mainModelCaps.value = null;
+      cacheLifecycle(modelId, null);
+    }
+  };
+
+  /**
+   * 手动输入主模型时采用「保旧换新」防抖策略：
+   * - 输入框被彻底清空时立即清空徽章（mainModelCaps = undefined）；
+   * - 非空键入期间保留上一次能力徽章原地不动，避免每按一个键就销毁再重建导致界面上下晃动，
+   *   停顿 200ms 后再静默探测并原地替换为最新结果。
+   */
+  const onMainModelInput = (overrideModelId?: string) => {
+    if (capQueryTimer) {
+      clearTimeout(capQueryTimer);
+      capQueryTimer = null;
+    }
+    const raw =
+      typeof overrideModelId === "string"
+        ? overrideModelId
+        : (editingProfile.value?.config.mainModel ?? "");
+    if (!raw.trim()) {
+      capQuerySeq++;
+      mainModelCaps.value = undefined;
+      return;
+    }
+    capQueryTimer = setTimeout(() => {
+      void queryMainModelCapsNow();
+    }, 200);
   };
 
   watch(selectedProfileId, () => {
     showApiKey.value = false;
     const modelId = editingProfile.value?.config.mainModel?.trim();
-    if (modelId) onMainModelInput();
-    else mainModelCaps.value = undefined;
+    if (modelId) {
+      void queryMainModelCapsNow(modelId);
+    } else {
+      if (capQueryTimer) {
+        clearTimeout(capQueryTimer);
+        capQueryTimer = null;
+      }
+      capQuerySeq++;
+      mainModelCaps.value = undefined;
+    }
   });
+
+  onBeforeUnmount(() => {
+    if (capQueryTimer) {
+      clearTimeout(capQueryTimer);
+      capQueryTimer = null;
+    }
+    if (lifecycleProbeTimer) {
+      clearTimeout(lifecycleProbeTimer);
+      lifecycleProbeTimer = null;
+    }
+  });
+
+  /** 懒加载厂商预设模板与全量模型注册表（只在首次打开设置窗时拉取并缓存，容错降级为空数组） */
+  const loadProviderCatalog = async () => {
+    if (catalogLoaded.value) return;
+    const [presetsRes, registryRes] = await Promise.allSettled([
+      listProviderPresets(),
+      listModelRegistry(),
+    ]);
+    if (presetsRes.status === "fulfilled" && Array.isArray(presetsRes.value)) {
+      providerPresets.value = presetsRes.value;
+    }
+    if (registryRes.status === "fulfilled" && Array.isArray(registryRes.value)) {
+      modelRegistry.value = registryRes.value;
+    }
+    catalogLoaded.value = true;
+  };
 
   const loadConfig = async () => {
     try {
@@ -394,7 +556,11 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
     if (newVal) {
       resetStatus();
       deleteConfirm.value = null;
+      showPresetPicker.value = false;
       void loadConfig();
+      void loadProviderCatalog();
+    } else {
+      showPresetPicker.value = false;
     }
   });
 
@@ -403,12 +569,145 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
     activeTab.value = "presets";
   };
 
+  const openPresetPicker = () => {
+    resetStatus();
+    void loadProviderCatalog();
+    showPresetPicker.value = true;
+  };
+
+  const closePresetPicker = () => {
+    showPresetPicker.value = false;
+  };
+
   const addProfile = () => {
     resetStatus();
+    showPresetPicker.value = false;
     const newId = `profile_${Date.now()}`;
     draftConfig.value.profiles.push(createBlankProfile(newId));
     selectedProfileId.value = newId;
     activeTab.value = "presets";
+  };
+
+  /**
+   * 基于厂商预设模板一键创建新的配置预设草稿。
+   * 自动填充推荐协议、官方 Base URL、主力模型与工具代理模型，API Key 留空待用户粘贴。
+   */
+  const addProfileFromPreset = (preset: ProviderPreset, preferredFormat?: string) => {
+    resetStatus();
+    showPresetPicker.value = false;
+    const targetFormat = preferredFormat || preset.defaultApiFormat;
+    const endpoint =
+      preset.endpoints.find((ep) => ep.apiFormat === targetFormat) ??
+      preset.endpoints.find((ep) => ep.apiFormat === preset.defaultApiFormat) ??
+      preset.endpoints[0];
+    const resolvedFormat = endpoint?.apiFormat || preset.defaultApiFormat || "openai";
+    const newId = `profile_${Date.now()}`;
+    const baseName = localizedDefaultProfileName(preset);
+    const uniqueName = buildUniqueProfileName(baseName);
+
+    const newProfile: ModelProfile = {
+      id: newId,
+      name: uniqueName,
+      config: {
+        apiFormat: resolvedFormat,
+        apiKey: "",
+        baseUrl: endpoint?.baseUrl ?? "",
+        mainModel: preset.recommendedMainModel,
+        utilityModel: preset.recommendedUtilityModel,
+        reflectionMode: "smart",
+        temperature: null,
+        topP: null,
+        topK: null,
+        maxTokens: null,
+        thinkingEffort: null,
+      },
+    };
+
+    draftConfig.value.profiles.push(newProfile);
+    selectedProfileId.value = newId;
+    activeTab.value = "presets";
+    void queryMainModelCapsNow(newProfile.config.mainModel);
+  };
+
+  /**
+   * 在编辑页内直接套用某个厂商预设模板到当前选中的预设。
+   * 刻意保留用户已经填写的 `apiKey`，避免误清空密钥；
+   * 若当前预设名仍是默认空白名（如“新预设”），则自动补上该厂商默认名称。
+   */
+  const applyProviderPreset = (presetId: string) => {
+    const profile = editingProfile.value;
+    if (!profile || !presetId) return;
+    const preset = providerPresets.value.find((item) => item.id === presetId);
+    if (!preset) return;
+
+    resetStatus();
+    // 若该厂商支持用户当前已选的协议风格，则保持协议不变；否则切换为厂商推荐默认协议
+    const endpoint =
+      preset.endpoints.find((ep) => ep.apiFormat === profile.config.apiFormat) ??
+      preset.endpoints.find((ep) => ep.apiFormat === preset.defaultApiFormat) ??
+      preset.endpoints[0];
+
+    const blankDefaultName = t("settings.profiles.newName").trim();
+    if (!profile.name.trim() || profile.name.trim() === blankDefaultName) {
+      profile.name = buildUniqueProfileName(localizedDefaultProfileName(preset), profile.id);
+    }
+
+    profile.config.apiFormat = endpoint?.apiFormat || preset.defaultApiFormat || "openai";
+    profile.config.baseUrl = endpoint?.baseUrl ?? "";
+    profile.config.mainModel = preset.recommendedMainModel;
+    profile.config.utilityModel = preset.recommendedUtilityModel;
+    // 切换厂商后清空可能不兼容旧模型的自定义 maxTokens / thinkingEffort 覆盖，跟随新模型默认
+    profile.config.maxTokens = null;
+    profile.config.thinkingEffort = null;
+
+    void queryMainModelCapsNow(profile.config.mainModel);
+  };
+
+  /**
+   * 切换当前预设到「自定义」模式：
+   * 若当前 Base URL 仍是某家内置厂商的官方地址，则清空 Base URL 方便用户填入第三方代理/私有网关，
+   * 同时保留用户已填写的 API Key 与模型名，不误清关键凭证。
+   */
+  const switchToCustomProvider = () => {
+    const profile = editingProfile.value;
+    if (!profile) return;
+    resetStatus();
+    const currentUrl = profile.config.baseUrl?.trim() ?? "";
+    const isOfficialUrl =
+      Boolean(currentUrl) &&
+      providerPresets.value.some((preset) =>
+        preset.endpoints.some((ep) => urlMatchesEndpoint(currentUrl, ep.baseUrl)),
+      );
+    if (isOfficialUrl) {
+      profile.config.baseUrl = "";
+    }
+  };
+
+  /**
+   * 切换 `API 风格`（OpenAI 兼容 <-> Anthropic 原生）时的智能 URL 联动。
+   * 规则：仅当当前 Base URL 属于某个已知厂商的官方端点（或为空）且该厂商提供目标协议端点时，
+   * 才自动切换为目标协议官方 Base URL；若用户填的是第三方代理/自建网关地址，绝不擅自覆盖。
+   */
+  const onApiFormatChange = (nextFormat: string) => {
+    const profile = editingProfile.value;
+    if (!profile) return;
+
+    const currentUrl = profile.config.baseUrl?.trim() ?? "";
+    // 先判断当前 URL 是否命中某家厂商的官方端点
+    const matchedByUrl = currentUrl
+      ? providerPresets.value.find((preset) =>
+          preset.endpoints.some((ep) => urlMatchesEndpoint(currentUrl, ep.baseUrl)),
+        )
+      : matchedProviderPreset.value;
+
+    profile.config.apiFormat = nextFormat;
+
+    if (matchedByUrl) {
+      const targetEndpoint = matchedByUrl.endpoints.find((ep) => ep.apiFormat === nextFormat);
+      if (targetEndpoint) {
+        profile.config.baseUrl = targetEndpoint.baseUrl;
+      }
+    }
   };
 
   const copyProfile = (id: string) => {
@@ -424,69 +723,29 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
     activeTab.value = "presets";
   };
 
-  // ── 拖拽排序 ──
-  const dragIndex = ref<number | null>(null);
-  const dragOverIndex = ref<number | null>(null);
-  const dragOffsetY = ref(0);
-  const dragMoved = ref(false);
-  let dragStartY = 0;
-  let dragStartIndex = 0;
-  let dragItemHeight = 0;
-
-  const onMouseDown = (e: MouseEvent, index: number) => {
-    if (actionLoading.value) return;
-    dragStartY = e.clientY;
-    dragStartIndex = index;
-    dragItemHeight = (e.currentTarget as HTMLElement).offsetHeight;
-    dragMoved.value = false;
-    dragIndex.value = index;
-  };
-
-  const onMouseMove = (e: MouseEvent) => {
-    if (dragIndex.value === null) return;
-    const deltaY = e.clientY - dragStartY;
-    if (!dragMoved.value && Math.abs(deltaY) > DRAG_THRESHOLD) {
-      dragMoved.value = true;
-      document.body.style.userSelect = "none";
-    }
-    if (!dragMoved.value) return;
-    dragOffsetY.value = deltaY;
-    const profiles = draftConfig.value.profiles;
-    const relativeIdx = Math.round(deltaY / dragItemHeight);
-    const targetIdx = Math.max(0, Math.min(profiles.length - 1, dragStartIndex + relativeIdx));
-    if (targetIdx !== dragStartIndex || dragOverIndex.value === null) {
-      dragOverIndex.value = targetIdx;
-    }
-  };
-
-  const onMouseUp = (_e: MouseEvent, _index: number) => {
-    if (dragIndex.value === null) return;
-    document.body.style.userSelect = "";
-    if (!dragMoved.value) {
-      selectProfile(draftConfig.value.profiles[dragStartIndex].id);
-    } else if (dragOverIndex.value !== null && dragOverIndex.value !== dragStartIndex) {
+  // ── 平滑拖拽排序（委托独立状态机：全局 Pointer Events + 兄弟项实时让位 + 边缘自动滚动） ──
+  const {
+    dragIndex,
+    dragOverIndex,
+    dragOffsetY,
+    dragMoved,
+    isSorting,
+    onProfilePointerDown,
+    getProfileItemStyle,
+  } = useProfileDragSort({
+    getCount: () => draftConfig.value.profiles.length,
+    isDisabled: () => actionLoading.value,
+    onSelect: (index) => {
+      const target = draftConfig.value.profiles[index];
+      if (target) selectProfile(target.id);
+    },
+    onReorder: (from, to) => {
       const profiles = draftConfig.value.profiles;
-      const [moved] = profiles.splice(dragStartIndex, 1);
-      profiles.splice(dragOverIndex.value, 0, moved);
-    }
-    dragIndex.value = null;
-    dragOverIndex.value = null;
-    dragOffsetY.value = 0;
-    dragMoved.value = false;
-  };
-
-  const onWindowMouseUp = () => {
-    if (dragIndex.value !== null) {
-      document.body.style.userSelect = "";
-      dragIndex.value = null;
-      dragOverIndex.value = null;
-      dragOffsetY.value = 0;
-      dragMoved.value = false;
-    }
-  };
-
-  onMounted(() => window.addEventListener("mouseup", onWindowMouseUp));
-  onUnmounted(() => window.removeEventListener("mouseup", onWindowMouseUp));
+      if (from < 0 || from >= profiles.length || to < 0 || to >= profiles.length) return;
+      const [moved] = profiles.splice(from, 1);
+      profiles.splice(to, 0, moved);
+    },
+  });
 
   const requestDeleteProfile = (id: string) => {
     if (draftConfig.value.profiles.length <= 1) return;
@@ -561,10 +820,25 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
     return contentKeys.some((key) => hasMeaningfulDraftValue(profile.config[key]));
   };
 
+  /**
+   * 判断新建且未落盘的预设是否已经填写完整、满足后端 `validate_config` 落盘条件。
+   * 避免从厂商模板一键新建但尚未填 API Key 时，直接关闭设置窗被后端校验拦截卡死。
+   */
+  const isAutoPersistableNewProfile = (profile: ModelProfile): boolean => {
+    if (!hasNewProfileContent(profile)) return false;
+    return (
+      hasMeaningfulDraftValue(profile.name) &&
+      hasMeaningfulDraftValue(profile.config.apiKey) &&
+      hasMeaningfulDraftValue(profile.config.baseUrl) &&
+      hasMeaningfulDraftValue(profile.config.mainModel) &&
+      hasMeaningfulDraftValue(profile.config.utilityModel)
+    );
+  };
+
   const persistFilledNewProfilesBeforeClose = async () => {
     const savedIds = new Set(savedConfig.value.profiles.map((profile) => profile.id));
     const filledNewProfiles = draftConfig.value.profiles.filter(
-      (profile) => !savedIds.has(profile.id) && hasNewProfileContent(profile),
+      (profile) => !savedIds.has(profile.id) && isAutoPersistableNewProfile(profile),
     );
     if (filledNewProfiles.length === 0) return;
 
@@ -655,6 +929,9 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
     selectedProfileId,
     showAdvanced,
     showApiKey,
+    showPresetPicker,
+    providerPresets,
+    modelRegistry,
     isSaving,
     actionLoading,
     statusMsg,
@@ -662,6 +939,8 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
     isSuccess,
     deleteConfirm,
     editingProfile,
+    matchedProviderPreset,
+    matchedEndpointNote,
     mainModelCaps,
     samplingParamsSupported,
     thinkingEffortOptions,
@@ -675,6 +954,7 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
     dragOverIndex,
     dragOffsetY,
     dragMoved,
+    isSorting,
     statusBadgeClass,
     statusLabel,
     statusHint,
@@ -682,12 +962,18 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
     setErrorStatus,
     setSuccessStatus,
     onMainModelInput,
+    queryMainModelCapsNow,
     selectProfile,
+    openPresetPicker,
+    closePresetPicker,
     addProfile,
+    addProfileFromPreset,
+    applyProviderPreset,
+    switchToCustomProvider,
+    onApiFormatChange,
     copyProfile,
-    onMouseDown,
-    onMouseMove,
-    onMouseUp,
+    onProfilePointerDown,
+    getProfileItemStyle,
     requestDeleteProfile,
     confirmDeleteProfile,
     close,

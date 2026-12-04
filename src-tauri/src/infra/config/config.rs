@@ -8,6 +8,7 @@
 //! - `ModelProfile`: 模型预设配置（包含名称和配置）
 //! - `AppConfig`: 顶级应用配置，管理多个预设
 //! - `ConfigState`: Tauri 状态管理器，用于全局配置访问
+//! - `normalize_endpoint_url()`: 规范化各协议端点 URL（兼容 `/v1`~`/vN` 版本前缀与 query 参数）
 //! - `load_config()`: 从磁盘加载配置，支持旧版迁移
 //! - `save_config()`: 保存配置到磁盘
 //!
@@ -173,6 +174,74 @@ impl Default for AppConfig {
     }
 }
 
+/// 判断 URL 路径部分是否已以版本号段结尾（例如 `/v1`、`/v2`、`/v3`、`/v4`）。
+///
+/// 之所以不能写死只认 `/v1`：智谱 BigModel（`/api/paas/v4`）、字节火山方舟（`/api/v3`）、
+/// 百度千帆（`/v2`）等国内主流厂商均使用非 `/v1` 的版本路径，若强行追加 `/v1` 会直接 404。
+fn ends_with_version_segment(path_without_query: &str) -> bool {
+    // 跳过 scheme://host 部分，只检查真正的路径段，避免把纯域名误判为路径
+    let after_scheme = match path_without_query.find("://") {
+        Some(idx) => &path_without_query[idx + 3..],
+        None => path_without_query,
+    };
+    let Some(slash_pos) = after_scheme.find('/') else {
+        return false;
+    };
+    let path_only = &after_scheme[slash_pos..];
+    let Some(last_segment) = path_only.rsplit('/').next() else {
+        return false;
+    };
+    let mut chars = last_segment.chars();
+    matches!(chars.next(), Some('v' | 'V'))
+        && chars.clone().next().is_some()
+        && chars.all(|c| c.is_ascii_digit())
+}
+
+/// 规范化 LLM API 端点地址，按协议补全最终请求路径（纯函数，便于复用与单测）。
+///
+/// 规则：
+/// 1. 拆分路径与 `?query` 参数，路径去除末尾多余斜杠后再补后缀，最后完整拼回 `?query`；
+/// 2. OpenAI 协议：未以 `/chat/completions` 结尾时，若路径已带 `/v<数字>` 版本段（如 `/v1`、`/v2`、`/v3`、`/v4`）
+///    直接补 `/chat/completions`，否则补 `/v1/chat/completions`；
+/// 3. Anthropic 协议：未以 `/messages` 结尾时，若路径已带 `/v<数字>` 版本段直接补 `/messages`，
+///    否则补 `/v1/messages`。
+pub fn normalize_endpoint_url(raw_url: &str, api_format: ApiFormat) -> String {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    let (raw_path, query) = match trimmed.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (trimmed, None),
+    };
+    let mut path = raw_path.trim_end_matches('/').to_string();
+
+    match api_format {
+        ApiFormat::OpenAI => {
+            if !path.ends_with("/chat/completions") {
+                if !ends_with_version_segment(&path) {
+                    path.push_str("/v1");
+                }
+                path.push_str("/chat/completions");
+            }
+        }
+        ApiFormat::Anthropic => {
+            if !path.ends_with("/messages") {
+                if !ends_with_version_segment(&path) {
+                    path.push_str("/v1");
+                }
+                path.push_str("/messages");
+            }
+        }
+    }
+
+    match query {
+        Some(q) => format!("{}?{}", path, q),
+        None => path,
+    }
+}
+
 impl AppConfig {
     /// 规范化当前激活的三元组（模型预设 / 思考强度 / 最大上下文）：
     /// - 清洗空白思考强度与非正上下文上限；
@@ -205,28 +274,8 @@ impl AppConfig {
                     .unwrap_or_default()
             });
 
-        // 规范化 base_url：剥离 query string 后再检查后缀，防误判
-        let mut url = config.base_url.trim_end_matches('/').to_string();
-        let url_for_check = url.split('?').next().unwrap_or(&url);
-        match config.api_format_enum() {
-            ApiFormat::OpenAI => {
-                if !url_for_check.ends_with("/chat/completions") {
-                    if !url_for_check.ends_with("/v1") {
-                        url.push_str("/v1");
-                    }
-                    url.push_str("/chat/completions");
-                }
-            }
-            ApiFormat::Anthropic => {
-                if !url_for_check.ends_with("/messages") {
-                    if !url_for_check.ends_with("/v1") {
-                        url.push_str("/v1");
-                    }
-                    url.push_str("/messages");
-                }
-            }
-        }
-        config.base_url = url;
+        // 规范化 base_url：统一交由纯函数处理版本号前缀（/v1 ~ /vN）与 query 参数
+        config.base_url = normalize_endpoint_url(&config.base_url, config.api_format_enum());
 
         config
     }
@@ -360,5 +409,77 @@ mod tests {
         assert_eq!(cfg.active_profile_id, "p1");
         assert_eq!(cfg.active_thinking_effort, None);
         assert_eq!(cfg.active_context_window, None);
+    }
+
+    #[test]
+    fn normalize_endpoint_url_supports_non_v1_chinese_providers_and_query_strings() {
+        // 无版本段：自动补 /v1/...
+        assert_eq!(
+            normalize_endpoint_url("https://api.deepseek.com", ApiFormat::OpenAI),
+            "https://api.deepseek.com/v1/chat/completions"
+        );
+        assert_eq!(
+            normalize_endpoint_url("https://api.deepseek.com/anthropic", ApiFormat::Anthropic),
+            "https://api.deepseek.com/anthropic/v1/messages"
+        );
+        assert_eq!(
+            normalize_endpoint_url(
+                "https://open.bigmodel.cn/api/anthropic/",
+                ApiFormat::Anthropic
+            ),
+            "https://open.bigmodel.cn/api/anthropic/v1/messages"
+        );
+
+        // 标准 /v1 与非 /v1（智谱 v4、火山方舟 v3、百度千帆 v2）：不得重复插入 /v1
+        assert_eq!(
+            normalize_endpoint_url("https://api.moonshot.cn/v1", ApiFormat::OpenAI),
+            "https://api.moonshot.cn/v1/chat/completions"
+        );
+        assert_eq!(
+            normalize_endpoint_url("https://open.bigmodel.cn/api/paas/v4", ApiFormat::OpenAI),
+            "https://open.bigmodel.cn/api/paas/v4/chat/completions"
+        );
+        assert_eq!(
+            normalize_endpoint_url(
+                "https://ark.cn-beijing.volces.com/api/v3/",
+                ApiFormat::OpenAI
+            ),
+            "https://ark.cn-beijing.volces.com/api/v3/chat/completions"
+        );
+        assert_eq!(
+            normalize_endpoint_url("https://qianfan.baidubce.com/v2", ApiFormat::OpenAI),
+            "https://qianfan.baidubce.com/v2/chat/completions"
+        );
+
+        // 已写全路径保持原样
+        assert_eq!(
+            normalize_endpoint_url(
+                "https://open.bigmodel.cn/api/paas/v4/chat/completions",
+                ApiFormat::OpenAI
+            ),
+            "https://open.bigmodel.cn/api/paas/v4/chat/completions"
+        );
+        assert_eq!(
+            normalize_endpoint_url(
+                "https://api.deepseek.com/anthropic/v1/messages",
+                ApiFormat::Anthropic
+            ),
+            "https://api.deepseek.com/anthropic/v1/messages"
+        );
+
+        // 带 query string 时路径补全在 ? 之前，且完整保留原查询参数
+        assert_eq!(
+            normalize_endpoint_url(
+                "https://proxy.example.com/v1/?api-version=2026",
+                ApiFormat::OpenAI
+            ),
+            "https://proxy.example.com/v1/chat/completions?api-version=2026"
+        );
+
+        // 域名本身像 v2 时不得误判为路径版本段
+        assert_eq!(
+            normalize_endpoint_url("https://v2", ApiFormat::OpenAI),
+            "https://v2/v1/chat/completions"
+        );
     }
 }

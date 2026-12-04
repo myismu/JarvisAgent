@@ -98,12 +98,15 @@ describe("ModelSelectorMenu.vue", () => {
   it("触发器与主菜单原样展示注册表思考强度原文，且仅无可配置项的模型隐藏右箭头", () => {
     const wrapper = mountMenu();
 
-    // 触发器双色排版：主预设名 + 原文档位 xhigh
+    // 触发器双色排版：厂商头像 + 主预设名 + 原文档位 xhigh
+    expect(wrapper.find(".profile-btn .provider-avatar.brand-anthropic").exists()).toBe(true);
     expect(wrapper.find(".trigger-name").text()).toBe("Claude Sonnet 5");
     expect(wrapper.find(".trigger-sub").text()).toBe("xhigh");
 
     const rows = wrapper.findAll(".model-menu-row");
     expect(rows).toHaveLength(2);
+    expect(rows[0].find(".provider-avatar.brand-anthropic").exists()).toBe(true);
+    expect(rows[1].find(".provider-avatar.brand-openai").exists()).toBe(true);
 
     // 第 1 项活跃且有子菜单：展示对勾与右箭头
     expect(rows[0].classes()).toContain("active");

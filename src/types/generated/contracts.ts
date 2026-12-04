@@ -701,6 +701,82 @@ apiFormat: string,
  */
 capabilities: ModelCapabilities, };
 
+export type ProviderEndpoint = {
+/**
+ * 协议格式："openai" 或 "anthropic"
+ */
+apiFormat: string,
+/**
+ * 官方默认 Base URL（不带尾部斜杠，发请求时由 `normalize_endpoint_url` 补齐路径）
+ */
+baseUrl: string,
+/**
+ * 端点补充说明（中文，可选）
+ */
+note?: string,
+/**
+ * 端点补充说明（英文，可选）
+ */
+noteEn?: string, };
+
+export type ProviderPreset = {
+/**
+ * 预设唯一标识（如 "deepseek"、"moonshot"、"zhipu"）
+ */
+id: string,
+/**
+ * 对应 `model_registry.json` 中的 `provider` 字段，用于动态筛选该厂商在售模型
+ */
+registryProvider: string,
+/**
+ * 区域分组："cn"（中国厂商）或 "global"（海外厂商）
+ */
+region: string,
+/**
+ * 厂商中文名称
+ */
+name: string,
+/**
+ * 厂商英文名称
+ */
+nameEn: string,
+/**
+ * 新建配置预设时的默认中文名称
+ */
+defaultProfileName: string,
+/**
+ * 新建配置预设时的默认英文名称
+ */
+defaultProfileNameEn: string,
+/**
+ * 厂商简短说明（中文）
+ */
+description: string,
+/**
+ * 厂商简短说明（英文）
+ */
+descriptionEn: string,
+/**
+ * 推荐默认协议格式："openai" 或 "anthropic"
+ */
+defaultApiFormat: string,
+/**
+ * 该厂商官方支持的协议端点列表（支持双协议的厂商含 openai 与 anthropic 两项）
+ */
+endpoints: Array<ProviderEndpoint>,
+/**
+ * 推荐默认对话主模型 ID（必须在注册表中存在且状态为 active）
+ */
+recommendedMainModel: string,
+/**
+ * 推荐默认工具代理模型 ID（必须在注册表中存在且状态为 active）
+ */
+recommendedUtilityModel: string,
+/**
+ * 官方控制台 / API Key 申请入口链接
+ */
+docsUrl: string, };
+
 export type ResolvePermissionResult = { needsResume: boolean, resumeWith?: string, };
 
 export type PendingPermissionItem = { id: string, message: string, allowSession: boolean, kind: string, warning?: string | null, };
