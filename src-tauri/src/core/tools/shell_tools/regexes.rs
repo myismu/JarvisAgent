@@ -44,13 +44,6 @@ pub fn dangerous_ps_cmdlet_re() -> &'static Regex {
     })
 }
 
-pub fn long_running_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"(?i)(npm\s+run\s+dev|npm\s+start|yarn\s+dev|yarn\s+start|pnpm\s+dev|pnpm\s+start|vite\b|vue-cli-service\s+serve|python\s+manage\.py\s+runserver|flask\s+run|uvicorn\s|npx\s+serve|http-server)").unwrap()
-    })
-}
-
 pub fn sleep_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?i)(^|\s|;)(sleep\s+\d|Start-Sleep\s|timeout\s+/t\s)").unwrap())

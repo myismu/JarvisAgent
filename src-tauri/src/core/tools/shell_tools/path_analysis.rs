@@ -12,8 +12,8 @@
 //! - `strip_leading_env_and_wrappers()`: 剥离段首环境变量赋值与无副作用包装器，提取真实主命令词元
 //!
 //! ## Dependencies
-//! - Internal: `crate::infra::shell_dialect`, `crate::infra::shell_env`, `crate::infra::config::data_paths`,
-//!   `crate::core::tools::framework::permission`
+//! - Internal: `super::lexer`, `crate::infra::shell_dialect`, `crate::infra::shell_env`,
+//!   `crate::infra::config::data_paths`, `crate::core::tools::framework::permission`
 //!
 //! ## Constraints
 //! - 外层策略判定（`policy_guard`）与内层执行二道门（`execution`）必须共用本模块，保证唯一口径
@@ -21,6 +21,11 @@
 
 use std::path::{Path, PathBuf};
 
+use super::lexer::{
+    extract_command_basename, is_bash_control_prefix, is_harmless_redirect_target,
+    is_valid_env_ident, parse_bash_env_assignment, parse_ps_env_assignment, parse_segment,
+    parse_segments, strip_segment_prefix_words, ShellWord,
+};
 use crate::core::tools::framework::permission::{has_parent_dir_segment, is_within_workspace};
 use crate::core::tools::shell_tools::regexes::READONLY_GIT_ARGS;
 use crate::infra::shell_dialect::ShellDialect;
@@ -149,32 +154,6 @@ const MUTATING_CARGO_SUBCOMMANDS: &[&str] = &[
     "install", "publish", "fix", "fmt", "clean", "package", "vendor",
 ];
 
-/// 词法切分后的单个 Shell 词元。
-///
-/// 相比旧版 `split_command_tokens`，这里把相邻的未引号片段和引号片段保留在同一词元内，
-/// 例如 `PATH="/c/Users/沐/.cargo/bin:$PATH"` 不再被硬劈成 `PATH=` 和 `"/c/..."` 两截。
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ShellWord {
-    /// 去除语法引号后的语义值
-    value: String,
-    /// 是否出现过引号
-    quoted: bool,
-    /// 是否整词被单引号包裹（Bash 单引号内 `$VAR` 不展开）
-    single_quoted: bool,
-}
-
-/// 解析重定向词元的结果
-enum RedirectParse {
-    /// 不是重定向词元
-    NotRedirect,
-    /// 无害重定向（`2>&1`、`1>&2`、`/dev/null`、`nul`、`$null` 等）
-    Harmless,
-    /// 独立重定向操作符（如 `>`、`>>`、`2>`），目标在下一个词元
-    NeedsNextWord,
-    /// 紧贴形态的落盘重定向（如 `>/e/out.txt`），已提取目标路径文本
-    Target(String),
-}
-
 /// 返回应用受管 `skills/` 根目录（与 `core::tools::load_all_skills()` 同源）。
 ///
 /// 使用非 panic 版 `try_data_root()`，在单元测试未初始化 `AGENT_HOME_DIR` 时安全返回 `None`。
@@ -207,14 +186,26 @@ pub fn analyze_command_paths_with(
 ) -> Result<CommandPathAnalysis, String> {
     let mut analysis = CommandPathAnalysis::default();
 
-    for segment in split_segments(dialect, cmd) {
-        let words = tokenize_segment(dialect, &segment);
-        if words.is_empty() {
+    for parsed in parse_segments(dialect, cmd) {
+        // 先校验本段全部引号外输出重定向目标（含紧贴引号 `>"/e/out.txt"` 与无命令的裸重定向 `>/e/out.txt`）
+        for target in &parsed.redirect_targets {
+            if is_harmless_redirect_target(&target.value) {
+                continue;
+            }
+            classify_explicit_write_target(
+                dialect,
+                &target.value,
+                target.single_quoted,
+                workspace,
+                &mut analysis,
+            )?;
+        }
+        if parsed.words.is_empty() {
             continue;
         }
         analyze_segment(
             dialect,
-            &words,
+            &parsed.words,
             workspace,
             system_path_dirs,
             managed_skills_dir,
@@ -230,47 +221,11 @@ pub fn analyze_command_paths_with(
 /// 供 `policy_guard::command_prefix_scope` 复用，避免 `PATH="/c/..." cargo test`
 /// 被当成非白名单命令整串做精确匹配，而是准确提取出主命令 `cargo test`。
 pub fn strip_leading_env_and_wrappers(dialect: &ShellDialect, segment: &str) -> Vec<String> {
-    let words = tokenize_segment(dialect, segment);
-    if words.is_empty() {
-        return Vec::new();
-    }
-
-    // PowerShell 纯 `$env:VAR = ...` 赋值段没有后续主命令，返回空
-    if !dialect.is_bash() && parse_ps_env_assignment(&words).is_some() {
-        return Vec::new();
-    }
-
-    let mut idx = 0;
-    // 跳过 Bash 控制流关键字（如 `do printf ...`、`then cargo ...`）
-    if dialect.is_bash() {
-        while idx < words.len() && is_bash_control_prefix(&words[idx].value) {
-            idx += 1;
-        }
-    }
-
-    // `export VAR=...` 整段都是环境设置，不含实际可执行命令
-    if dialect.is_bash() && idx < words.len() && words[idx].value == "export" {
-        return Vec::new();
-    }
-
-    // 跳过段首前导赋值（`PATH=...`）与包装器（`env` / `command` / `time` / `nice` / `&`）
-    while idx < words.len() {
-        let val = words[idx].value.as_str();
-        if dialect.is_bash() && parse_bash_env_assignment(val).is_some() {
-            idx += 1;
-            continue;
-        }
-        let lower = val.to_ascii_lowercase();
-        if matches!(lower.as_str(), "env" | "command" | "time" | "nice")
-            || (!dialect.is_bash() && val == "&")
-        {
-            idx += 1;
-            continue;
-        }
-        break;
-    }
-
-    words[idx..].iter().map(|w| w.value.clone()).collect()
+    let parsed = parse_segment(dialect, segment);
+    strip_segment_prefix_words(dialect, &parsed.words)
+        .iter()
+        .map(|w| w.value.clone())
+        .collect()
 }
 
 /// 分析单个命令段内的全部词元。
@@ -387,8 +342,7 @@ fn analyze_segment(
     let is_interpreter = SCRIPT_INTERPRETERS.contains(&cmd_basename.as_str());
     let mut interpreter_script_checked = false;
 
-    // 跨词元状态标记
-    let mut expect_redirect_target = false;
+    // 跨词元状态标记（重定向目标已由 `lexer::parse_segments` 提前分离并校验）
     let mut expect_write_option_value = false;
     let mut expect_inline_pattern = false;
     let mut expect_interpreter_non_path_value = false;
@@ -397,39 +351,7 @@ fn analyze_segment(
         let w = &words[idx];
         idx += 1;
 
-        // 5a. 上一个词是独立重定向符（如 `>`、`>>`、`2>`）→ 当前词是明确落盘目标
-        if expect_redirect_target {
-            expect_redirect_target = false;
-            if is_harmless_redirect_target(&w.value) {
-                continue;
-            }
-            classify_explicit_write_target(
-                dialect,
-                &w.value,
-                w.single_quoted,
-                workspace,
-                analysis,
-            )?;
-            continue;
-        }
-
-        // 5b. 检测当前词是否为重定向（独立或紧贴）
-        if !w.quoted {
-            match parse_redirection_word(&w.value) {
-                RedirectParse::Harmless => continue,
-                RedirectParse::NeedsNextWord => {
-                    expect_redirect_target = true;
-                    continue;
-                }
-                RedirectParse::Target(target) => {
-                    classify_explicit_write_target(dialect, &target, false, workspace, analysis)?;
-                    continue;
-                }
-                RedirectParse::NotRedirect => {}
-            }
-        }
-
-        // 5c. 上一个词是明确写选项（如 `--target-dir`、`-o`、`--prefix`）→ 当前词是写目标
+        // 5a. 上一个词是明确写选项（如 `--target-dir`、`-o`、`--prefix`）→ 当前词是写目标
         if expect_write_option_value {
             expect_write_option_value = false;
             classify_explicit_write_target(
@@ -936,348 +858,11 @@ fn has_paired_windows_percent_var(token: &str) -> bool {
     false
 }
 
-/// 拆分引号感知的命令段（`;`、`&&`、`||`、`|`、换行；Bash 下非重定向的单 `&`）。
-fn split_segments(dialect: &ShellDialect, cmd: &str) -> Vec<String> {
-    let mut segments: Vec<String> = Vec::new();
-    let mut current = String::new();
-    let mut quote: Option<char> = None;
-    let chars: Vec<char> = cmd.chars().collect();
-    let mut i = 0;
-
-    while i < chars.len() {
-        let ch = chars[i];
-
-        if let Some(q) = quote {
-            current.push(ch);
-            // Bash 双引号内支持 `\"` / `\\` 转义；PowerShell 双引号内支持 `` `" `` 转义
-            if q == '"' {
-                if dialect.is_bash() && ch == '\\' && i + 1 < chars.len() {
-                    i += 1;
-                    current.push(chars[i]);
-                    i += 1;
-                    continue;
-                }
-                if !dialect.is_bash() && ch == '`' && i + 1 < chars.len() {
-                    i += 1;
-                    current.push(chars[i]);
-                    i += 1;
-                    continue;
-                }
-            }
-            if ch == q {
-                quote = None;
-            }
-            i += 1;
-            continue;
-        }
-
-        // Bash 引号外支持反斜杠转义（如 `\;`、`\|` 不算段分隔符）
-        if dialect.is_bash() && ch == '\\' && i + 1 < chars.len() {
-            current.push(ch);
-            i += 1;
-            current.push(chars[i]);
-            i += 1;
-            continue;
-        }
-
-        match ch {
-            '\'' | '"' => {
-                quote = Some(ch);
-                current.push(ch);
-                i += 1;
-            }
-            '\n' | '\r' | ';' => {
-                push_non_empty_segment(&mut segments, &mut current);
-                i += 1;
-            }
-            '|' => {
-                if i + 1 < chars.len() && chars[i + 1] == '|' {
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-                push_non_empty_segment(&mut segments, &mut current);
-            }
-            '&' => {
-                if i + 1 < chars.len() && chars[i + 1] == '&' {
-                    push_non_empty_segment(&mut segments, &mut current);
-                    i += 2;
-                } else if !dialect.is_bash() {
-                    // PowerShell 单个 `&` 是调用操作符（`& "C:\...\cargo.exe"`），保留在段内
-                    current.push(ch);
-                    i += 1;
-                } else {
-                    // Bash：`2>&1`、`>&2`、`&>/dev/null` 中的 `&` 是重定向语法，不切段
-                    let prev_is_redir = i > 0 && matches!(chars[i - 1], '>' | '<');
-                    let next_is_redir = i + 1 < chars.len() && chars[i + 1] == '>';
-                    if prev_is_redir || next_is_redir {
-                        current.push(ch);
-                        i += 1;
-                    } else {
-                        push_non_empty_segment(&mut segments, &mut current);
-                        i += 1;
-                    }
-                }
-            }
-            _ => {
-                current.push(ch);
-                i += 1;
-            }
-        }
-    }
-
-    push_non_empty_segment(&mut segments, &mut current);
-    segments
-}
-
-fn push_non_empty_segment(segments: &mut Vec<String>, current: &mut String) {
-    let trimmed = current.trim();
-    if !trimmed.is_empty() {
-        segments.push(trimmed.to_string());
-    }
-    current.clear();
-}
-
-/// 将单个命令段按 Shell 词法切分为 `ShellWord` 列表。
-///
-/// 关键改进：
-/// 1. 保留 `KEY="VALUE"` 为单个词元，不从引号边界强行截断；
-/// 2. 识别引号外紧贴在普通词之后的重定向符（如 `echo "hi">/e/out.txt`），先刷出前词再起重定向词元。
-fn tokenize_segment(dialect: &ShellDialect, segment: &str) -> Vec<ShellWord> {
-    let mut words: Vec<ShellWord> = Vec::new();
-    let mut value = String::new();
-    let mut quote: Option<char> = None;
-    let mut saw_quote = false;
-    let mut all_single_quoted = true;
-    let mut has_any_char = false;
-
-    let chars: Vec<char> = segment.chars().collect();
-    let mut i = 0;
-
-    let flush = |words: &mut Vec<ShellWord>,
-                 value: &mut String,
-                 saw_quote: &mut bool,
-                 all_single_quoted: &mut bool,
-                 has_any_char: &mut bool| {
-        if *has_any_char {
-            words.push(ShellWord {
-                value: std::mem::take(value),
-                quoted: *saw_quote,
-                single_quoted: *saw_quote && *all_single_quoted,
-            });
-            *saw_quote = false;
-            *all_single_quoted = true;
-            *has_any_char = false;
-        }
-    };
-
-    while i < chars.len() {
-        let ch = chars[i];
-
-        if let Some(q) = quote {
-            if q == '"' {
-                if dialect.is_bash() && ch == '\\' && i + 1 < chars.len() {
-                    let next = chars[i + 1];
-                    if matches!(next, '"' | '\\' | '$' | '`') {
-                        value.push(next);
-                        i += 2;
-                        continue;
-                    }
-                }
-                if !dialect.is_bash() && ch == '`' && i + 1 < chars.len() {
-                    let next = chars[i + 1];
-                    value.push(next);
-                    i += 2;
-                    continue;
-                }
-            }
-            if ch == q {
-                quote = None;
-            } else {
-                value.push(ch);
-            }
-            i += 1;
-            continue;
-        }
-
-        // 引号外空白：结束当前词元
-        if ch == ' ' || ch == '\t' {
-            flush(
-                &mut words,
-                &mut value,
-                &mut saw_quote,
-                &mut all_single_quoted,
-                &mut has_any_char,
-            );
-            i += 1;
-            continue;
-        }
-
-        // 引号外遇到 `>`：若前词不是纯重定向前缀（`1`/`2`/`*`/`&`），先刷出前词，避免 `echo "hi">/e/out` 粘连
-        if ch == '>' && has_any_char && !is_redirect_fd_prefix(&value) {
-            flush(
-                &mut words,
-                &mut value,
-                &mut saw_quote,
-                &mut all_single_quoted,
-                &mut has_any_char,
-            );
-        }
-
-        // Bash 引号外反斜杠转义
-        if dialect.is_bash() && ch == '\\' && i + 1 < chars.len() {
-            has_any_char = true;
-            all_single_quoted = false;
-            let next = chars[i + 1];
-            value.push(next);
-            i += 2;
-            continue;
-        }
-
-        if ch == '\'' || ch == '"' {
-            has_any_char = true;
-            saw_quote = true;
-            if ch != '\'' {
-                all_single_quoted = false;
-            }
-            quote = Some(ch);
-            i += 1;
-            continue;
-        }
-
-        has_any_char = true;
-        all_single_quoted = false;
-        value.push(ch);
-        i += 1;
-    }
-
-    flush(
-        &mut words,
-        &mut value,
-        &mut saw_quote,
-        &mut all_single_quoted,
-        &mut has_any_char,
-    );
-    words
-}
-
-/// 当前已累积前缀是否属于重定向 fd 前缀（如 `1`、`2`、`*`、`&` 或已含 `>`）。
-fn is_redirect_fd_prefix(prefix: &str) -> bool {
-    matches!(prefix, "1" | "2" | "*" | "&")
-        || prefix.ends_with('>')
-        || (prefix.len() == 1 && prefix.as_bytes()[0].is_ascii_digit())
-}
-
-/// 解析重定向词元形态（兼容 `>`、`>>`、`2>`、`2>>`、`1>&2`、`&>/dev/null`、`>/e/out.txt`）。
-fn parse_redirection_word(word: &str) -> RedirectParse {
-    let rest = if let Some(r) = word.strip_prefix("&>>") {
-        r
-    } else if let Some(r) = word.strip_prefix("&>") {
-        r
-    } else if let Some(r) = word.strip_prefix("*>>") {
-        r
-    } else if let Some(r) = word.strip_prefix("*>") {
-        r
-    } else if let Some(r) = word.strip_prefix(">>") {
-        r
-    } else if let Some(r) = word.strip_prefix('>') {
-        r
-    } else if word.len() >= 2 && word.as_bytes()[0].is_ascii_digit() && word.as_bytes()[1] == b'>' {
-        if word.len() >= 3 && word.as_bytes()[2] == b'>' {
-            &word[3..]
-        } else {
-            &word[2..]
-        }
-    } else {
-        return RedirectParse::NotRedirect;
-    };
-
-    let target = rest.trim();
-    if target.is_empty() {
-        return RedirectParse::NeedsNextWord;
-    }
-    // `>&2`、`2>&1`、`>&-` 是 fd 复制或关闭，不落盘
-    if target.starts_with('&') {
-        return RedirectParse::Harmless;
-    }
-    if is_harmless_redirect_target(target) {
-        return RedirectParse::Harmless;
-    }
-    RedirectParse::Target(target.to_string())
-}
-
-fn is_harmless_redirect_target(target: &str) -> bool {
-    matches!(
-        target.to_ascii_lowercase().as_str(),
-        "/dev/null" | "nul" | "$null" | "/dev/stdout" | "/dev/stderr" | "/dev/tty"
-    )
-}
-
 fn is_harmless_device_path(token: &str) -> bool {
     matches!(
         token,
         "/dev/null" | "/dev/stdout" | "/dev/stderr" | "/dev/tty" | "/dev/zero"
     )
-}
-
-/// 解析 Bash `NAME=VALUE` 形态环境变量赋值
-fn parse_bash_env_assignment(word: &str) -> Option<(&str, &str)> {
-    let (name, rhs) = word.split_once('=')?;
-    if is_valid_env_ident(name) {
-        Some((name, rhs))
-    } else {
-        None
-    }
-}
-
-/// 解析 PowerShell `$env:VAR = <expr>` / `$env:VAR += <expr>`（兼容带空格与无空格紧贴写法）
-fn parse_ps_env_assignment(words: &[ShellWord]) -> Option<(String, Vec<String>)> {
-    let first = words.first()?.value.as_str();
-    let lower = first.to_ascii_lowercase();
-
-    // 紧贴写法：`$env:PATH="C:\a;"+$env:PATH` 或 `$env:PATH+=";C:\a"`
-    if let Some(after_prefix) = strip_ps_env_prefix(&lower, first) {
-        if let Some((var_part, rhs_first)) = split_ps_assignment_op(after_prefix) {
-            if is_valid_env_ident(var_part) {
-                let mut rhs = Vec::new();
-                if !rhs_first.is_empty() {
-                    rhs.push(rhs_first.to_string());
-                }
-                rhs.extend(words[1..].iter().map(|w| w.value.clone()));
-                return Some((var_part.to_string(), rhs));
-            }
-        }
-        // 分离写法：`$env:PATH = ...` / `$env:PATH += ...`
-        if is_valid_env_ident(after_prefix)
-            && words.len() >= 3
-            && matches!(words[1].value.as_str(), "=" | "+=")
-        {
-            let rhs = words[2..].iter().map(|w| w.value.clone()).collect();
-            return Some((after_prefix.to_string(), rhs));
-        }
-    }
-    None
-}
-
-fn strip_ps_env_prefix<'a>(lower: &str, original: &'a str) -> Option<&'a str> {
-    if lower.starts_with("$env:") {
-        Some(&original[5..])
-    } else if lower.starts_with("${env:") {
-        let rest = &original[6..];
-        rest.strip_suffix('}').or(Some(rest))
-    } else {
-        None
-    }
-}
-
-fn split_ps_assignment_op(text: &str) -> Option<(&str, &str)> {
-    if let Some((l, r)) = text.split_once("+=") {
-        Some((l.trim_end_matches('}'), r))
-    } else if let Some((l, r)) = text.split_once('=') {
-        Some((l.trim_end_matches('}'), r))
-    } else {
-        None
-    }
 }
 
 /// 将白名单工具链变量的右侧表达式拆成独立路径项列表。
@@ -1687,30 +1272,6 @@ fn cargo_subcommand_is_mutating(args: &[&str]) -> bool {
     false
 }
 
-fn is_bash_control_prefix(word: &str) -> bool {
-    matches!(word, "do" | "then" | "else" | "elif" | "!")
-}
-
-fn is_valid_env_ident(name: &str) -> bool {
-    let mut chars = name.chars();
-    match chars.next() {
-        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
-        _ => return false,
-    }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
-fn extract_command_basename(raw_cmd: &str) -> String {
-    let file_name = raw_cmd.rsplit(['/', '\\']).next().unwrap_or(raw_cmd);
-    let lower = file_name.to_ascii_lowercase();
-    for ext in [".exe", ".cmd", ".bat"] {
-        if let Some(stem) = lower.strip_suffix(ext) {
-            return stem.to_string();
-        }
-    }
-    lower
-}
-
 fn is_windows_absolute(token: &str) -> bool {
     let bytes = token.as_bytes();
     bytes.len() >= 3
@@ -1922,6 +1483,9 @@ mod tests {
         let cases = [
             (r#"echo hi > /e/other/out.txt"#, r"E:\other\out.txt"),
             (r#"echo hi>/e/other/out.txt"#, r"E:\other\out.txt"),
+            (r#"echo "hi">"/e/other/out.txt""#, r"E:\other\out.txt"),
+            (r#"> /e/other/out.txt"#, r"E:\other\out.txt"),
+            (r#"> /e/other/out.txt echo hi"#, r"E:\other\out.txt"),
             (r#"npm --prefix=/e/other install"#, r"E:\other"),
             (r#"npm --prefix /e/other install"#, r"E:\other"),
             (

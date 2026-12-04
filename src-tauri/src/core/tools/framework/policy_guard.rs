@@ -121,6 +121,31 @@ mod tests {
     }
 
     #[test]
+    fn node_diagnostic_commands_with_arrows_and_vite_paths_are_not_denied_or_warned() {
+        // 实测回归：三条只读 node -e 排查命令包含引号内 `=>` / `->` 和 `'node_modules/vite'`，
+        // 既不能被误判为 shell 重定向写盘（deny），也不能被误判为长周期 vite 开发服务器（warning）。
+        let ws = std::path::Path::new("E:/proj");
+        for cmd in [
+            r#"node -e "const fs=require('fs');for(const p of ['node_modules','node_modules/vitest','node_modules/vitest/vitest.mjs','node_modules/vite','node_modules/.bin/vitest']){try{const s=fs.lstatSync(p);console.log(p,'=>',s.isSymbolicLink()?'SYMLINK->'+fs.readlinkSync(p):(s.isDirectory()?'DIR':'FILE size='+s.size));}catch(e){console.log(p,'=> ERR',e.code,e.message);}}""#,
+            r#"node -e "const fs=require('fs');const base='node_modules/.pnpm/vitest@5.1.1_@types+node@26_0b3643103009fb9c75258dafc80bcda9/node_modules';for(const n of ['std-env','vite','@vitest']){const p=base+'/'+n;try{const s=fs.lstatSync(p);if(s.isSymbolicLink()){const t=fs.readlinkSync(p);console.log(n,'SYMLINK ->',t,'exists=',fs.existsSync(p));}else{console.log(n,'REAL',s.isDirectory()?'DIR':'FILE');}}catch(e){console.log(n,'ERR',e.code,e.message);}}""#,
+            r#"node -e "const fs=require('fs'),path=require('path');const link=path.join('node_modules','.pnpm','vitest@5.1.1_@types+node@26_0b3643103009fb9c75258dafc80bcda9','node_modules','std-env');const t=fs.readlinkSync(link);console.log('TARGET:',JSON.stringify(t));console.log('codes:',[...t].map(c=>c.charCodeAt(0)).slice(0,10).join(','));const real=fs.realpathSync('node_modules/.pnpm/std-env@4.3.0/node_modules/std-env');console.log('REALPATH:',JSON.stringify(real));console.log('normalized-eq:',path.resolve(t).toLowerCase()===real.toLowerCase());""#,
+        ] {
+            let verdict =
+                inspect_existing_guards("RunCommand", &json!({ "command": cmd }), Some(ws));
+            assert!(
+                verdict.deny_reason.is_none(),
+                "只读 node -e 排查命令不应被拒绝：{cmd} -> {:?}",
+                verdict.deny_reason
+            );
+            assert!(
+                verdict.warning.is_none(),
+                "只读 node -e 排查命令不应误触发长周期警示：{cmd} -> {:?}",
+                verdict.warning
+            );
+        }
+    }
+
+    #[test]
     fn command_segments_split_on_chain_operators_but_not_in_quotes() {
         assert_eq!(split_command_segments("npm install"), ["npm install"]);
         assert_eq!(

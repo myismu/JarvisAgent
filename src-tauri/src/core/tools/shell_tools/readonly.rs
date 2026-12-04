@@ -9,12 +9,15 @@
 //! - `is_readonly_command_unix()`: Unix 只读判定
 //!
 //! ## Dependencies
-//! - Internal: `super::guards`, `super::regexes`
+//! - Internal: `super::guards`, `super::lexer`, `super::regexes`
 //! - External: `regex`
 
 use super::guards::*;
+use super::lexer;
 use super::regexes::*;
+use crate::infra::shell_dialect::ShellDialect;
 use regex::Regex;
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 /// 剥离命令开头连续的 PowerShell 赋值前缀（`$var =` / `$a = $b =`）。
@@ -141,24 +144,11 @@ pub fn is_readonly_command_windows(cmd: &str) -> bool {
     if Regex::new(r"(?i)\$\w+\s*=").unwrap().is_match(cmd) {
         return false;
     }
-    // 输出重定向到文件（> 但不是 > $null 和 > NUL 和 > /dev/null）
-    //
-    // 入口判定与 execution.rs 共用 has_file_redirect：`>` / `>>` 后紧跟 `&` 是文件描述符
-    // 复制（`1>&2` / `2>&1`），不落盘，不该让整条命令丢掉"只读"身份。
-    // 两处口径必须一致，改一处就要同步另一处。
-    if super::execution::has_file_redirect(cmd) {
-        // 提取 > 后面的内容，检查是否为安全的空重定向
-        if let Some(gt_pos) = cmd.find('>') {
-            let after = cmd[gt_pos + 1..].trim_start();
-            let after_lower = after.to_lowercase();
-            if !after_lower.starts_with("$null")
-                && !after_lower.starts_with("nul")
-                && !after_lower.starts_with("/dev/null")
-                && !after_lower.starts_with("&")
-            {
-                return false;
-            }
-        }
+    // 输出重定向到文件（统一走 lexer::has_file_redirect 唯一口径）：
+    // 引号内 `>` 不误伤、空设备（$null/NUL//dev/null）与 fd 复制（2>&1/1>&2）放行，
+    // 且逐个检查所有重定向，防止 `> $null; ... > out.txt` 漏判。
+    if lexer::has_file_redirect(&ShellDialect::PowerShell, cmd) {
+        return false;
     }
     // Splatting
     if Regex::new(r"@\w+").unwrap().is_match(cmd) {
@@ -259,14 +249,14 @@ pub fn is_readonly_command_unix(cmd: &str) -> bool {
     if Regex::new(r"\$\w+\s*=").unwrap().is_match(cmd) {
         return false;
     }
-    // 重定向到文件（> 但不是 > /dev/null 和 > &2）
-    if cmd.contains('>') {
-        if let Some(gt_pos) = cmd.find('>') {
-            let after = cmd[gt_pos + 1..].trim_start();
-            if !after.starts_with("/dev/null") && !after.starts_with("&") {
-                return false;
-            }
-        }
+    // 输出重定向到文件（与 Windows 侧、execution.rs 共用 lexer::has_file_redirect 唯一口径）：
+    // 引号内 `>`（如 `rg "=>"`）不误判；同时逐个校验全部重定向，防止 `2>/dev/null > out.txt` 漏判。
+    let unix_dialect = ShellDialect::Bash {
+        program: PathBuf::from("bash"),
+        git_bash: cfg!(windows),
+    };
+    if lexer::has_file_redirect(&unix_dialect, cmd) {
+        return false;
     }
     if Regex::new(r"@\w+").unwrap().is_match(cmd) {
         return false;
@@ -664,6 +654,48 @@ mod tests {
             check_command_safety("flask run"),
             SafetyResult::Warn(_)
         ));
+        // 补充：带前缀选项/路径/环境变量/链式段首的长周期命令仍应警示
+        for cmd in [
+            "npm start",
+            "pnpm --dir web dev",
+            "yarn dev",
+            "vite --port 5173",
+            "./node_modules/.bin/vite",
+            "npx vite",
+            "pnpm exec vite",
+            "vue-cli-service serve",
+            "python manage.py runserver",
+            "uvicorn main:app --reload",
+            "npx serve dist",
+            "http-server dist",
+            "npm install && npm run dev",
+        ] {
+            assert!(
+                matches!(check_command_safety(cmd), SafetyResult::Warn(_)),
+                "段首长周期开发服务器应警示：{cmd}"
+            );
+        }
+    }
+
+    #[test]
+    pub fn test_long_running_ignores_non_head_arguments() {
+        // 仅出现在路径、字符串参数、提交信息中，或一次性 build/版本查询，不应触发长周期警示
+        for cmd in [
+            r#"node -e "const fs=require('fs');console.log(['node_modules/vite','vite'])""#,
+            "cat vite.config.ts",
+            "git diff vite.config.ts",
+            r#"rg "npm run dev" README.md"#,
+            r#"git commit -m "docs: update vite and flask run guide""#,
+            "vite build",
+            "vite --version",
+            "uvicorn --version",
+        ] {
+            assert_eq!(
+                check_long_running(cmd),
+                None,
+                "非段首长周期命令不应误警示：{cmd}"
+            );
+        }
     }
 
     #[test]
@@ -1112,6 +1144,9 @@ mod posix_readonly_tests {
             "gzip -l a.gz",
             "sort file.txt",
             "uniq file.txt",
+            r#"rg "a => b" src/"#,
+            r#"grep "->" README.md"#,
+            r#"git log --format="%h -> %s" -n 5"#,
         ] {
             assert!(
                 is_readonly_command_for(&dialect, cmd),
@@ -1119,5 +1154,22 @@ mod posix_readonly_tests {
                 cmd
             );
         }
+    }
+
+    /// 多重重定向漏检回归：首个重定向指向空设备但后续重定向落盘，必须判为非只读
+    #[test]
+    fn redirect_after_null_device_is_not_readonly() {
+        let bash_dialect = bash();
+        assert!(!is_readonly_command_for(
+            &bash_dialect,
+            "git status 2>/dev/null > out.txt"
+        ));
+        assert!(!is_readonly_command_for(&bash_dialect, r#"ls >"out.txt""#));
+        assert!(!super::is_readonly_command_windows(
+            "Get-ChildItem > $null; Write-Output hi > out.txt"
+        ));
+        assert!(super::is_readonly_command_windows(
+            r#"Select-String "a => b" a.txt"#
+        ));
     }
 }

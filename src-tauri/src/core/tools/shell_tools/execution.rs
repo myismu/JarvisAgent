@@ -3,10 +3,11 @@
 //! 处理本地或沙箱环境中的 Shell 命令执行，包含超时控制、输出截取和安全校验。
 //!
 //! ## Key Exports
-//! -  run_shell(): 工具入口：执行 Shell 命令（支持同步/后台模式）
+//! - `run_shell()`: 工具入口：执行 Shell 命令（支持同步/后台模式）
+//! - `is_file_mutation_command()` / `is_file_mutation_command_for()`: 文件修改类命令检测（与 `policy_guard` 共用）
 //!
 //! ## Dependencies
-//! - Internal: super::security, super::utils, crate::core::tools::framework::permission
+//! - Internal: super::lexer, super::security, super::utils, crate::core::tools::framework::permission
 //! - External: serde_json, tauri, tokio
 //!
 //! ## Constraints
@@ -18,6 +19,11 @@ use super::super::framework::permission::{
     PermissionKind,
 };
 use super::background::background_run_internal;
+use super::lexer::{
+    extract_command_basename, extract_shell_wrapper, has_file_redirect as lexer_has_file_redirect,
+    parse_segments, strip_segment_prefix_words, ShellWord, UnwrappedShellCommand,
+    MAX_SHELL_WRAPPER_DEPTH,
+};
 use super::readonly::is_readonly_command;
 use super::security::*;
 use super::utils::{is_exit_code_error, *};
@@ -27,6 +33,7 @@ use crate::infra::background::{
     RunningProcessHandover,
 };
 use crate::infra::shell_command::NoWindow;
+use crate::infra::shell_dialect::ShellDialect;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -40,107 +47,141 @@ const DEFAULT_WAIT_BEFORE_BG_SECS: u64 = 60;
 /// 子代理（禁止转后台）默认最大超时（秒）：超时仍严格终止整棵进程树
 const DEFAULT_SUBAGENT_TIMEOUT_SECS: u64 = 120;
 
-/// 判断命令里是否存在**真正落盘**的输出重定向。
+/// 递归收集命令行（含 `cmd /c` / `powershell -Command` / `bash -c` 等嵌套 Shell 调用）中
+/// 每个有效命令段的词元列表（已按引号感知切段，并剥离前导环境变量赋值与 `env`/`&` 包装器）。
 ///
-/// `>` / `>>` 后紧跟 `&` 是文件描述符复制（`1>&2` / `2>&1`），只改输出流、不写文件，
-/// 因此不算重定向。以前的 `contains('>')` 一刀切把 `cmd /c "echo log 1>&2"` 误判成写盘。
-///
-/// 只认 ASCII 字节，与 `is_file_mutation_command` 里 `to_lowercase()` 后的口径一致；
-/// 两侧（本模块与 readonly.rs）必须共用本函数，避免判定漂移。
-pub(super) fn has_file_redirect(cmd: &str) -> bool {
-    let b = cmd.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'>' {
-            // `>>` 追加写：跳过第二个 '>' 再看后面是否是 '&' 或空设备
-            let after = if b.get(i + 1) == Some(&b'>') {
-                i + 2
-            } else {
-                i + 1
-            };
-            if b.get(after) == Some(&b'&') {
-                // `1>&2` / `2>&1`：复制型重定向，不落盘，跳过
-                i = after + 1;
-                continue;
-            }
-            // 跳过重定向符与目标之间的空白，提取目标 token
-            let mut start = after;
-            while start < b.len() && b[start].is_ascii_whitespace() {
-                start += 1;
-            }
-            let mut end = start;
-            while end < b.len()
-                && !b[end].is_ascii_whitespace()
-                && !matches!(b[end], b';' | b'|' | b'&' | b')' | b'\r' | b'\n')
-            {
-                end += 1;
-            }
-            let target = cmd[start..end]
-                .trim_matches(|c| c == '"' || c == '\'')
-                .to_ascii_lowercase();
-            // 丢弃输出的空设备重定向（`/dev/null` / `nul` / `$null`）不写盘，放行后继续扫描后续命令
-            if matches!(target.as_str(), "/dev/null" | "nul" | "$null") {
-                i = end;
-                continue;
-            }
-            return true;
-        }
-        i += 1;
-    }
-    false
+/// 为什么不用旧版裸 `split([';', '|', '\n'])`：
+/// 旧版不感知引号，`node -e "const a=1; rm(x)"`、`rg "foo; cd bar"` 会把引号里的 `;`
+/// 当成命令分隔符，把内联代码或搜索词误判成独立命令。
+fn collect_effective_segments(dialect: &ShellDialect, cmd: &str) -> Vec<Vec<ShellWord>> {
+    let mut out = Vec::new();
+    collect_effective_segments_depth(dialect, cmd, 0, &mut out);
+    out
 }
 
-/// 取出命令的「段首命令名」，供别名判定使用。
-///
-/// 按 `;`、`|`、换行、`&&` 切段，每段取第一个 token；遇到 `cmd /c` /
-/// `powershell -command` 包装则跳过开关取真正的命令名。
-///
-/// 为什么不用 `contains("del ")`：那样 `rg "del "`、`git log --grep="rm "`
-/// 这类**参数里的字样**也会被当成删除命令拦住。
-fn command_names(cmd: &str) -> Vec<String> {
-    let normalized = cmd.replace("&&", ";");
-    normalized
-        .split([';', '|', '\n'])
-        .filter_map(|seg| {
-            let mut tokens = seg.split_whitespace();
-            let mut first = tokens
-                .next()?
-                .trim_matches(|c| c == '"' || c == '\'')
-                .to_string();
-            let lower = first.to_lowercase();
-            if matches!(lower.as_str(), "cmd" | "powershell" | "pwsh") {
-                for tok in tokens {
-                    let t = tok.trim_matches(|c| c == '"' || c == '\'');
-                    if t.starts_with('/') || t.starts_with('-') {
-                        continue;
+fn collect_effective_segments_depth(
+    dialect: &ShellDialect,
+    cmd: &str,
+    depth: usize,
+    out: &mut Vec<Vec<ShellWord>>,
+) {
+    if depth > MAX_SHELL_WRAPPER_DEPTH {
+        return;
+    }
+    for parsed in parse_segments(dialect, cmd) {
+        let body = strip_segment_prefix_words(dialect, &parsed.words);
+        if body.is_empty() {
+            continue;
+        }
+        if let Some(unwrapped) = extract_shell_wrapper(body) {
+            match unwrapped {
+                UnwrappedShellCommand::Script {
+                    dialect: inner_dialect,
+                    command: inner_cmd,
+                } => {
+                    collect_effective_segments_depth(&inner_dialect, &inner_cmd, depth + 1, out);
+                }
+                UnwrappedShellCommand::InlineWords {
+                    dialect: inner_dialect,
+                    words: inner_words,
+                } => {
+                    let inner_body = strip_segment_prefix_words(&inner_dialect, &inner_words);
+                    if !inner_body.is_empty() {
+                        out.push(inner_body.to_vec());
                     }
-                    first = t.to_string();
-                    break;
                 }
             }
-            Some(first)
+            continue;
+        }
+        out.push(body.to_vec());
+    }
+}
+
+/// 裸别名（del / rm / mv / ren / cp / tee / touch / cd 等）只有作为**段首命令**才算文件操作。
+fn has_alias_command(segments: &[Vec<ShellWord>], aliases: &[&str]) -> bool {
+    segments.iter().any(|seg| {
+        seg.first().is_some_and(|head| {
+            let base = extract_command_basename(&head.value);
+            aliases.iter().any(|a| base.eq_ignore_ascii_case(a))
         })
-        .collect()
+    })
 }
 
-/// 裸别名（del / rm / mv / ren / cp）只有作为**段首命令**才算文件操作。
-fn has_alias_command(cmd: &str, aliases: &[&str]) -> bool {
-    command_names(cmd)
-        .iter()
-        .any(|name| aliases.iter().any(|a| name.eq_ignore_ascii_case(a)))
-}
-
-/// 取某个段首命令的全部参数（用于判断"是不是带写盘开关"）。
+/// 判断命令段是否调用了指定 PowerShell 写盘 cmdlet（如 `Set-Content`、`Remove-Item`）。
 ///
-/// 与 [`command_names`] 用同一套切分口径：`;`、`|`、`&`、换行都算命令边界，
-/// 这样 `cat x | tee log` 里的 `tee` 能被单独识别出来。
-fn command_args<'a>(cmd: &'a str, name: &str) -> Vec<&'a str> {
-    cmd.split([';', '|', '&', '\n'])
-        .filter_map(|segment| {
-            let mut tokens = segment.split_whitespace();
-            let first = tokens.next()?.trim_matches(|c| c == '"' || c == '\'');
-            if first.eq_ignore_ascii_case(name) {
-                Some(tokens.collect::<Vec<_>>())
+/// 兼顾两种常见写法且不误伤搜索/提交参数：
+/// 1. 作为段首命令出现（含 `& "Remove-Item"` 这类引号调用）；
+/// 2. 在脚本块内以未引号词元出现（如 `Get-ChildItem | ForEach-Object { Remove-Item $_ }`）。
+///
+/// 引号内的普通字符串参数（如 `rg "Remove-Item" src/`）不会命中。
+fn has_ps_cmdlet(segments: &[Vec<ShellWord>], cmdlets: &[&str]) -> bool {
+    segments.iter().any(|seg| {
+        if seg.first().is_some_and(|head| {
+            let base = extract_command_basename(&head.value);
+            cmdlets.iter().any(|c| base.eq_ignore_ascii_case(c))
+        }) {
+            return true;
+        }
+        seg.iter().skip(1).any(|w| {
+            if w.quoted {
+                return false;
+            }
+            let cleaned = w.value.trim_matches(|c| matches!(c, '{' | '}' | '(' | ')'));
+            cmdlets.iter().any(|c| cleaned.eq_ignore_ascii_case(c))
+        })
+    })
+}
+
+/// 判断是否使用 `New-Item -ItemType File`（或其别名 `-Type File` / `-ItemType:File`）创建文件；
+/// `New-Item -ItemType Directory` 建目录正常放行，且不误伤引号内的搜索词。
+fn has_new_item_file(segments: &[Vec<ShellWord>]) -> bool {
+    segments.iter().any(|seg| {
+        let invokes_new_item = seg
+            .first()
+            .is_some_and(|h| extract_command_basename(&h.value).eq_ignore_ascii_case("new-item"))
+            || seg.iter().skip(1).any(|w| {
+                !w.quoted
+                    && w.value
+                        .trim_matches(|c| matches!(c, '{' | '}' | '(' | ')'))
+                        .eq_ignore_ascii_case("new-item")
+            });
+        if !invokes_new_item {
+            return false;
+        }
+        let mut iter = seg.iter().peekable();
+        while let Some(w) = iter.next() {
+            if w.quoted {
+                continue;
+            }
+            let lower = w.value.to_ascii_lowercase();
+            if lower == "-itemtype:file" || lower == "-type:file" {
+                return true;
+            }
+            if lower == "-itemtype" || lower == "-type" {
+                if let Some(next) = iter.peek() {
+                    if next.value.eq_ignore_ascii_case("file") {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    })
+}
+
+/// 取某个段首命令的全部参数（用于判断“是不是带写盘开关”，引号感知）。
+fn command_args<'a>(segments: &'a [Vec<ShellWord>], name: &str) -> Vec<&'a str> {
+    segments
+        .iter()
+        .filter_map(|seg| {
+            let head = seg.first()?;
+            if extract_command_basename(&head.value).eq_ignore_ascii_case(name) {
+                Some(
+                    seg[1..]
+                        .iter()
+                        .map(|w| w.value.as_str())
+                        .collect::<Vec<_>>(),
+                )
             } else {
                 None
             }
@@ -151,40 +192,49 @@ fn command_args<'a>(cmd: &'a str, name: &str) -> Vec<&'a str> {
 
 /// `sed -i` / `sed --in-place`：就地写回文件。
 ///
-/// 短选项按"簇"判断（`-i`、`-ni`、`-i.bak` 都算），长选项按前缀判断；
+/// 短选项按“簇”判断（`-i`、`-ni`、`-i.bak` 都算），长选项按前缀判断；
 /// `--in-place` 之外的普通 `-n`、`-e` 不误伤。
-fn sed_writes_in_place(cmd: &str) -> bool {
-    command_args(cmd, "sed").iter().any(|arg| {
+fn sed_writes_in_place(segments: &[Vec<ShellWord>]) -> bool {
+    command_args(segments, "sed").iter().any(|arg| {
         arg.starts_with("--in-place")
             || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains('i'))
     })
 }
 
 /// `dd of=...`：dd 的写盘目标不是位置参数，必须单独认。
-fn dd_writes_file(cmd: &str) -> bool {
-    command_args(cmd, "dd")
+fn dd_writes_file(segments: &[Vec<ShellWord>]) -> bool {
+    command_args(segments, "dd")
         .iter()
-        .any(|arg| arg.starts_with("of="))
+        .any(|arg| arg.to_ascii_lowercase().starts_with("of="))
 }
 
 /// `touch` / `truncate` / `install`：都会创建或改写文件，必须走专用文件工具。
 ///
 /// 这三个是 POSIX 方言下新增的入口；`rm`/`mv`/`cp`/重定向由下面的既有逻辑覆盖。
-fn posix_creates_or_truncates(cmd: &str) -> bool {
-    has_alias_command(cmd, &["touch", "truncate", "install"])
+fn posix_creates_or_truncates(segments: &[Vec<ShellWord>]) -> bool {
+    has_alias_command(segments, &["touch", "truncate", "install"])
 }
 
-/// 是否包含目录切换命令。按**段首命令名**判定，不用 contains：
-/// 否则 `rg "cd "`、`Select-String "cd "` 这类参数里的字样会被误拦（而且是硬拦）。
+/// 是否包含目录切换命令。按引号感知后的**段首命令名**判定：
+/// `rg "cd "`、`node -e "const a=1; cd(x)"` 等参数/内联代码里的字样不会误拦。
 pub(super) fn is_dir_change_command(cmd: &str) -> bool {
-    has_alias_command(cmd, &["cd", "sl", "chdir", "set-location", "push-location"])
+    let dialect = crate::infra::shell_dialect::current();
+    let segments = collect_effective_segments(&dialect, cmd);
+    has_alias_command(
+        &segments,
+        &["cd", "sl", "chdir", "set-location", "push-location"],
+    )
 }
 
-/// 检测命令是否为文件修改操作，拦截并引导 Agent 使用专用文件工具
+/// 检测命令是否为文件修改操作（按当前全局方言），拦截并引导 Agent 使用专用文件工具。
 ///
-/// 对 `pub` 是给权限"只观察"模块复用：观察阶段要按同一套结论记录"本该拒绝"，
-/// 不能另写一份判断，否则口径会漂移。
+/// 对 `pub` 是给权限判定层（`policy_guard`）复用，保证外层策略判定与执行层二道门唯一口径。
 pub fn is_file_mutation_command(cmd: &str) -> Option<&'static str> {
+    is_file_mutation_command_for(&crate::infra::shell_dialect::current(), cmd)
+}
+
+/// 显式指定执行方言的文件修改命令检测（纯函数，便于多方言单元测试全覆盖）。
+pub fn is_file_mutation_command_for(dialect: &ShellDialect, cmd: &str) -> Option<&'static str> {
     let lower = cmd.to_lowercase().trim().to_string();
 
     // ── .NET 直接调用的文件读写（PowerShell 里 `[IO.File]::WriteAllText(...)` 这种写法）──
@@ -247,54 +297,51 @@ pub fn is_file_mutation_command(cmd: &str) -> Option<&'static str> {
         );
     }
 
+    let segments = collect_effective_segments(dialect, cmd);
+
     // POSIX 方言的写文件入口（Git Bash 与 Unix 共用）：
     // 这些命令不经过 PowerShell cmdlet，但同样能绕过专用文件工具的沙箱、快照与回滚。
-    if sed_writes_in_place(&lower) {
+    if sed_writes_in_place(&segments) {
         return Some(
             "检测到 sed 就地编辑（-i）。请使用 EditFile 工具——\
              只有专用工具有沙箱检查、快照与回滚",
         );
     }
-    if has_alias_command(&lower, &["tee"]) {
+    if has_alias_command(&segments, &["tee"]) {
         return Some("请使用 WriteFile 工具写文件，不要用 tee 写文件");
     }
-    if dd_writes_file(&lower) {
+    if dd_writes_file(&segments) {
         return Some("请使用 WriteFile/EditFile 工具，不要用 dd 写文件");
     }
-    if posix_creates_or_truncates(&lower) {
+    if posix_creates_or_truncates(&segments) {
         return Some("请使用 WriteFile 工具创建或改写文件，不要用 touch/truncate/install");
     }
 
-    if lower.contains("set-content") || lower.contains("out-file") || lower.contains("add-content")
-    {
+    if has_ps_cmdlet(&segments, &["set-content", "out-file", "add-content"]) {
         return Some("请使用 WriteFile 或 EditFile 工具，不要用 PowerShell cmdlet 写文件");
     }
     // New-Item -ItemType File 创建文件需拦，-ItemType Directory 放行
-    // 只看 `-itemtype file`：以前的 `contains("file")` 会被路径/参数里的 file 字样误伤
-    if lower.contains("new-item") && lower.contains("-itemtype file") {
+    if has_new_item_file(&segments) {
         return Some("请使用 WriteFile 工具，不要用 New-Item 创建文件");
     }
-    if lower.contains("remove-item")
-        || has_alias_command(&lower, &["del", "rm", "rmdir", "deltree"])
+    if has_ps_cmdlet(&segments, &["remove-item"])
+        || has_alias_command(&segments, &["del", "rm", "rmdir", "deltree"])
     {
         return Some("请使用 DeleteFile 工具，不要用 shell 命令删除文件");
     }
-    // 只算真正落盘的重定向：`1>&2` / `2>&1` 这类 fd 复制不算（见 has_file_redirect）
-    if has_file_redirect(&lower)
-        && !lower.contains("git ")
-        && !lower.contains("npm ")
-        && !lower.contains("cargo ")
-        && !lower.contains("pnpm ")
-    {
+    // 统一走引号感知的词法重定向判定：
+    // - 引号内的 `=>` / `->` / `>`（如 `node -e`、`python -c`、`rg`、`git commit -m`）不再误判；
+    // - 真正落盘的重定向（包括 `git status > a.txt`、`npm -v && echo x > y`）一律拦截，
+    //   彻底移除旧版 `!contains("git "/"npm "/"cargo "/"pnpm ")` 补丁留下的绕过缺口。
+    if lexer_has_file_redirect(dialect, cmd) {
         return Some("请使用 WriteFile/EditFile 工具，不要用 shell 重定向写文件");
     }
-    if lower.contains("move-item")
-        || lower.contains("rename-item")
-        || has_alias_command(&lower, &["ren", "rename", "mv", "move"])
+    if has_ps_cmdlet(&segments, &["move-item", "rename-item"])
+        || has_alias_command(&segments, &["ren", "rename", "mv", "move"])
     {
         return Some("请使用 RenameFile 工具，不要用 shell 命令重命名文件");
     }
-    if lower.contains("copy-item") || has_alias_command(&lower, &["cp", "copy"]) {
+    if has_ps_cmdlet(&segments, &["copy-item"]) || has_alias_command(&segments, &["cp", "copy"]) {
         return Some("请使用 WriteFile 工具创建文件，不要用 shell 命令复制文件");
     }
     None
@@ -642,8 +689,7 @@ pub async fn run_shell(
             }
         }
 
-        let lower_cmd = cmd.to_lowercase();
-        if is_dir_change_command(&lower_cmd) {
+        if is_dir_change_command(cmd) {
             return framework::ToolCallResult::blocked(
                 "沙箱限制：禁止在沙箱会话中使用目录切换命令（cd/Set-Location）。".to_string(),
             );
@@ -1111,6 +1157,106 @@ mod file_mutation_tests {
             is_file_mutation_command("ls 2>/dev/null && echo hi > out.txt").is_some(),
             "后续包含真实落盘重定向时必须拦截"
         );
+    }
+
+    /// 实测回归：三条只读 node -e 排查命令（含 `=>`、`->` 箭头字符与 `vite` 路径）不得误拦
+    #[test]
+    fn allows_inline_code_and_quoted_arrows_in_both_dialects() {
+        use super::is_file_mutation_command_for;
+        use crate::infra::shell_dialect::ShellDialect;
+        use std::path::PathBuf;
+
+        let dialects = [
+            ShellDialect::PowerShell,
+            ShellDialect::Bash {
+                program: PathBuf::from("bash"),
+                git_bash: true,
+            },
+        ];
+        let cases = [
+            // 截图 1：探测 node_modules 路径类型
+            r#"node -e "const fs=require('fs');for(const p of ['node_modules','node_modules/vitest','node_modules/vitest/vitest.mjs','node_modules/vite','node_modules/.bin/vitest']){try{const s=fs.lstatSync(p);console.log(p,'=>',s.isSymbolicLink()?'SYMLINK->'+fs.readlinkSync(p):(s.isDirectory()?'DIR':'FILE size='+s.size));}catch(e){console.log(p,'=> ERR',e.code,e.message);}}""#,
+            // 截图 2：检查 vitest 依赖链接是否悬空
+            r#"node -e "const fs=require('fs');const base='node_modules/.pnpm/vitest@5.1.1_@types+node@26_0b3643103009fb9c75258dafc80bcda9/node_modules';for(const n of ['std-env','vite','@vitest']){const p=base+'/'+n;try{const s=fs.lstatSync(p);if(s.isSymbolicLink()){const t=fs.readlinkSync(p);console.log(n,'SYMLINK ->',t,'exists=',fs.existsSync(p));}else{console.log(n,'REAL',s.isDirectory()?'DIR':'FILE');}}catch(e){console.log(n,'ERR',e.code,e.message);}}""#,
+            // 截图 3：打印符号链接目标与真实路径精确字符（含 JS 箭头函数 `c=>`）
+            r#"node -e "const fs=require('fs'),path=require('path');const link=path.join('node_modules','.pnpm','vitest@5.1.1_@types+node@26_0b3643103009fb9c75258dafc80bcda9','node_modules','std-env');const t=fs.readlinkSync(link);console.log('TARGET:',JSON.stringify(t));console.log('codes:',[...t].map(c=>c.charCodeAt(0)).slice(0,10).join(','));const real=fs.realpathSync('node_modules/.pnpm/std-env@4.3.0/node_modules/std-env');console.log('REALPATH:',JSON.stringify(real));console.log('normalized-eq:',path.resolve(t).toLowerCase()===real.toLowerCase());""#,
+            // 其他常见引号内带 `>` / `;` / cmdlet 字样的正常命令
+            r#"python -c "if x > 0: print('a -> b')""#,
+            r#"rg "a => b" src/"#,
+            r#"jq '.count > 1' package.json"#,
+            r#"git commit -m "feat: a -> b""#,
+            r#"git log --format="%h -> %s" -n 5"#,
+            r#"node -e "const a = 1; rm(x); move(y); cd(z);""#,
+            r#"rg "Set-Content|Remove-Item|New-Item -ItemType File" src/"#,
+        ];
+
+        for dialect in &dialects {
+            for cmd in cases {
+                assert!(
+                    is_file_mutation_command_for(dialect, cmd).is_none(),
+                    "引号内符号/内联代码不应被误拦 (dialect={dialect:?}): {cmd}"
+                );
+            }
+        }
+    }
+
+    /// 移除旧版 `!contains("git "/"npm "/"cargo "/"pnpm ")` 补丁后，所有真实落盘重定向一律拦住
+    #[test]
+    fn blocks_real_redirects_even_with_git_npm_cargo_pnpm_and_wrappers() {
+        use super::is_file_mutation_command_for;
+        use crate::infra::shell_dialect::ShellDialect;
+        use std::path::PathBuf;
+
+        let bash = ShellDialect::Bash {
+            program: PathBuf::from("bash"),
+            git_bash: true,
+        };
+        let ps = ShellDialect::PowerShell;
+
+        for cmd in [
+            "git status > out.txt",
+            "git status 2>/dev/null > out.txt",
+            "npm -v && echo hack > a.ts",
+            "cargo test > test.log",
+            "pnpm -v > ver.txt",
+            r#"echo hi >"a.txt""#,
+            r#"echo hi >'a.txt'"#,
+            "> truncate.txt",
+            r#"cmd /c "echo hi > a.txt""#,
+            r#"powershell -Command "echo hi > a.txt""#,
+            r#"bash -c "echo hi > a.txt""#,
+            r#"cmd /c "del a.txt""#,
+            r#"bash -c "rm -rf build""#,
+            "/usr/bin/rm -rf build",
+            "Get-ChildItem | ForEach-Object { Remove-Item $_ }",
+            "if ($true) { Set-Content a.txt 'x' }",
+            "New-Item -ItemType:File a.txt",
+            r#"New-Item -Type "File" a.txt"#,
+        ] {
+            assert!(
+                is_file_mutation_command_for(&bash, cmd).is_some()
+                    || is_file_mutation_command_for(&ps, cmd).is_some(),
+                "真实文件写/删命令必须拦截：{cmd}"
+            );
+        }
+        // 双端都要拦住核心绕过用例
+        for dialect in [&bash, &ps] {
+            for cmd in [
+                "git status > out.txt",
+                "git status 2>/dev/null > out.txt",
+                "npm -v && echo hack > a.ts",
+                r#"echo hi >"a.txt""#,
+                r#"cmd /c "echo hi > a.txt""#,
+                r#"bash -c "rm -rf build""#,
+            ] {
+                assert!(
+                    is_file_mutation_command_for(dialect, cmd).is_some(),
+                    "该方言下必须拦截 (dialect={dialect:?}): {cmd}"
+                );
+            }
+        }
+        // Bash 专属强制覆盖重定向 `>|`
+        assert!(is_file_mutation_command_for(&bash, "echo hi >| out.txt").is_some());
     }
 }
 

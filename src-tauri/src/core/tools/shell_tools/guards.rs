@@ -5,13 +5,19 @@
 //! ## Key Exports
 //! - `check_command_safety_windows()`: 检查 Windows 命令安全性
 //! - `check_command_safety_unix()`: 检查 Unix 命令安全性
+//! - `check_long_running()` / `check_long_running_for()`: 段首长周期开发服务器命令检测
 //!
 //! ## Dependencies
-//! - Internal: `super::types::SafetyResult`, `super::regexes`
+//! - Internal: `super::lexer`, `super::types::SafetyResult`, `super::regexes`
 //! - External: `regex`
 
+use super::lexer::{
+    extract_command_basename, extract_shell_wrapper, parse_segments, strip_segment_prefix_words,
+    ShellWord, UnwrappedShellCommand, MAX_SHELL_WRAPPER_DEPTH,
+};
 use super::regexes::*;
 use super::types::SafetyResult;
+use crate::infra::shell_dialect::ShellDialect;
 
 pub fn check_control_chars(cmd: &str) -> Option<SafetyResult> {
     if control_char_re().is_match(cmd) {
@@ -151,8 +157,18 @@ pub fn check_unc_path(cmd: &str) -> Option<SafetyResult> {
 
 // --- Warn 类检查 ---
 
+/// 检测长周期开发服务器命令（按当前执行方言，仅匹配段首主命令）。
+///
+/// 为什么不再用整串正则（如旧版 `vite\b`）：
+/// 整串正则会把 `node -e "... 'node_modules/vite' ..."`、`cat vite.config.ts`、
+/// `rg "npm run dev"`、`vite build` 这类非服务器命令误判为开发服务器并触发多余警示。
 pub fn check_long_running(cmd: &str) -> Option<SafetyResult> {
-    if long_running_re().is_match(cmd) {
+    check_long_running_for(&crate::infra::shell_dialect::current(), cmd)
+}
+
+/// 显式指定执行方言的长周期命令检测（纯函数，便于多方言单元测试）。
+pub fn check_long_running_for(dialect: &ShellDialect, cmd: &str) -> Option<SafetyResult> {
+    if has_long_running_segment(dialect, cmd, 0) {
         Some(SafetyResult::Warn(
             "检测到长周期命令（开发服务器等）。建议使用 `run_in_background: true` 以避免阻塞对话。"
                 .to_string(),
@@ -160,6 +176,285 @@ pub fn check_long_running(cmd: &str) -> Option<SafetyResult> {
     } else {
         None
     }
+}
+
+fn has_long_running_segment(dialect: &ShellDialect, cmd: &str, depth: usize) -> bool {
+    if depth > MAX_SHELL_WRAPPER_DEPTH {
+        return false;
+    }
+    for parsed in parse_segments(dialect, cmd) {
+        let body = strip_segment_prefix_words(dialect, &parsed.words);
+        if body.is_empty() {
+            continue;
+        }
+        if let Some(unwrapped) = extract_shell_wrapper(body) {
+            match unwrapped {
+                UnwrappedShellCommand::Script {
+                    dialect: inner_dialect,
+                    command: inner_cmd,
+                } => {
+                    if has_long_running_segment(&inner_dialect, &inner_cmd, depth + 1) {
+                        return true;
+                    }
+                }
+                UnwrappedShellCommand::InlineWords {
+                    dialect: inner_dialect,
+                    words: inner_words,
+                } => {
+                    let inner_body = strip_segment_prefix_words(&inner_dialect, &inner_words);
+                    if is_long_running_command_words(inner_body, depth + 1) {
+                        return true;
+                    }
+                }
+            }
+            continue;
+        }
+        if is_long_running_command_words(body, depth) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 判断单个已剥离前导环境变量与包装器的命令段是否为常驻开发服务器命令。
+fn is_long_running_command_words(words: &[ShellWord], depth: usize) -> bool {
+    if words.is_empty() || depth > MAX_SHELL_WRAPPER_DEPTH {
+        return false;
+    }
+
+    let head = extract_command_basename(&words[0].value);
+    let args = &words[1..];
+    let has_info_flag = args.iter().any(|w| {
+        matches!(
+            w.value.to_ascii_lowercase().as_str(),
+            "--help" | "-h" | "--version" | "-v" | "-V"
+        )
+    });
+
+    match head.as_str() {
+        // npx / pnpx / bunx：跳过执行器自身开关，判断真正执行的工具
+        "npx" | "pnpx" | "bunx" => {
+            let mut idx = 0;
+            while idx < args.len() {
+                let lower = args[idx].value.to_ascii_lowercase();
+                if matches!(lower.as_str(), "-p" | "--package" | "--prefix" | "--cwd") {
+                    idx += 2;
+                    continue;
+                }
+                if lower.starts_with('-') {
+                    idx += 1;
+                    continue;
+                }
+                let target = extract_command_basename(&args[idx].value);
+                if target == "serve" {
+                    let target_info_only = args[idx + 1..].iter().any(|w| {
+                        matches!(
+                            w.value.to_ascii_lowercase().as_str(),
+                            "--help" | "-h" | "--version" | "-v"
+                        )
+                    });
+                    return !target_info_only;
+                }
+                return is_long_running_command_words(&args[idx..], depth + 1);
+            }
+            false
+        }
+        // npm / pnpm / yarn / bun：仅匹配段首包管理器的 dev/start/exec 子命令
+        "npm" | "pnpm" | "yarn" | "bun" => {
+            let pos = collect_pkg_manager_positionals(args);
+            let Some(&first_idx) = pos.first() else {
+                return false;
+            };
+            let first = args[first_idx].value.to_ascii_lowercase();
+            let second = pos.get(1).map(|&i| args[i].value.to_ascii_lowercase());
+            match head.as_str() {
+                "npm" => match first.as_str() {
+                    "start" => true,
+                    "run" => matches!(second.as_deref(), Some("dev" | "start")),
+                    "exec" => pos
+                        .get(1)
+                        .is_some_and(|&i| is_long_running_command_words(&args[i..], depth + 1)),
+                    _ => false,
+                },
+                "pnpm" => match first.as_str() {
+                    "dev" | "start" => true,
+                    "run" => matches!(second.as_deref(), Some("dev" | "start")),
+                    "exec" => pos
+                        .get(1)
+                        .is_some_and(|&i| is_long_running_command_words(&args[i..], depth + 1)),
+                    "vite" | "http-server" | "vue-cli-service" => {
+                        is_long_running_command_words(&args[first_idx..], depth + 1)
+                    }
+                    _ => false,
+                },
+                "yarn" => match first.as_str() {
+                    "dev" | "start" => true,
+                    "run" => matches!(second.as_deref(), Some("dev" | "start")),
+                    "vite" | "http-server" | "vue-cli-service" => {
+                        is_long_running_command_words(&args[first_idx..], depth + 1)
+                    }
+                    _ => false,
+                },
+                "bun" => match first.as_str() {
+                    "dev" => true,
+                    "run" => matches!(second.as_deref(), Some("dev" | "start")),
+                    _ => false,
+                },
+                _ => false,
+            }
+        }
+        // vite：段首为 vite 且不是一次性构建（build / optimize）或版本/帮助查询
+        "vite" => {
+            if has_info_flag {
+                return false;
+            }
+            let first_sub = first_positional_skipping_flags(
+                args,
+                &[
+                    "--port",
+                    "-p",
+                    "--host",
+                    "--config",
+                    "-c",
+                    "--mode",
+                    "-m",
+                    "--base",
+                    "--loglevel",
+                    "-l",
+                ],
+            );
+            !matches!(
+                first_sub.map(|s| s.to_ascii_lowercase()).as_deref(),
+                Some("build" | "optimize")
+            )
+        }
+        "vue-cli-service" => first_positional_skipping_flags(args, &[])
+            .is_some_and(|sub| sub.eq_ignore_ascii_case("serve")),
+        "python" | "python3" | "py" => {
+            let mut idx = 0;
+            while idx < args.len() {
+                let lower = args[idx].value.to_ascii_lowercase();
+                if lower == "-m" {
+                    let Some(module) = args.get(idx + 1) else {
+                        return false;
+                    };
+                    let mod_lower = module.value.to_ascii_lowercase();
+                    if mod_lower == "http.server" {
+                        return !has_info_flag;
+                    }
+                    if matches!(mod_lower.as_str(), "flask" | "uvicorn") {
+                        return is_long_running_command_words(&args[idx + 1..], depth + 1);
+                    }
+                    return false;
+                }
+                if lower.starts_with('-') {
+                    idx += 1;
+                    continue;
+                }
+                // `python manage.py runserver`
+                let script_name = args[idx]
+                    .value
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if script_name == "manage.py" {
+                    return args
+                        .get(idx + 1)
+                        .is_some_and(|sub| sub.value.eq_ignore_ascii_case("runserver"));
+                }
+                return false;
+            }
+            false
+        }
+        "flask" => {
+            if has_info_flag {
+                return false;
+            }
+            first_positional_skipping_flags(args, &["--app", "-a", "--env-file", "-e"])
+                .is_some_and(|sub| sub.eq_ignore_ascii_case("run"))
+        }
+        "uvicorn" => {
+            if has_info_flag {
+                return false;
+            }
+            // 需要传入 ASGI 应用目标（对齐原 `uvicorn\s` 口径，裸 `uvicorn` 仅打印帮助不常驻）
+            first_positional_skipping_flags(
+                args,
+                &[
+                    "--host",
+                    "--port",
+                    "--workers",
+                    "--app-dir",
+                    "--env-file",
+                    "--log-level",
+                    "--root-path",
+                ],
+            )
+            .is_some()
+        }
+        "http-server" => !has_info_flag,
+        _ => false,
+    }
+}
+
+/// 收集包管理器命令中的位置参数下标（跳过 `--prefix <dir>` / `--dir <dir>` 等带值选项与纯开关）。
+fn collect_pkg_manager_positionals(args: &[ShellWord]) -> Vec<usize> {
+    const VALUE_FLAGS: &[&str] = &[
+        "--prefix",
+        "--dir",
+        "--cwd",
+        "-c",
+        "--filter",
+        "-f",
+        "--workspace",
+        "-w",
+    ];
+    let mut out = Vec::new();
+    let mut idx = 0;
+    while idx < args.len() {
+        let val = args[idx].value.as_str();
+        if val == "--" {
+            break;
+        }
+        let lower = val.to_ascii_lowercase();
+        if VALUE_FLAGS.contains(&lower.as_str()) {
+            idx += 2;
+            continue;
+        }
+        if val.starts_with('-') {
+            idx += 1;
+            continue;
+        }
+        out.push(idx);
+        idx += 1;
+    }
+    out
+}
+
+/// 跳过选项开关（含给定带值选项），取第一个位置参数。
+fn first_positional_skipping_flags<'a>(
+    args: &'a [ShellWord],
+    value_flags: &[&str],
+) -> Option<&'a str> {
+    let mut idx = 0;
+    while idx < args.len() {
+        let val = args[idx].value.as_str();
+        if val == "--" {
+            return args.get(idx + 1).map(|w| w.value.as_str());
+        }
+        let lower = val.to_ascii_lowercase();
+        if value_flags.contains(&lower.as_str()) {
+            idx += 2;
+            continue;
+        }
+        if val.starts_with('-') {
+            idx += 1;
+            continue;
+        }
+        return Some(val);
+    }
+    None
 }
 
 pub fn check_sleep(cmd: &str) -> Option<SafetyResult> {
