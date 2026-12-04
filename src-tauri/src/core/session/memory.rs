@@ -678,16 +678,23 @@ pub async fn run_memory_curator(app: tauri::AppHandle, config: AgentConfig, sess
 
     let path = get_global_memory_path();
     let original = read_memory_file(&path, "Global Memory");
-    let user_content = format!(
-        "【当前全局记忆】\n{}\n\n【整理要求】\n按系统提示的结构与预算重写这份记忆：合并同类项、删除过期与不合格条目、压缩冗余表述，不要新增没有依据的事实。",
-        original.trim()
-    );
+    let prompt_lang = crate::core::runtime::effective_prompt_lang(&app, &session_id).await;
+    let user_content = match prompt_lang {
+        PromptLang::En => format!(
+            "[Current Global Memory]\n{}\n\n[Curation Request]\nRewrite this memory following the structure and budget in the system prompt: merge duplicates, drop stale or unqualified entries, tighten redundant phrasing, and do not invent unsupported facts.",
+            original.trim()
+        ),
+        PromptLang::Zh => format!(
+            "【当前全局记忆】\n{}\n\n【整理要求】\n按系统提示的结构与预算重写这份记忆：合并同类项、删除过期与不合格条目、压缩冗余表述，不要新增没有依据的事实。",
+            original.trim()
+        ),
+    };
 
     match rewrite_global_memory(
         &app,
         &session_id,
         &config,
-        MEMORY_CURATOR_SYSTEM,
+        memory_curator_system_prompt(prompt_lang),
         user_content,
         "curator",
     )

@@ -83,49 +83,38 @@ impl Capabilities {
         parts.join(" / ")
     }
 
-    /// 注入第一轮上下文的完整能力声明。
-    ///
-    /// 这段文本的作用是"消灭探测"：模型在第一轮就知道哪些能力不存在，
-    /// 不需要（也不允许）用 GetToolCatalog / DiscoverTools 去验证。
+    /// 注入第一轮上下文的完整能力声明（中文默认入口，保留给存量单测）。
     pub fn context_block(&self) -> String {
-        let mark = |ok: bool| {
+        self.context_block_for(crate::core::agent::prompts::PromptLang::Zh)
+    }
+
+    /// 按指定提示词语言渲染 `<capabilities>` 能力边界声明块（从模板渲染，消灭硬编码中英混杂）。
+    pub fn context_block_for(&self, lang: crate::core::agent::prompts::PromptLang) -> String {
+        let strings = crate::core::agent::prompts::prompt_strings(lang);
+        let mark = |ok: bool| -> &str {
             if ok {
-                "可用"
+                &strings.cap_available
             } else {
-                "不可用（本会话不存在对应工具）"
+                &strings.cap_unavailable
             }
         };
-        let mut out = String::from("<capabilities>\n【本会话能力边界 · 系统强制】\n");
-        out.push_str(&format!("- 读取文件/代码：{}\n", mark(self.read)));
-        out.push_str(&format!(
-            "- 修改文件（写入/编辑/删除/重命名）：{}\n",
-            mark(self.write)
-        ));
-        out.push_str(&format!(
-            "- 执行命令（含启动服务）：{}\n",
-            mark(self.run_commands)
-        ));
-        out.push_str(&format!(
-            "- 任务编排（建任务清单 / 待办）：{}\n",
-            mark(self.orchestrate)
-        ));
-        if self.delegate {
+        let delegate_line = if self.delegate {
             if self.schedule_subagents {
-                out.push_str("- 派子代理（RunSubagent / RunSubagentsSequentially）：可用\n");
+                strings.cap_delegate_full.as_str()
             } else {
-                out.push_str("- 只读子代理探索（RunSubagent，系统强制只读）：可用\n");
+                strings.cap_delegate_readonly.as_str()
             }
-        }
-        out.push_str(&format!(
-            "- 切换工作模式（SwitchWorkMode）：{}\n",
-            mark(self.switch_mode)
-        ));
-        out.push_str(
-            "标记为「不可用」的能力在本会话没有任何工具可实现：不要调用 GetToolCatalog / \
-             DiscoverTools 去搜索它们，也不要尝试用其他工具绕行。用户要求这类操作时，\
-             直接用一两句话说明当前限制与解除方式，然后停下。\n</capabilities>",
-        );
-        out
+        } else {
+            ""
+        };
+        crate::core::agent::prompts::embedded_capabilities_template(lang)
+            .trim_end()
+            .replace("{{read}}", mark(self.read))
+            .replace("{{write}}", mark(self.write))
+            .replace("{{run_commands}}", mark(self.run_commands))
+            .replace("{{orchestrate}}", mark(self.orchestrate))
+            .replace("{{delegate_line}}", delegate_line)
+            .replace("{{switch_mode}}", mark(self.switch_mode))
     }
 }
 
@@ -183,5 +172,23 @@ mod tests {
         assert!(caps.delegate && caps.schedule_subagents);
         assert!(caps.context_block().contains("派子代理"));
         assert!(caps.summary_line().contains("派子代理 可用"));
+    }
+
+    #[test]
+    fn english_context_block_renders_cleanly_without_placeholders() {
+        use crate::core::agent::prompts::PromptLang;
+        let plan_block = Capabilities::for_work_mode("plan", &ToolFilter::allow_all())
+            .context_block_for(PromptLang::En);
+        assert!(plan_block.contains("[Session Capability Boundaries - System Enforced]"));
+        assert!(plan_block.contains("Unavailable (no matching tool exists in this session)"));
+        assert!(plan_block.contains("Read-only subagent exploration"));
+        assert!(!plan_block.contains("RunSubagentsSequentially"));
+        assert!(!plan_block.contains("{{"));
+
+        let edit_block = Capabilities::for_work_mode("edit", &ToolFilter::allow_all())
+            .context_block_for(PromptLang::En);
+        assert!(edit_block
+            .contains("Delegate subagents (RunSubagent / RunSubagentsSequentially): Available"));
+        assert!(!edit_block.contains("{{"));
     }
 }

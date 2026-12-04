@@ -251,6 +251,12 @@ pub struct SessionContext {
     /// 下一个 turn 会重组 system → 缓存前缀整体失效（约 1.5k token 全量重算）。
     /// 有了它，"改动只对新会话生效"从文档约定升级为代码保证。
     pub system_prompt_cache: Mutex<Option<String>>,
+    /// 本会话固化的系统提示词语言（`None` = 新建空会话尚未执行首轮；`Some(lang)` = 已锁定）。
+    ///
+    /// 首轮由 pipeline 解析当前 `UiPreferences` 锁定并落库至 `sessions.prompt_lang`，
+    /// 此后本会话（含重启冷加载续聊、上下文压缩刷新、动态上下文与派生的子代理）一律复用同一语言，
+    /// 保证系统前缀恒定、不破坏厂商 Prompt Cache。
+    pub prompt_lang: Mutex<Option<crate::core::agent::prompts::PromptLang>>,
     /// 当前会话绑定的项目标识（来自 `sessions.project_id`，非项目会话为 `None`）。
     /// 用于定位 `<agent_home>/projects/<project_id>/` 下的项目核心规范与项目专属技能。
     pub project_id: Mutex<Option<String>>,
@@ -316,6 +322,7 @@ impl SessionContext {
             session_allowances: Mutex::new(Vec::new()),
             agent_read_only: Mutex::new(false),
             system_prompt_cache: Mutex::new(None),
+            prompt_lang: Mutex::new(None),
             project_id: Mutex::new(None),
             injected_project_guide: Mutex::new(None),
             tool_filter: Mutex::new(None),
@@ -635,6 +642,8 @@ struct SessionBootstrapData {
     thinking_mode: bool,
     max_context_tokens_override: Option<u32>,
     thinking_effort_override: Option<String>,
+    /// 已固化的会话系统提示词语言（新空会话为 None，待首轮发消息时按当前设置锁定）
+    prompt_lang: Option<crate::core::agent::prompts::PromptLang>,
     /// 持久化的待办组（`session_todo_groups`）。不含调度任务组：调度任务组由任务图重投影。
     todo_groups: Vec<TodoGroup>,
     /// 本会话的任务图（`session_tasks`）。恢复期用它把调度任务组重投影回内存。
@@ -672,6 +681,7 @@ fn load_session_bootstrap(session_id: &str) -> SessionBootstrapData {
     // 3. 会话级运行偏好覆盖：落库非 NULL 则以落库值为准
     let mut max_context_tokens_override: Option<u32> = None;
     let mut thinking_effort_override: Option<String> = None;
+    let mut prompt_lang: Option<crate::core::agent::prompts::PromptLang> = None;
     if let Ok(runtime_prefs) = crate::core::session::get_session_runtime_prefs(session_id) {
         if let Some(mode) = runtime_prefs.work_mode {
             work_mode = mode;
@@ -701,6 +711,15 @@ fn load_session_bootstrap(session_id: &str) -> SessionBootstrapData {
         }
         max_context_tokens_override = runtime_prefs.max_context_tokens_override;
         thinking_effort_override = runtime_prefs.thinking_effort_override;
+        if let Some(raw_lang) = runtime_prefs.prompt_lang {
+            prompt_lang = Some(crate::core::agent::prompts::PromptLang::parse(&raw_lang));
+        }
+    }
+
+    // 兼容 v35 前创建的存量历史会话：已有消息但尚未记录 prompt_lang，一律固化回 Zh，
+    // 避免用户升级后切英文界面导致老中文会话中途变更系统提示词、打穿前缀缓存。
+    if prompt_lang.is_none() && meta.as_ref().map(|m| m.message_count > 0).unwrap_or(false) {
+        prompt_lang = Some(crate::core::agent::prompts::PromptLang::Zh);
     }
 
     let (project_id, workspace, thinking_mode) = if let Some(meta) = meta {
@@ -739,6 +758,7 @@ fn load_session_bootstrap(session_id: &str) -> SessionBootstrapData {
         thinking_mode,
         max_context_tokens_override,
         thinking_effort_override,
+        prompt_lang,
         todo_groups,
         session_tasks,
     }
@@ -1099,6 +1119,7 @@ impl SessionManager {
                             thinking_mode: false,
                             max_context_tokens_override: None,
                             thinking_effort_override: None,
+                            prompt_lang: None,
                             todo_groups: Vec::new(),
                             session_tasks: Vec::new(),
                         }
@@ -1116,6 +1137,7 @@ impl SessionManager {
             *ctx.thinking_mode.lock().await = bootstrap.thinking_mode;
             ctx.set_context_window_override(bootstrap.max_context_tokens_override);
             ctx.set_thinking_effort_override(bootstrap.thinking_effort_override);
+            *ctx.prompt_lang.lock().await = bootstrap.prompt_lang;
 
             // 冷加载恢复待办清单：
             // 1) 先装入持久化的普通待办组（`UpdateTodos` 产出的清单）；
@@ -1193,6 +1215,21 @@ pub async fn effective_project_id(app: &tauri::AppHandle, session_id: &str) -> O
         return ctx.project_id.lock().await.clone();
     }
     None
+}
+
+/// 读取指定会话已固化的系统提示词语言；会话尚未锁定时回落到当前 `UiPreferences` 解析值。
+pub async fn effective_prompt_lang(
+    app: &tauri::AppHandle,
+    session_id: &str,
+) -> crate::core::agent::prompts::PromptLang {
+    if let Some(manager) = app.try_state::<SessionManager>() {
+        let ctx = manager.get_or_create(session_id).await;
+        let locked = *ctx.prompt_lang.lock().await;
+        if let Some(lang) = locked {
+            return lang;
+        }
+    }
+    crate::core::agent::prompts::PromptLang::from_current_preferences()
 }
 
 #[cfg(test)]

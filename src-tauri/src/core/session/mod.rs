@@ -1616,6 +1616,11 @@ pub fn update_session_agent_audience(id: &str, audience: &str) -> Result<(), Str
     repository::update_session_agent_audience(id, audience)
 }
 
+/// 幂等固化会话的系统提示词语言（仅在首次为空时落库，不覆盖既有值）
+pub fn persist_session_prompt_lang_if_empty(id: &str, lang: &str) -> Result<(), String> {
+    repository::persist_session_prompt_lang_if_empty(id, lang)
+}
+
 /// 落库会话级上下文窗口上限覆盖（None = 跟随模型最大值）
 pub fn update_session_max_context_tokens(
     id: &str,

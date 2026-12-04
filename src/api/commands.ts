@@ -318,16 +318,17 @@ export interface CommandMap {
   save_ui_preferences: { args: { preferences: UiPreferencesPayload }; result: void };
 
   // === 提示词、技能与工具开关 ===
-  list_prompts: { args: undefined; result: PromptMeta[] };
-  get_prompt_detail: { args: { path: string }; result: PromptDetail };
-  save_prompt: { args: { path: string; content: string }; result: void };
-  reset_prompt: { args: { path: string }; result: void };
+  list_prompts: { args: { lang?: string | null }; result: PromptMeta[] };
+  get_prompt_detail: { args: { path: string; lang?: string | null }; result: PromptDetail };
+  save_prompt: { args: { path: string; content: string; lang?: string | null }; result: void };
+  reset_prompt: { args: { path: string; lang?: string | null }; result: void };
   get_assembled_system_prompt: {
     args: {
       target: string;
       audience: string;
       workMode?: string | null;
       workspace?: string | null;
+      lang?: string | null;
     };
     result: string;
   };

@@ -36,6 +36,24 @@ export type NotificationSoundMode = "when_unfocused" | "always" | "off";
 export type NotificationSoundPreset = "chime" | "marimba" | "drop";
 /** 侧边栏内存微标显示单位：内存大小（默认）/ 宿主机总内存占比 */
 export type MemoryIndicatorUnit = "mb" | "percent";
+/** 系统提示词语言设置模式：跟随界面语言（默认）/ 强制中文 / 强制英文 */
+export type PromptLanguageMode = "auto" | "zh" | "en";
+/** 系统提示词实际生效语言（二值，发往后端提示词拼装与管理接口） */
+export type PromptLang = "zh" | "en";
+
+/** 归一化系统提示词语言模式（非法值回落 auto） */
+export function normalizePromptLanguageMode(value: unknown): PromptLanguageMode {
+  return value === "zh" || value === "en" ? value : "auto";
+}
+
+/**
+ * 结合设置态 `promptLanguage` 与常规设置的 `locale` 推导实际生效的系统提示词语言。
+ * 口径与 Rust 端 `PromptLang::resolve` 严格一致：中文界面用 `zh`，其余语种一律用 `en`。
+ */
+export function resolvePromptLang(mode: PromptLanguageMode, appLocale: AppLocale): PromptLang {
+  if (mode === "zh" || mode === "en") return mode;
+  return appLocale.toLowerCase().startsWith("zh") ? "zh" : "en";
+}
 
 /**
  * 上传图片的压缩档位（三档）。
@@ -114,6 +132,8 @@ interface UiPreferences {
    */
   thinkingDefault: ThinkingDefault;
   locale: AppLocale;
+  /** 系统提示词语言模式（默认跟随常规设置的界面语言，也可在提示词页显式锁定中/英文） */
+  promptLanguage: PromptLanguageMode;
   agentMessageOpacity: number;
   userMessageOpacity: number;
   /** 主题模式：跟随系统 / 浅色 / 深色 */
@@ -254,6 +274,7 @@ const defaults: UiPreferences = {
   notificationTaskbarFlash: true,
   showMemoryIndicator: true,
   memoryIndicatorUnit: "mb",
+  promptLanguage: "auto",
 };
 
 /** 构造一份深拷贝隔离的默认偏好，防止引用字段（数组/对象）污染模块级 defaults 常量 */
@@ -330,6 +351,7 @@ export function normalizePrefs(value: unknown): UiPreferences {
   result.thinkingDefault = parseThinkingDefault(result.thinkingDefault);
   result.agentPanelPosition = result.agentPanelPosition === "left" ? "left" : "right";
   result.locale = normalizeLocale(result.locale);
+  result.promptLanguage = normalizePromptLanguageMode(result.promptLanguage);
   normalizeImageCompress(result);
   // 字号吸附：挡位是唯一写入口，但库里可能存着旧版本写的、不在任何挡位上的值。
   // 不吸附就会出现「四个按钮一个都不高亮、也没有别的入口能改回来」的死角
@@ -665,6 +687,7 @@ function startWatchers() {
   watch(() => prefs.value.notificationTaskbarFlash, () => scheduleSave());
   watch(() => prefs.value.showMemoryIndicator, () => scheduleSave());
   watch(() => prefs.value.memoryIndicatorUnit, () => scheduleSave());
+  watch(() => prefs.value.promptLanguage, () => scheduleSave());
   // 图片压缩档位是唯一"档位→数值"的写入点：改档位必须同时把三组数值写进去，
   // 否则后端拿到的是旧数值、界面显示的是新档位。
   // 档位与数值是两个独立字段，两者都会随 prefs 整体落库。
@@ -784,6 +807,15 @@ export function usePreferences() {
     set: (val) => { prefs.value.locale = normalizeLocale(val); },
   });
 
+  const promptLanguage = computed<PromptLanguageMode>({
+    get: () => normalizePromptLanguageMode(prefs.value.promptLanguage),
+    set: (val) => { prefs.value.promptLanguage = normalizePromptLanguageMode(val); },
+  });
+
+  const effectivePromptLang = computed<PromptLang>(() =>
+    resolvePromptLang(promptLanguage.value, locale.value),
+  );
+
   return {
     get sidebarCollapsed() { return prefs.value.sidebarCollapsed; },
     setSidebarCollapsed: (val: boolean) => { prefs.value.sidebarCollapsed = val; },
@@ -831,6 +863,11 @@ export function usePreferences() {
     setThinkingDefault: (val: ThinkingDefault) => { prefs.value.thinkingDefault = parseThinkingDefault(val); },
     locale,
     setLocale: (val: AppLocale) => { prefs.value.locale = normalizeLocale(val); },
+    promptLanguage,
+    effectivePromptLang,
+    setPromptLanguage: (val: PromptLanguageMode) => {
+      prefs.value.promptLanguage = normalizePromptLanguageMode(val);
+    },
     get expandExecutionWhileRunning() { return prefs.value.expandExecutionWhileRunning; },
     setExpandExecutionWhileRunning: (val: boolean) => { prefs.value.expandExecutionWhileRunning = val; },
     get autoScroll() { return prefs.value.autoScroll; },

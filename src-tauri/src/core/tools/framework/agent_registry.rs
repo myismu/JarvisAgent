@@ -449,18 +449,21 @@ mod tests {
     /// 那种名字不会出现在 `all_tool_names()` 里，因此不会被本测试看到，需要在评审时留意。
     #[test]
     fn every_tool_named_in_subagent_prompt_is_granted_or_explicitly_denied() {
-        const DOC: &str = include_str!("../../agent/prompts/subagent.md");
         let granted = AgentRegistry::global().default_agent().tools;
 
-        for name in ToolRegistry::global().all_tool_names() {
-            if !DOC.contains(name) {
-                continue;
+        for lang in crate::core::agent::prompts::PromptLang::ALL {
+            let doc = crate::core::agent::prompts::embedded_prompt_for(lang, "subagent.md");
+            for name in ToolRegistry::global().all_tool_names() {
+                if !doc.contains(name) {
+                    continue;
+                }
+                assert!(
+                    granted.contains(&name) || PROMPT_NAMED_BUT_DENIED.contains(&name),
+                    "{}/subagent.md 点名了 {name}，但它既不在授权名单（GENERAL_TOOLS）里，\
+                     也没进 PROMPT_NAMED_BUT_DENIED —— 提示词与工具名单不一致",
+                    lang.as_str()
+                );
             }
-            assert!(
-                granted.contains(&name) || PROMPT_NAMED_BUT_DENIED.contains(&name),
-                "subagent.md 点名了 {name}，但它既不在授权名单（GENERAL_TOOLS）里，\
-                 也没进 PROMPT_NAMED_BUT_DENIED —— 提示词与工具名单不一致"
-            );
         }
 
         // 反向锁：标为"故意禁止"的必须真的没授权，防止这张名单腐烂成摆设
@@ -510,53 +513,6 @@ mod tests {
         "TaskPriority", // 示例代码里的类型名：mode/plan.md 的委派 prompt 示例
     ];
 
-    /// 全部提示词文件。路径只用于报错时定位。
-    const PROMPT_SOURCES: &[(&str, &str)] = &[
-        ("base_p0.md", include_str!("../../agent/prompts/base_p0.md")),
-        (
-            "base_p0_write.md",
-            include_str!("../../agent/prompts/base_p0_write.md"),
-        ),
-        ("base_p1.md", include_str!("../../agent/prompts/base_p1.md")),
-        (
-            "base_p1_write.md",
-            include_str!("../../agent/prompts/base_p1_write.md"),
-        ),
-        ("base_p2.md", include_str!("../../agent/prompts/base_p2.md")),
-        (
-            "audience/user.md",
-            include_str!("../../agent/prompts/audience/user.md"),
-        ),
-        (
-            "audience/developer.md",
-            include_str!("../../agent/prompts/audience/developer.md"),
-        ),
-        (
-            "mode/edit.md",
-            include_str!("../../agent/prompts/mode/edit.md"),
-        ),
-        (
-            "mode/plan.md",
-            include_str!("../../agent/prompts/mode/plan.md"),
-        ),
-        (
-            "os/windows.md",
-            include_str!("../../agent/prompts/os/windows.md"),
-        ),
-        (
-            "os/macos.md",
-            include_str!("../../agent/prompts/os/macos.md"),
-        ),
-        (
-            "os/linux.md",
-            include_str!("../../agent/prompts/os/linux.md"),
-        ),
-        (
-            "subagent.md",
-            include_str!("../../agent/prompts/subagent.md"),
-        ),
-    ];
-
     /// 扫出"长得像工具名"的词：PascalCase（至少两段），且**前面不是连字符或单词字符**。
     ///
     /// 后半个条件是为了跳过 `Get-ChildItem` / `Invoke-RestMethod` 这类 PowerShell cmdlet ——
@@ -569,32 +525,26 @@ mod tests {
             .collect()
     }
 
-    /// 提示词里出现的每个"像工具名"的词，都必须真的注册过。
-    ///
-    /// 补的是上一道护栏（`every_tool_named_in_subagent_prompt_is_granted_or_explicitly_denied`）
-    /// 写在注释里的盲区：**提示词写了个根本没注册的工具名**（工具改名/退役后忘了同步）。
-    /// 那种名字不在 `all_tool_names()` 里，只能反过来扫文本才看得见。
-    ///
-    /// 为什么值得单开一道：2026-09-21 那次盘点撞出的 5 条「文档与实现不符」里，
-    /// "用数据库工具查询"就属这一类 —— 模型会照着一个**调不通的名字**去试，
-    /// 而且因为提示词里就这么写着，它试错后也无从纠正。
-    ///
-    /// ⚠️ 它能保证的只有**名字存在**。参数级的错误描述（"RunCommand 有 dir 参数"而实现
-    /// 没读、"PDF 用 pages 参数"而该参数不存在）机器判不了，仍需人工评审 ——
-    /// 这两条本次都已单独修掉，见 `common.rs` 与 `shell_tools` 的改动。
     #[test]
     fn every_tool_like_word_in_prompts_is_registered() {
         let registered = ToolRegistry::global().all_tool_names();
         let mut offenders: Vec<String> = Vec::new();
 
-        for (file, doc) in PROMPT_SOURCES {
-            for word in tool_like_words(doc) {
-                if registered.contains(&word.as_str())
-                    || NON_TOOL_PASCAL_WORDS.contains(&word.as_str())
-                {
+        for lang in crate::core::agent::prompts::PromptLang::ALL {
+            for meta in crate::core::agent::prompts::PROMPT_FILES {
+                if meta.optional {
                     continue;
                 }
-                offenders.push(format!("{file}: {word}"));
+                let doc = crate::core::agent::prompts::embedded_prompt_for(lang, meta.path);
+                let file = format!("{}/{}", lang.as_str(), meta.path);
+                for word in tool_like_words(doc) {
+                    if registered.contains(&word.as_str())
+                        || NON_TOOL_PASCAL_WORDS.contains(&word.as_str())
+                    {
+                        continue;
+                    }
+                    offenders.push(format!("{file}: {word}"));
+                }
             }
         }
 

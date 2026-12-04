@@ -142,6 +142,15 @@ pub struct UiPreferences {
     pub thinking_default: String,
     #[serde(default = "default_locale")]
     pub locale: String,
+    /// 系统提示词语言模式："auto"（跟随界面语言，默认）/ "zh"（强制中文）/ "en"（强制英文）。
+    ///
+    /// 语义：
+    /// - "auto"：界面语言以 `zh` 开头（如 zh-CN）时采用中文系统提示词，其余采用英文；
+    /// - "zh" / "en"：在「设置 → 提示词」显式覆盖生效语言，不受界面语言影响；
+    /// - 与 `thinking_default` / `agent_audience` 同构：只在新建会话首轮固化进 `sessions.prompt_lang`，
+    ///   不热改已有会话的 `system_prompt_cache`，避免打穿多轮提示词前缀缓存。
+    #[serde(default = "default_prompt_language")]
+    pub prompt_language: String,
     /// 「崩溃保护（实时保存）」开关——**纯全局、默认关**。
     ///
     /// 开：主 Agent 流式期间按攒批粒度（200ms / 1KB）把半截正文写进
@@ -276,6 +285,9 @@ fn default_thinking_default() -> String {
 fn default_locale() -> String {
     "zh-CN".to_string()
 }
+fn default_prompt_language() -> String {
+    "auto".to_string()
+}
 fn default_image_compress_tier() -> String {
     "standard".to_string()
 }
@@ -367,6 +379,7 @@ impl Default for UiPreferences {
             thinking_default: default_thinking_default(),
             agent_approval_mode: "request_approval".to_string(),
             locale: "zh-CN".to_string(),
+            prompt_language: default_prompt_language(),
             crash_protection: false,
             image_compress_tier: "standard".to_string(),
             image_max_width: 1568,
@@ -515,6 +528,13 @@ impl UiPreferences {
     pub fn normalize_memory_indicator_prefs(&mut self) {
         if !matches!(self.memory_indicator_unit.as_str(), "mb" | "percent") {
             self.memory_indicator_unit = default_memory_indicator_unit();
+        }
+    }
+
+    /// 归一化系统提示词语言模式，仅允许 `"auto"` / `"zh"` / `"en"`，其余异常值回落默认 `"auto"`
+    pub fn normalize_prompt_language(&mut self) {
+        if !matches!(self.prompt_language.as_str(), "auto" | "zh" | "en") {
+            self.prompt_language = default_prompt_language();
         }
     }
 }
@@ -909,6 +929,7 @@ pub fn get_ui_preferences() -> UiPreferences {
     prefs.normalize_git_limits();
     prefs.normalize_notification_prefs();
     prefs.normalize_memory_indicator_prefs();
+    prefs.normalize_prompt_language();
     prefs
 }
 
@@ -920,6 +941,7 @@ pub fn save_ui_preferences(mut incoming: UiPreferences) -> Result<(), String> {
     incoming.normalize_git_limits();
     incoming.normalize_notification_prefs();
     incoming.normalize_memory_indicator_prefs();
+    incoming.normalize_prompt_language();
     update_file(|file| {
         file.ui_preferences = incoming;
     })
@@ -1198,5 +1220,24 @@ mod tests {
         assert_eq!(legacy.notification_sound_preset, "chime");
         assert_eq!(legacy.notification_sound_volume, 60);
         assert!(legacy.notification_taskbar_flash);
+    }
+
+    #[test]
+    fn normalizes_prompt_language_preference() {
+        let mut p = UiPreferences {
+            prompt_language: "fr".to_string(),
+            ..UiPreferences::default()
+        };
+        p.normalize_prompt_language();
+        assert_eq!(p.prompt_language, "auto");
+
+        for valid in ["auto", "zh", "en"] {
+            p.prompt_language = valid.to_string();
+            p.normalize_prompt_language();
+            assert_eq!(p.prompt_language, valid);
+        }
+
+        let legacy: UiPreferences = serde_json::from_str("{}").expect("缺省配置应能反序列化");
+        assert_eq!(legacy.prompt_language, "auto");
     }
 }

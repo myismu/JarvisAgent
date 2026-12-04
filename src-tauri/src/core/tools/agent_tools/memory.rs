@@ -21,7 +21,7 @@
 
 use tauri::{Emitter, Manager};
 
-use crate::core::agent::prompts::MEMORY_CURATOR_SYSTEM;
+use crate::core::agent::prompts::{memory_curator_system_prompt, PromptLang};
 use crate::core::session::memory as session_memory;
 use crate::core::tools::framework;
 use crate::infra::config::config::ConfigState;
@@ -465,23 +465,39 @@ pub async fn consolidate_memory(
     let path = session_memory::get_global_memory_path();
     let original = session_memory::read_memory_file(&path, "Global Memory");
     let focus = input["focus"].as_str().unwrap_or("").trim();
-    let focus_line = if focus.is_empty() {
-        String::new()
-    } else {
-        format!("\n本次整理重点：{}。", focus)
+    let prompt_lang = crate::core::runtime::effective_prompt_lang(app, session_id).await;
+    let user_content = match prompt_lang {
+        PromptLang::En => {
+            let focus_line = if focus.is_empty() {
+                String::new()
+            } else {
+                format!("\nFocus for this curation pass: {}.", focus)
+            };
+            format!(
+                "[Current Global Memory]\n{}\n\n[Curation Request]\nRewrite this memory following the structure and budget in the system prompt: merge duplicates, drop stale or unqualified entries, tighten redundant phrasing, and do not invent unsupported facts. If current memory is empty, return only the level-1 heading.{}",
+                original.trim(),
+                focus_line
+            )
+        }
+        PromptLang::Zh => {
+            let focus_line = if focus.is_empty() {
+                String::new()
+            } else {
+                format!("\n本次整理重点：{}。", focus)
+            };
+            format!(
+                "【当前全局记忆】\n{}\n\n【整理要求】\n按系统提示的结构与预算重写这份记忆：合并同类项、删除过期与不合格条目、压缩冗余表述，不要新增没有依据的事实。若当前记忆为空，只返回一级标题。{}",
+                original.trim(),
+                focus_line
+            )
+        }
     };
-
-    let user_content = format!(
-        "【当前全局记忆】\n{}\n\n【整理要求】\n按系统提示的结构与预算重写这份记忆：合并同类项、删除过期与不合格条目、压缩冗余表述，不要新增没有依据的事实。若当前记忆为空，只返回一级标题。{}",
-        original.trim(),
-        focus_line
-    );
 
     let Some(new_content) = session_memory::rewrite_global_memory(
         app,
         session_id,
         &config,
-        MEMORY_CURATOR_SYSTEM,
+        memory_curator_system_prompt(prompt_lang),
         user_content,
         "ConsolidateMemory",
     )

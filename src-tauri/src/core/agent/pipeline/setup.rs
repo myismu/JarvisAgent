@@ -184,6 +184,21 @@ impl PipelineState {
         let current_work_mode = ctx.agent_work_mode.lock().await.clone();
         let current_audience = ctx.agent_audience.lock().await.clone();
         let current_project_id = ctx.project_id.lock().await.clone();
+        // 会话级系统提示词语言：
+        // - 已锁定的会话（老会话或已完成首轮）直接沿用；
+        // - 新建空会话在首次发消息时按当前 UiPreferences 解析并锁定，保证整个会话前缀恒定。
+        let prompt_lang = {
+            let mut slot = ctx.prompt_lang.lock().await;
+            match *slot {
+                Some(lang) => lang,
+                None => {
+                    let resolved =
+                        crate::core::agent::prompts::PromptLang::from_current_preferences();
+                    *slot = Some(resolved);
+                    resolved
+                }
+            }
+        };
         // system 提示词：**会话级缓存，get_or_assemble**。
         // 提示词磁盘化后（data/prompts/ 与 data/projects/<id>/PROJECT.md），如果不缓存，
         // 改动文件后同一会话的下一个 turn 会重组 system → 缓存前缀整体失效。
@@ -195,7 +210,8 @@ impl PipelineState {
                 let initial_guide = current_project_id
                     .as_deref()
                     .and_then(crate::core::session::project_knowledge::read_project_guide);
-                *cache = Some(crate::core::agent::prompts::get_system_prompt_with_project(
+                *cache = Some(crate::core::agent::prompts::get_system_prompt_for(
+                    prompt_lang,
                     &current_audience,
                     &current_work_mode,
                     request_workspace.as_deref(),
@@ -274,6 +290,7 @@ impl PipelineState {
             model_id,
             api_format,
             client,
+            prompt_lang,
             system_prompt,
             msg,
             image_base64_list,
@@ -362,8 +379,9 @@ impl PipelineState {
                     Some(diff_block)
                 } else if latest_guide.is_none() {
                     Some(
-                        "<project_guide status=\"missing\" />\n本项目尚未沉淀核心开发规范文档（PROJECT.md）。"
-                            .to_string(),
+                        crate::core::agent::prompts::prompt_strings(self.prompt_lang)
+                            .project_guide_missing_notice
+                            .clone(),
                     )
                 } else {
                     None
@@ -373,15 +391,15 @@ impl PipelineState {
             }
         };
 
-        self.dynamic_context_str =
-            crate::core::agent::context::build_dynamic_context_with_project_notice(
-                &self.detected_intent,
-                &self.request_workspace,
-                &self.capabilities,
-                &current_mode,
-                snapshot_seq,
-                project_guide_notice.as_deref(),
-            );
+        self.dynamic_context_str = crate::core::agent::context::build_dynamic_context_for_lang(
+            self.prompt_lang,
+            &self.detected_intent,
+            &self.request_workspace,
+            &self.capabilities,
+            &current_mode,
+            snapshot_seq,
+            project_guide_notice.as_deref(),
+        );
 
         // 步骤 2：准备用户消息的短版预览（给 UI 展示）
         self.user_msg_preview = if self.msg.chars().count() > 50 {
@@ -517,8 +535,14 @@ impl PipelineState {
             self.user_message_id = Some(user_message_id);
             session.clone()
         };
-        // 步骤 4：注入后立即落库（防止崩溃丢消息）
+        // 步骤 4：注入后立即落库（防止崩溃丢消息），并幂等固化本会话的系统提示词语言
         crate::core::session::save_session(&self.sid, &memory_after_user_message, None);
+        if let Err(e) = crate::core::session::persist_session_prompt_lang_if_empty(
+            &self.sid,
+            self.prompt_lang.as_str(),
+        ) {
+            eprintln!("[JARVIS] 固化会话提示词语言失败（不阻断本轮）: {}", e);
+        }
         let _ = self.app.emit("session-updated", ());
         // 可见消息集合变了：让非活跃的会话视图标脏（前端切回时只重拉一次）
         crate::core::session::notify_messages_changed(&self.app, &self.sid, "agent-commit");

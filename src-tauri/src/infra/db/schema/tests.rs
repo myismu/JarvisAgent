@@ -1978,6 +1978,19 @@ fn v33_migration_adds_session_todo_groups_on_v32_db() {
         "重复执行 v34 迁移不得新增重复列"
     );
 
+    // v35 迁移链路同时应补齐 sessions.prompt_lang 列并保持幂等
+    assert_eq!(
+        column_occurrences(&conn, "sessions", "prompt_lang"),
+        1,
+        "v35 迁移必须补出 sessions.prompt_lang 列"
+    );
+    migrate_v35_add_session_prompt_lang(&conn).expect("v35 重复迁移必须幂等");
+    assert_eq!(
+        column_occurrences(&conn, "sessions", "prompt_lang"),
+        1,
+        "重复执行 v35 迁移不得新增重复列"
+    );
+
     // 重复初始化：表与数据都不得被动过
     init_schema(&conn).expect("re-init idempotent");
     let count: i64 = conn

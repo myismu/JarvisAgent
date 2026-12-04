@@ -27,7 +27,7 @@
 //!   在循环第二轮就被折叠，请求前缀中途改变（缓存全失效），模型也再看不到本轮图片
 //! - 动态上下文只放「每轮才有效且会变」的内容，格式统一为 XML 标签
 
-use crate::core::agent::prompts::get_mode_prompt;
+use crate::core::agent::prompts::{get_mode_prompt_for, prompt_strings, PromptLang};
 use crate::core::session::{append_message, memory::*};
 use crate::core::tools::*;
 use crate::infra::types::models::*;
@@ -49,7 +49,8 @@ pub fn build_dynamic_context(
     work_mode: &str,
     snapshot_seq: u64,
 ) -> String {
-    build_dynamic_context_with_project_notice(
+    build_dynamic_context_for_lang(
+        PromptLang::Zh,
         intent,
         workspace,
         capabilities,
@@ -59,9 +60,9 @@ pub fn build_dynamic_context(
     )
 }
 
-/// 构建动态上下文，并按需附加项目规范状态标记（`<project_guide status="missing" />`）
-/// 或中途 A→B 规范变更的尾部增量 Diff 块（`<project_guide_update>`）。
-pub fn build_dynamic_context_with_project_notice(
+/// 按指定提示词语言构建动态上下文（模式规则 + 意图 + 能力边界 + 项目结构 + 用户画像 + 规范增量）。
+pub fn build_dynamic_context_for_lang(
+    lang: PromptLang,
     intent: &str,
     workspace: &Option<std::path::PathBuf>,
     capabilities: &crate::core::tools::framework::capabilities::Capabilities,
@@ -69,18 +70,19 @@ pub fn build_dynamic_context_with_project_notice(
     snapshot_seq: u64,
     project_guide_notice: Option<&str>,
 ) -> String {
+    let strings = prompt_strings(lang);
     let mode = if work_mode == "plan" { "plan" } else { "edit" };
     let mut ctx = format!(
-        "<context_snapshot seq=\"{}\" mode=\"{}\" />\n本回合工作模式：{}\n",
-        snapshot_seq, mode, mode
+        "<context_snapshot seq=\"{}\" mode=\"{}\" />\n{}{}\n",
+        snapshot_seq, mode, strings.dynamic_turn_mode_prefix, mode
     );
     ctx.push_str("<mode_rules>\n");
-    ctx.push_str(&get_mode_prompt(mode));
+    ctx.push_str(&get_mode_prompt_for(lang, mode));
     ctx.push_str("\n</mode_rules>\n");
     ctx.push_str(&format!("<intent>{}</intent>\n", intent));
     // 能力边界：放在最前面，让模型第一轮就知道"哪些事在本会话根本做不到"，
     // 不必（也不该）靠 GetToolCatalog / DiscoverTools 去试探
-    ctx.push_str(&capabilities.context_block());
+    ctx.push_str(&capabilities.context_block_for(lang));
     ctx.push('\n');
 
     // 项目结构：只有真正绑定了工作区才生成

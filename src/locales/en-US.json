@@ -829,20 +829,22 @@
     },
     "prompts": {
       "loading": "Loading...",
-      "catPersonal": "Personal rules · Cross-project · into system · new sessions",
-      "catBase": "Base rules · into system · new sessions",
-      "catAudience": "Reply style · one of two by audience",
-      "catMode": "Work mode · dynamic context · next turn",
-      "catOs": "OS environment · one per platform",
+      "catPersonal": "Personal",
+      "catBase": "Core Rules",
+      "catAudience": "Reply Style",
+      "catMode": "Work Mode",
+      "catOs": "OS Environment",
       "catSubagent": "Subagent",
-      "customized": "Customized",
-      "notConfigured": "Not configured",
-      "thisMachine": "This machine",
+      "scopeSystem": "system",
+      "scopeDynamic": "per turn",
+      "customized": "Custom",
+      "notConfigured": "Empty",
+      "thisMachine": "Local",
       "effNewSession": "New sessions",
       "effNextTurn": "Next turn",
       "customVersion": "Custom version",
       "embeddedVersion": "Built-in version",
-      "builtinOutdated": "Built-in updated",
+      "builtinOutdated": "Updated",
       "builtinOutdatedHint": "The built-in version changed after you saved. Compare them, then decide whether to reset.",
       "builtinUnknownBaseHint": "Source version unknown. Verify the content, then consider resetting.",
       "compareBuiltin": "Compare built-in",
@@ -851,6 +853,7 @@
       "resetDefault": "Reset",
       "clearRules": "Clear rules",
       "previewAssembled": "Preview assembled",
+      "previewShort": "Preview",
       "dirtyHint": "Unsaved changes",
       "customizedHint": "Showing custom version · reset to restore factory content",
       "embeddedHint": "Showing built-in factory version · saving creates a custom version",
@@ -867,7 +870,77 @@
       "previewFooter": "The exact text sent to each channel under current settings (standalone form); main system, subagent system, and per-message dynamic context are three independent pipelines. Dynamic context is assembled for an ACTION scenario; the mode toggle affects it only.",
       "unsavedConfirm": "There are unsaved changes. Switch anyway?",
       "resetConfirm": "Reset to factory default? Your customization will be deleted.",
-      "clearConfirm": "Clear personal development rules? New sessions will no longer include them."
+      "clearConfirm": "Clear personal development rules? New sessions will no longer include them.",
+      "promptLangLabel": "Prompt language",
+      "promptLangAuto": "Follow UI",
+      "promptLangZh": "中文",
+      "promptLangEn": "English",
+      "langNameZh": "Chinese",
+      "langNameEn": "English",
+      "promptLangAutoHint": "Active: {lang} (Follow UI) · New sessions",
+      "promptLangFixedHint": "Locked: {lang} · New sessions",
+      "files": {
+        "custom_rules": {
+          "name": "Personal Coding Rules",
+          "desc": "Shared across all projects and prompt languages; omitted when empty"
+        },
+        "base_p0": {
+          "name": "Core Rules",
+          "desc": "Hard prohibitions: permission discipline, tool-call format, forbidden dependency dirs"
+        },
+        "base_p0_write": {
+          "name": "Editing & Approval Discipline",
+          "desc": "Hard write rules: stay in scope, match existing style, align plans on complex tasks"
+        },
+        "base_p1": {
+          "name": "Exploration Tool Priority",
+          "desc": "Code search priority: FindFiles -> SearchRepo -> SymbolSearch -> ReadFile"
+        },
+        "base_p1_write": {
+          "name": "Writes & Command Execution",
+          "desc": "Choosing EditFile/WriteFile/ApplyPatch, starting services, and task orchestration"
+        },
+        "base_p2": {
+          "name": "Information Gathering",
+          "desc": "Progressive exploration: inspect one level first and avoid over-fetching"
+        },
+        "audience_user": {
+          "name": "Response Style - Standard User",
+          "desc": "Plain, approachable tone for general users (mutually exclusive with Developer)"
+        },
+        "audience_developer": {
+          "name": "Response Style - Developer",
+          "desc": "Precise engineering tone for developers (mutually exclusive with Standard User)"
+        },
+        "mode_edit": {
+          "name": "Edit Mode Rules",
+          "desc": "Behavioral guidelines for edit mode (dynamic context, effective next turn)"
+        },
+        "mode_plan": {
+          "name": "Plan Mode Rules",
+          "desc": "Behavioral guidelines for plan mode (dynamic context, effective next turn)"
+        },
+        "os_windows": {
+          "name": "OS Environment - Windows",
+          "desc": "PowerShell 5.1 syntax rules (injected when Git Bash is disabled on Windows)"
+        },
+        "os_windows_bash": {
+          "name": "OS Environment - Windows (Git Bash)",
+          "desc": "Git Bash / POSIX syntax rules (injected when Git Bash mode is active on Windows)"
+        },
+        "os_macos": {
+          "name": "OS Environment - macOS",
+          "desc": "macOS / zsh environment notes (selected by target platform and shell dialect)"
+        },
+        "os_linux": {
+          "name": "OS Environment - Linux",
+          "desc": "Linux / bash environment notes (selected by target platform)"
+        },
+        "subagent": {
+          "name": "Subagent Core Rules",
+          "desc": "Subagent tool-call format, verification discipline, and hard prohibitions"
+        }
+      }
     },
     "profiles": {
       "section": "Configuration Presets",

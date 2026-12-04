@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use tauri::Manager;
 
-use crate::core::agent::prompts::get_subagent_system_prompt_with_project;
+use crate::core::agent::prompts::{get_subagent_system_prompt_for, PromptLang};
 use crate::core::runtime::SessionManager;
 use crate::core::tools::file_tools::generate_repo_map;
 use crate::core::tools::framework::agent_registry::AgentDefinition;
@@ -274,6 +274,7 @@ pub(super) fn extract_latest_assistant_conclusion(
 
 /// 子代理系统提示词拼装入参（将多组上下文收纳为命名字段，避免长位置参数列表误传）。
 pub(super) struct SubagentPromptInput<'a> {
+    pub prompt_lang: PromptLang,
     pub cwd: &'a str,
     pub ws_str: Option<&'a str>,
     pub project_guide: Option<&'a str>,
@@ -289,8 +290,12 @@ pub(super) struct SubagentPromptInput<'a> {
 /// 只有同时满足「技能已激活」且「`LoadSkill` 工具未被用户关闭」时才注入 `[Available skills]`，
 /// 杜绝"提示词看得见、工具调不动"的死指引。
 pub(super) fn build_subagent_system_prompt(input: &SubagentPromptInput<'_>) -> String {
-    let mut system_prompt =
-        get_subagent_system_prompt_with_project(input.cwd, input.ws_str, input.project_guide);
+    let mut system_prompt = get_subagent_system_prompt_for(
+        input.prompt_lang,
+        input.cwd,
+        input.ws_str,
+        input.project_guide,
+    );
     system_prompt.push_str(&format!(
         "\n\n[Subagent type]\n- type: {}\n- when to use: {}\n\n[Role instructions]\n{}\n\n[Tool boundary]\nOnly use the tools provided in this run. Do not attempt to call parent-control tools such as RunSubagent, RunSubagentsSequentially, UpdateTodos, CompactConversation, or ConsolidateMemory.",
         input.agent.agent_role, input.agent.when_to_use, input.agent.system_prompt

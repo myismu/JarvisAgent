@@ -267,7 +267,8 @@ impl PipelineState {
         let latest_guide = project_id
             .as_deref()
             .and_then(crate::core::session::project_knowledge::read_project_guide);
-        let refreshed = crate::core::agent::prompts::get_system_prompt_with_project(
+        let refreshed = crate::core::agent::prompts::get_system_prompt_for(
+            self.prompt_lang,
             &audience,
             &work_mode,
             self.request_workspace.as_deref(),
@@ -852,12 +853,14 @@ impl PipelineState {
             mode,
             &self.tool_filter,
         );
-        let snapshot = build_dynamic_context(
+        let snapshot = crate::core::agent::context::build_dynamic_context_for_lang(
+            self.prompt_lang,
             &self.detected_intent,
             &self.request_workspace,
             &capabilities,
             mode,
             seq,
+            None,
         );
         self.capabilities = capabilities;
 

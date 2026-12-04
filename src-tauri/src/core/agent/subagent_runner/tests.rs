@@ -181,6 +181,7 @@ fn build_system_prompt_respects_skill_activations_and_load_skill_filter() {
     // LoadSkill 开启：只注入已激活技能，排除已停用技能，同时继承项目核心规范
     let allow_all = ToolFilter::allow_all();
     let prompt = build_subagent_system_prompt(&SubagentPromptInput {
+        prompt_lang: crate::core::agent::prompts::PromptLang::Zh,
         cwd: "e:/repo",
         ws_str: Some("e:/repo"),
         project_guide: Some("## 开发硬规范\n- 前端样式统一写入 src/styles/tokens.css"),
@@ -201,6 +202,7 @@ fn build_system_prompt_respects_skill_activations_and_load_skill_filter() {
     disabled_tools.insert("LoadSkill".to_string(), false);
     let filter_without_load_skill = ToolFilter::from_states(&disabled_tools);
     let prompt_no_skill = build_subagent_system_prompt(&SubagentPromptInput {
+        prompt_lang: crate::core::agent::prompts::PromptLang::Zh,
         cwd: "e:/repo",
         ws_str: Some("e:/repo"),
         project_guide: None,

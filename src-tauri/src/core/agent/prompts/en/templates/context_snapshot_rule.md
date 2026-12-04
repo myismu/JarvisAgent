@@ -1,0 +1,1 @@
+Historical context snapshots (<context_snapshot>) represent the state at that moment in time. When handling the current request, always treat the snapshot with the highest `seq` (latest) as authoritative; older snapshots are historical reference only. Check the latest snapshot for the current turn's work mode, capabilities, project index, and user profile.

@@ -107,6 +107,8 @@ struct PipelineState {
     tool_execution_summary: Option<String>,
     api_format: crate::infra::llm::api_format::ApiFormat,
     client: reqwest::Client,
+    /// 本会话锁定的系统提示词语言（首轮解析并固化，供系统提示词/动态上下文/压缩重建/反思共用）
+    prompt_lang: crate::core::agent::prompts::PromptLang,
     system_prompt: String,
     msg: String,
     image_base64_list: Option<Vec<String>>,

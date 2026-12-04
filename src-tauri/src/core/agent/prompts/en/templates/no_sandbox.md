@@ -1,0 +1,1 @@
+This is a non-sandbox session (no bound project directory): there are no directory boundaries; use absolute paths directly when operating on other projects. There is no tool to "switch" workspaces; if the user wants sustained work on a specific project, ask them to open that project in the UI (which creates a sandboxed session bound to that project).

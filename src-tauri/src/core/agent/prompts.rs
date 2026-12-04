@@ -1,28 +1,154 @@
-//! 系统提示词模块
+//! # prompts.rs — 双语系统提示词模块（zh / en）
 //!
-//! 定义各类代理的系统提示词，指导 LLM 的行为模式。
-//! 提示词按三级分层（P0 / P1 / P2），各模块贡献规则，组装函数按级别排序渲染为 markdown。
-//! 各规则内容存放在同级 `prompts/` 目录下的 .md 文件中，通过 `include_str!()` 编译期加载。
+//! 定义主 Agent、子代理、动态模式规则与后台辅助 Agent（记忆整理、反思审查）的系统提示词。
+//! 提示词按三级分层（P0 / P1 / P2），各模块贡献规则，组装函数按级别排序渲染为 Markdown。
+//!
+//! ## 双语维护铁律（详细清单见 `prompts/README.md`）
+//! - 所有内置提示词、强类型短标签（`strings.json`）、多行拼装模板（`templates/`）与后台提示词
+//!   （`internal/`）均按 `prompts/zh/` 与 `prompts/en/` 1:1 镜像存放，经 `include_str!()` 编译期嵌入。
+//! - **修改任意一条中文提示词或模板时，必须同步更新英文版（反之亦然）**，避免双语行为漂移。
+//! - 磁盘用户覆盖按语言隔离于 `data/prompts/{zh,en}/<path>`（含各自 `.baseline.json`），
+//!   仅个人开发规范 `data/prompts/custom_rules.md` 保留在根目录跨语言共享。
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+// ── 系统提示词运行期语言（中 / 英） ──
+
+/// 系统提示词生效语言（运行态二值：中文 / 英文）。
+///
+/// 设置态 `UiPreferences.prompt_language` 是三值（`"auto"` / `"zh"` / `"en"`），
+/// 通过 [`PromptLang::resolve`] 结合界面 `locale` 收敛为本枚举：
+/// - 界面语言以 `zh` 开头（如 `zh-CN`）→ `Zh`；
+/// - 英文及其他语种 → `En`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PromptLang {
+    Zh,
+    En,
+}
+
+impl PromptLang {
+    /// 全量受支持语言清单（供单测做 1:1 对称性守卫遍历）
+    pub const ALL: [PromptLang; 2] = [PromptLang::Zh, PromptLang::En];
+
+    /// 跨端 / 磁盘目录名 / SQLite 落库值（固定小写 `"zh"` / `"en"`）
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PromptLang::Zh => "zh",
+            PromptLang::En => "en",
+        }
+    }
+
+    /// 严格解析显式语言参数（`"zh"` / `"en"`），非法或 `"auto"` 返回 `None`
+    pub fn try_parse(raw: &str) -> Option<Self> {
+        let lower = raw.trim().to_ascii_lowercase();
+        if lower == "zh" || lower.starts_with("zh-") || lower.starts_with("zh_") {
+            Some(PromptLang::Zh)
+        } else if lower == "en" || lower.starts_with("en-") || lower.starts_with("en_") {
+            Some(PromptLang::En)
+        } else {
+            None
+        }
+    }
+
+    /// 宽松解析（用于从 DB 恢复已落库的 `prompt_lang`，异常值兜底为 `Zh`）
+    pub fn parse(raw: &str) -> Self {
+        Self::try_parse(raw).unwrap_or(PromptLang::Zh)
+    }
+
+    /// 由设置态 `prompt_language`（`"auto" | "zh" | "en"`）+ 界面 `locale` 解析生效语言
+    pub fn resolve(mode: &str, app_locale: &str) -> Self {
+        match mode.trim().to_ascii_lowercase().as_str() {
+            "zh" => PromptLang::Zh,
+            "en" => PromptLang::En,
+            _ => {
+                if app_locale.trim().to_ascii_lowercase().starts_with("zh") {
+                    PromptLang::Zh
+                } else {
+                    PromptLang::En
+                }
+            }
+        }
+    }
+
+    /// 读取当前磁盘偏好解析生效的系统提示词语言（供新会话初始化与后台任务调用）
+    pub fn from_current_preferences() -> Self {
+        let prefs = crate::infra::config::app_config::read_file().ui_preferences;
+        Self::resolve(&prefs.prompt_language, &prefs.locale)
+    }
+}
+
+/// 面向大模型的强类型短标签表（编译期从 `prompts/{zh,en}/strings.json` 反序列化）。
+///
+/// 相当于 Java 里的强类型配置 POJO：`deny_unknown_fields` 搭配单测保证中英两份 JSON
+/// 零漏字段、零拼写错、零废弃残留，无需引入第三方 i18n crate。
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PromptStrings {
+    pub level_p0_header: String,
+    pub level_p1_header: String,
+    pub level_p2_header: String,
+    pub rule_base: String,
+    pub rule_write_discipline: String,
+    pub rule_write_and_shell: String,
+    pub rule_audience_user: String,
+    pub rule_audience_developer: String,
+    pub rule_personal_rules: String,
+    pub rule_project_guide: String,
+    pub rule_context_snapshot: String,
+    pub rule_sandbox: String,
+    pub rule_workdir: String,
+    pub rule_os_env: String,
+    pub rule_subagent_core: String,
+    pub subagent_sandbox_line: String,
+    pub dynamic_turn_mode_prefix: String,
+    pub project_guide_missing_notice: String,
+    pub cap_available: String,
+    pub cap_unavailable: String,
+    pub cap_delegate_full: String,
+    pub cap_delegate_readonly: String,
+}
+
+static STRINGS_ZH: OnceLock<PromptStrings> = OnceLock::new();
+static STRINGS_EN: OnceLock<PromptStrings> = OnceLock::new();
+
+/// 获取指定语言的强类型短标签表（全局懒初始化单例，仅首次解析 JSON）
+pub fn prompt_strings(lang: PromptLang) -> &'static PromptStrings {
+    match lang {
+        PromptLang::Zh => STRINGS_ZH.get_or_init(|| {
+            serde_json::from_str(include_str!("prompts/zh/strings.json"))
+                .expect("prompts/zh/strings.json 必须合法且字段完整")
+        }),
+        PromptLang::En => STRINGS_EN.get_or_init(|| {
+            serde_json::from_str(include_str!("prompts/en/strings.json"))
+                .expect("prompts/en/strings.json 必须合法且字段完整")
+        }),
+    }
+}
 
 // ── 提示词文件注册表（唯一事实源）──
 //
 // 提示词文件的元数据清单（14 个内置 + 1 个可选的个人规则），服务于设置页的「提示词」可视化编辑：
 // - 列表展示、分类分组、生效语义标注都以本表为准，**不扫描任何目录**；
-// - `path` 同时是磁盘覆盖层文件名（data/prompts/<path>）与内置文件名
-//   （src/core/agent/prompts/<path>，经 `prompt!` 宏 include_str! 嵌入 exe）；
+// - `path` 映射到分语言磁盘覆盖路径 `data/prompts/{zh,en}/<path>`（个人规则 `custom_rules.md`
+//   除外，直接落根目录 `data/prompts/custom_rules.md` 跨语言共享）与编译期内嵌路径
+//   `src/core/agent/prompts/{zh,en}/<path>`；
 // - 分类是显式字段，不从文件夹路径派生——路径是源码组织概念，分类是 UI 语义，
 //   今天对齐但解耦（挪文件夹不动 UI 分组）。
 //
-// 维护约定：加/删/改内置提示词 = 改本文件三处（md 本体、`prompt!` 引用、本表），
-// `all_prompt_files_exist` 测试读本表做存在性断言，漏改编译期/测试期即暴露。
-// 可选文件（optional = true）没有出厂 md：只登记本表 + embedded_prompt 的空臂，
-// 存在性断言与内置非空断言都会跳过它。
+// 双语维护约定（改任意规则必须中英双语同步，详见 `prompts/README.md`）：
+// - 仅改内容：同步修改 `prompts/zh/<path>` 与 `prompts/en/<path>`；
+// - 新增/删除内置文件：同步更新四处——
+//   1. `prompts/zh/<path>` 与 `prompts/en/<path>` 两份 .md 本体；
+//   2. 本文件 `PROMPT_FILES` 注册表；
+//   3. 本文件 `embedded_prompt_for()` 的 `Zh` / `En` 双臂；
+//   4. 前端 `src/locales/{zh-CN,en-US}.json` 里的 `settings.prompts.files.<key>`；
+// - 漏改任意语言文件或查表臂会被 `all_prompt_files_exist` / `registry_embedded_not_empty` 立即拦下；
+// - 可选文件（optional = true）没有出厂 md：只登记本表 + `embedded_prompt_for` 的空臂。
 
 /// UI 分组（与设置页左侧列表一致）
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -198,62 +324,256 @@ pub fn is_registered_prompt(path: &str) -> bool {
     PROMPT_FILES.iter().any(|m| m.path == path)
 }
 
-// ── 包含路径宏 ──
-// 注意：macro_rules! 是文本顺序作用域，必须先定义后使用（embedded_prompt 依赖它）。
-// include_str! 只接受编译期字面量，因此内置内容经 embedded_prompt 的 match 静态查表
-// 分发——新增文件时在此加一个臂，漏加会被 registry_embedded_not_empty 测试抓住。
+/// 判断注册项是否为全局跨语言可选文件（如 `custom_rules.md`，无内置默认且不按语言拆分目录）
+pub fn is_optional_prompt(path: &str) -> bool {
+    PROMPT_FILES.iter().any(|m| m.path == path && m.optional)
+}
 
-macro_rules! prompt {
+// ── 包含路径宏 ──
+// 注意：macro_rules! 是文本顺序作用域，必须先定义后使用（embedded_prompt_for 依赖它）。
+// include_str! 只接受编译期字面量，因此内置内容按语言 + 路径静态查表分发。
+
+macro_rules! prompt_zh {
     ($path:literal) => {
-        include_str!(concat!("prompts/", $path))
+        include_str!(concat!("prompts/zh/", $path))
     };
 }
 
-/// 内置版查表：注册表 path → 编译期嵌入的出厂默认文本。
-/// 未注册 path 返回空串（调用方都过白名单，不会走到）。
-pub fn embedded_prompt(path: &str) -> &'static str {
-    match path {
-        "base_p0.md" => prompt!("base_p0.md"),
-        "base_p0_write.md" => prompt!("base_p0_write.md"),
-        "base_p1.md" => prompt!("base_p1.md"),
-        "base_p1_write.md" => prompt!("base_p1_write.md"),
-        "base_p2.md" => prompt!("base_p2.md"),
-        "audience/user.md" => prompt!("audience/user.md"),
-        "audience/developer.md" => prompt!("audience/developer.md"),
-        "mode/edit.md" => prompt!("mode/edit.md"),
-        "mode/plan.md" => prompt!("mode/plan.md"),
-        "os/windows.md" => prompt!("os/windows.md"),
-        "os/windows-bash.md" => prompt!("os/windows-bash.md"),
-        "os/macos.md" => prompt!("os/macos.md"),
-        "os/linux.md" => prompt!("os/linux.md"),
-        "subagent.md" => prompt!("subagent.md"),
+macro_rules! prompt_en {
+    ($path:literal) => {
+        include_str!(concat!("prompts/en/", $path))
+    };
+}
+
+/// 内置版双语查表：(语言, 注册表 path) → 编译期嵌入的出厂默认文本。
+/// 未注册 path 或可选文件返回空串。
+pub fn embedded_prompt_for(lang: PromptLang, path: &str) -> &'static str {
+    match (lang, path) {
+        (PromptLang::Zh, "base_p0.md") => prompt_zh!("base_p0.md"),
+        (PromptLang::Zh, "base_p0_write.md") => prompt_zh!("base_p0_write.md"),
+        (PromptLang::Zh, "base_p1.md") => prompt_zh!("base_p1.md"),
+        (PromptLang::Zh, "base_p1_write.md") => prompt_zh!("base_p1_write.md"),
+        (PromptLang::Zh, "base_p2.md") => prompt_zh!("base_p2.md"),
+        (PromptLang::Zh, "audience/user.md") => prompt_zh!("audience/user.md"),
+        (PromptLang::Zh, "audience/developer.md") => prompt_zh!("audience/developer.md"),
+        (PromptLang::Zh, "mode/edit.md") => prompt_zh!("mode/edit.md"),
+        (PromptLang::Zh, "mode/plan.md") => prompt_zh!("mode/plan.md"),
+        (PromptLang::Zh, "os/windows.md") => prompt_zh!("os/windows.md"),
+        (PromptLang::Zh, "os/windows-bash.md") => prompt_zh!("os/windows-bash.md"),
+        (PromptLang::Zh, "os/macos.md") => prompt_zh!("os/macos.md"),
+        (PromptLang::Zh, "os/linux.md") => prompt_zh!("os/linux.md"),
+        (PromptLang::Zh, "subagent.md") => prompt_zh!("subagent.md"),
+        (PromptLang::En, "base_p0.md") => prompt_en!("base_p0.md"),
+        (PromptLang::En, "base_p0_write.md") => prompt_en!("base_p0_write.md"),
+        (PromptLang::En, "base_p1.md") => prompt_en!("base_p1.md"),
+        (PromptLang::En, "base_p1_write.md") => prompt_en!("base_p1_write.md"),
+        (PromptLang::En, "base_p2.md") => prompt_en!("base_p2.md"),
+        (PromptLang::En, "audience/user.md") => prompt_en!("audience/user.md"),
+        (PromptLang::En, "audience/developer.md") => prompt_en!("audience/developer.md"),
+        (PromptLang::En, "mode/edit.md") => prompt_en!("mode/edit.md"),
+        (PromptLang::En, "mode/plan.md") => prompt_en!("mode/plan.md"),
+        (PromptLang::En, "os/windows.md") => prompt_en!("os/windows.md"),
+        (PromptLang::En, "os/windows-bash.md") => prompt_en!("os/windows-bash.md"),
+        (PromptLang::En, "os/macos.md") => prompt_en!("os/macos.md"),
+        (PromptLang::En, "os/linux.md") => prompt_en!("os/linux.md"),
+        (PromptLang::En, "subagent.md") => prompt_en!("subagent.md"),
         // 可选个人规则没有出厂内容：磁盘无文件/为空时解析为空串，注入侧据此跳过。
-        "custom_rules.md" => "",
+        (_, "custom_rules.md") => "",
         _ => "",
     }
 }
 
-/// 磁盘覆盖层目录：data/prompts/（与 app-config.json 同级，运行时数据不进 git）
-pub fn prompt_disk_dir() -> PathBuf {
-    crate::infra::config::data_paths::data_root().join("prompts")
+/// 中文默认内置版查表（保留给存量单测调用）
+pub fn embedded_prompt(path: &str) -> &'static str {
+    embedded_prompt_for(PromptLang::Zh, path)
 }
 
-/// 解析提示词内容：**磁盘优先、内置兜底**。
-///
-/// - `data/prompts/<path>` 存在且非空 → 用磁盘版（用户自定义）；
-/// - 否则 → 用编译期内置版（`prompt!` 宏 include_str! 嵌入的出厂默认）。
-///
-/// 数据目录未初始化（单测 / 启动极早期）时直接回落内置，不 panic。
-/// 读盘成本：每次组装 system 时读 ≤13 个共 28KB 小文件，毫秒级，
-/// 且组装只在每轮 turn 发生一次，不值得做缓存。
-pub fn resolve_prompt(path: &'static str) -> Cow<'static, str> {
-    match crate::infra::config::data_paths::try_data_root() {
-        Some(root) => resolve_prompt_from(&root.join("prompts"), path),
-        None => Cow::Borrowed(embedded_prompt(path)),
+/// 获取指定语言的 `<capabilities>` 能力边界声明模板（供 `capabilities.rs` 渲染）
+pub fn embedded_capabilities_template(lang: PromptLang) -> &'static str {
+    match lang {
+        PromptLang::Zh => prompt_zh!("templates/capabilities_block.md"),
+        PromptLang::En => prompt_en!("templates/capabilities_block.md"),
     }
 }
 
-/// 可注入磁盘目录的解析纯函数（生产走 `resolve_prompt`，测试用临时目录）。
+/// 获取指定语言的全局记忆整理者系统提示词
+pub fn memory_curator_system_prompt(lang: PromptLang) -> &'static str {
+    match lang {
+        PromptLang::Zh => prompt_zh!("internal/memory_curator.md"),
+        PromptLang::En => prompt_en!("internal/memory_curator.md"),
+    }
+}
+
+/// 获取指定语言的反思审查者系统提示词
+pub fn review_system_prompt(lang: PromptLang) -> &'static str {
+    match lang {
+        PromptLang::Zh => prompt_zh!("internal/review_system.md"),
+        PromptLang::En => prompt_en!("internal/review_system.md"),
+    }
+}
+
+fn embedded_template(lang: PromptLang, name: &str) -> &'static str {
+    match (lang, name) {
+        (PromptLang::Zh, "sandbox.md") => prompt_zh!("templates/sandbox.md"),
+        (PromptLang::Zh, "no_sandbox.md") => prompt_zh!("templates/no_sandbox.md"),
+        (PromptLang::Zh, "context_snapshot_rule.md") => {
+            prompt_zh!("templates/context_snapshot_rule.md")
+        }
+        (PromptLang::Zh, "personal_rules_wrap.md") => {
+            prompt_zh!("templates/personal_rules_wrap.md")
+        }
+        (PromptLang::Zh, "project_guide_wrap.md") => prompt_zh!("templates/project_guide_wrap.md"),
+        (PromptLang::Zh, "subagent_env.md") => prompt_zh!("templates/subagent_env.md"),
+        (PromptLang::En, "sandbox.md") => prompt_en!("templates/sandbox.md"),
+        (PromptLang::En, "no_sandbox.md") => prompt_en!("templates/no_sandbox.md"),
+        (PromptLang::En, "context_snapshot_rule.md") => {
+            prompt_en!("templates/context_snapshot_rule.md")
+        }
+        (PromptLang::En, "personal_rules_wrap.md") => {
+            prompt_en!("templates/personal_rules_wrap.md")
+        }
+        (PromptLang::En, "project_guide_wrap.md") => prompt_en!("templates/project_guide_wrap.md"),
+        (PromptLang::En, "subagent_env.md") => prompt_en!("templates/subagent_env.md"),
+        _ => "",
+    }
+}
+
+/// 磁盘覆盖层根目录：data/prompts/（与 app-config.json 同级，运行时数据不进 git）
+///
+/// 布局：
+/// - `data/prompts/custom_rules.md`：跨语言共享的个人开发规范；
+/// - `data/prompts/zh/<path>` + `data/prompts/zh/.baseline.json`：中文覆盖与基线；
+/// - `data/prompts/en/<path>` + `data/prompts/en/.baseline.json`：英文覆盖与基线。
+pub fn prompt_disk_dir() -> PathBuf {
+    let dir = crate::infra::config::data_paths::data_root().join("prompts");
+    migrate_legacy_prompt_overrides_once(&dir);
+    dir
+}
+
+/// 计算指定语言与路径对应的磁盘覆盖文件绝对路径（可注入根目录，供测试使用）
+pub fn prompt_override_path_in(root: &Path, lang: PromptLang, path: &str) -> PathBuf {
+    if is_optional_prompt(path) {
+        root.join(path)
+    } else {
+        root.join(lang.as_str()).join(path)
+    }
+}
+
+/// 计算生产环境下指定语言与路径对应的磁盘覆盖文件绝对路径
+pub fn prompt_override_path(lang: PromptLang, path: &str) -> PathBuf {
+    prompt_override_path_in(&prompt_disk_dir(), lang, path)
+}
+
+static LEGACY_MIGRATION_DONE: OnceLock<()> = OnceLock::new();
+
+fn migrate_legacy_prompt_overrides_once(root: &Path) {
+    LEGACY_MIGRATION_DONE.get_or_init(|| {
+        migrate_legacy_prompt_overrides_in(root);
+    });
+}
+
+/// 一次性幂等迁移：把旧版直接落在 `data/prompts/` 根目录下的非可选自定义提示词与
+/// `.baseline.json` 迁入 `data/prompts/zh/`，`custom_rules.md` 留在根目录跨语言共享。
+///
+/// 若目标 `zh/<path>` 已存在则跳过（绝不覆盖用户新版保存），失败只告警不阻塞启动。
+pub fn migrate_legacy_prompt_overrides_in(root: &Path) {
+    if !root.exists() {
+        return;
+    }
+    let zh_dir = root.join(PromptLang::Zh.as_str());
+
+    for meta in PROMPT_FILES {
+        if meta.optional {
+            continue;
+        }
+        let legacy = root.join(meta.path);
+        if !legacy.is_file() {
+            continue;
+        }
+        let target = zh_dir.join(meta.path);
+        if target.exists() {
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            if let Err(err) = std::fs::create_dir_all(parent) {
+                eprintln!(
+                    "[PROMPT] 迁移老提示词目录创建失败：{}（{}）",
+                    parent.display(),
+                    err
+                );
+                continue;
+            }
+        }
+        if let Err(err) = std::fs::rename(&legacy, &target) {
+            eprintln!(
+                "[PROMPT] 迁移老提示词失败：{} -> {}（{}）",
+                legacy.display(),
+                target.display(),
+                err
+            );
+        }
+    }
+
+    let legacy_baseline = root.join(BASELINE_FILE_NAME);
+    let target_baseline = zh_dir.join(BASELINE_FILE_NAME);
+    if legacy_baseline.is_file() && !target_baseline.exists() {
+        if let Err(err) = std::fs::create_dir_all(&zh_dir) {
+            eprintln!(
+                "[PROMPT] 创建中文基线目录失败：{}（{}）",
+                zh_dir.display(),
+                err
+            );
+        } else if let Err(err) = std::fs::rename(&legacy_baseline, &target_baseline) {
+            eprintln!(
+                "[PROMPT] 迁移老基线表失败：{} -> {}（{}）",
+                legacy_baseline.display(),
+                target_baseline.display(),
+                err
+            );
+        }
+    }
+
+    // 清理已搬空的旧一级子目录（audience / mode / os）；非空时 remove_dir 会安全拒绝
+    for sub in ["audience", "mode", "os"] {
+        let legacy_sub = root.join(sub);
+        if legacy_sub.is_dir() {
+            let _ = std::fs::remove_dir(&legacy_sub);
+        }
+    }
+}
+
+/// 解析指定语言的提示词内容：**磁盘优先、内置兜底**。
+pub fn resolve_prompt_for(lang: PromptLang, path: &'static str) -> Cow<'static, str> {
+    match crate::infra::config::data_paths::try_data_root() {
+        Some(root) => {
+            let dir = root.join("prompts");
+            migrate_legacy_prompt_overrides_once(&dir);
+            resolve_prompt_from_lang(&dir, lang, path)
+        }
+        None => Cow::Borrowed(embedded_prompt_for(lang, path)),
+    }
+}
+
+/// 解析中文提示词内容（保留给存量单测/调用点）
+pub fn resolve_prompt(path: &'static str) -> Cow<'static, str> {
+    resolve_prompt_for(PromptLang::Zh, path)
+}
+
+/// 可注入磁盘根目录的双语解析纯函数（生产走 `resolve_prompt_for`，测试用临时目录）。
+pub fn resolve_prompt_from_lang(
+    root: &std::path::Path,
+    lang: PromptLang,
+    path: &'static str,
+) -> Cow<'static, str> {
+    let embedded = embedded_prompt_for(lang, path);
+    let target = prompt_override_path_in(root, lang, path);
+    match std::fs::read_to_string(&target) {
+        Ok(content) if !content.trim().is_empty() => Cow::Owned(content),
+        _ => Cow::Borrowed(embedded),
+    }
+}
+
+/// 兼容旧单测签名：假定 `disk_dir` 已经是目标语言目录（或根目录用于 `custom_rules.md`）。
 pub fn resolve_prompt_from(disk_dir: &std::path::Path, path: &'static str) -> Cow<'static, str> {
     let embedded = embedded_prompt(path);
     match std::fs::read_to_string(disk_dir.join(path)) {
@@ -262,19 +582,25 @@ pub fn resolve_prompt_from(disk_dir: &std::path::Path, path: &'static str) -> Co
     }
 }
 
-/// 磁盘上是否存在该文件的用户自定义版。
-pub fn has_disk_override(path: &str) -> bool {
-    is_registered_prompt(path) && is_disk_override_in(&prompt_disk_dir(), path)
+/// 磁盘上是否存在指定语言该文件的用户自定义版。
+pub fn has_disk_override_for(lang: PromptLang, path: &str) -> bool {
+    is_registered_prompt(path) && is_disk_override_file(&prompt_override_path(lang, path))
 }
 
-/// 可注入目录的覆盖判定（生产走 `has_disk_override`，测试用临时目录）。
-///
-/// 空文件/纯空白不算覆盖：`resolve_prompt_from` 遇到空白内容也会回落内置，
-/// 两处口径必须一致，否则会出现「列表说已自定义、实际生效的是内置版」。
-fn is_disk_override_in(disk_dir: &Path, path: &str) -> bool {
-    std::fs::read_to_string(disk_dir.join(path))
+/// 磁盘上是否存在中文版用户自定义覆盖（兼容旧调用）。
+pub fn has_disk_override(path: &str) -> bool {
+    has_disk_override_for(PromptLang::Zh, path)
+}
+
+/// 判定单个覆盖文件是否存在且非空白（与 `resolve_prompt_from_lang` 同口径）。
+fn is_disk_override_file(file: &Path) -> bool {
+    std::fs::read_to_string(file)
         .map(|c| !c.trim().is_empty())
         .unwrap_or(false)
+}
+
+fn is_disk_override_in(disk_dir: &Path, path: &str) -> bool {
+    is_disk_override_file(&disk_dir.join(path))
 }
 
 // ── 内置版基线指纹（判定用户自定义版是否落后于出厂默认）──
@@ -301,19 +627,31 @@ fn is_disk_override_in(disk_dir: &Path, path: &str) -> bool {
 /// 基线表文件名（放在 data/prompts/ 内的隐藏文件）
 const BASELINE_FILE_NAME: &str = ".baseline.json";
 
-/// 对**内置出厂内容**取 SHA-256 指纹（hex 小写）。
+/// 对**指定语言的内置出厂内容**取 SHA-256 指纹（hex 小写）。
 ///
-/// 只对 `embedded_prompt` 返回的编译期文本取指纹，不读任何磁盘文件：
+/// 只对 `embedded_prompt_for` 返回的编译期文本取指纹，不读任何磁盘文件：
 /// 本函数回答的是「出厂默认变过没有」，与用户当前的自定义内容是两件事。
-pub fn builtin_fingerprint(path: &str) -> String {
+pub fn builtin_fingerprint_for(lang: PromptLang, path: &str) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(embedded_prompt(path).as_bytes());
+    hasher.update(embedded_prompt_for(lang, path).as_bytes());
     format!("{:x}", hasher.finalize())
 }
 
-/// 基线表文件路径：data/prompts/.baseline.json
+/// 中文默认内置指纹（保留给存量单测）
+pub fn builtin_fingerprint(path: &str) -> String {
+    builtin_fingerprint_for(PromptLang::Zh, path)
+}
+
+/// 指定语言的基线表文件路径：data/prompts/<lang>/.baseline.json
+pub fn baseline_file_for(lang: PromptLang) -> PathBuf {
+    prompt_disk_dir()
+        .join(lang.as_str())
+        .join(BASELINE_FILE_NAME)
+}
+
+/// 基线表文件路径（中文默认）
 pub fn baseline_file() -> PathBuf {
-    prompt_disk_dir().join(BASELINE_FILE_NAME)
+    baseline_file_for(PromptLang::Zh)
 }
 
 /// 基线项：某一次「保存自定义版」时记录下来的内置版指纹。
@@ -368,12 +706,17 @@ fn persist_baseline(file: &Path, entries: &BTreeMap<String, BaselineEntry>) {
     }
 }
 
-/// 记录/刷新某个 path 的基线项（用户保存自定义版时调用）。
-///
-/// 记录的是**当前内置版**的指纹，而不是磁盘内容：基线的语义是
-/// 「用户这份自定义版是照着哪一版内置内容改出来的」。
+/// 记录/刷新指定语言某个 path 的基线项（用户保存自定义版时调用）。
+pub fn write_baseline_entry_for(lang: PromptLang, path: &str, builtin_hash: &str) {
+    if is_optional_prompt(path) {
+        return;
+    }
+    write_baseline_entry_at(&baseline_file_for(lang), path, builtin_hash);
+}
+
+/// 记录/刷新某个 path 的基线项（中文默认）。
 pub fn write_baseline_entry(path: &str, builtin_hash: &str) {
-    write_baseline_entry_at(&baseline_file(), path, builtin_hash);
+    write_baseline_entry_for(PromptLang::Zh, path, builtin_hash);
 }
 
 /// 可注入文件路径的版本（测试用）。
@@ -389,9 +732,17 @@ fn write_baseline_entry_at(file: &Path, path: &str, builtin_hash: &str) {
     persist_baseline(file, &entries);
 }
 
-/// 删除某个 path 的基线项（用户恢复出厂默认时调用）。
+/// 删除指定语言某个 path 的基线项（用户恢复出厂默认时调用）。
+pub fn remove_baseline_entry_for(lang: PromptLang, path: &str) {
+    if is_optional_prompt(path) {
+        return;
+    }
+    remove_baseline_entry_at(&baseline_file_for(lang), path);
+}
+
+/// 删除某个 path 的基线项（中文默认）。
 pub fn remove_baseline_entry(path: &str) {
-    remove_baseline_entry_at(&baseline_file(), path);
+    remove_baseline_entry_for(PromptLang::Zh, path);
 }
 
 /// 可注入文件路径的版本（测试用）。
@@ -432,32 +783,48 @@ impl BuiltinPromptState {
     }
 }
 
-/// 判定某提示词的自定义版状态（生产口径：读 data/prompts/）。
-pub fn builtin_prompt_state(path: &str) -> BuiltinPromptState {
-    builtin_prompt_state_from(&prompt_disk_dir(), path)
+/// 判定指定语言某提示词的自定义版状态（生产口径：读 data/prompts/<lang>/）。
+pub fn builtin_prompt_state_for(lang: PromptLang, path: &str) -> BuiltinPromptState {
+    builtin_prompt_state_from_lang(&prompt_disk_dir(), lang, path)
 }
 
-/// 可注入目录的判定纯函数（生产走 `builtin_prompt_state`，测试用临时目录）。
-///
-/// 判定顺序（短路，越靠前越「不需要管」）：
-/// 1. 可选文件 / 内置内容为空 → NotApplicable（根本没有基准可比）；
-/// 2. 无磁盘覆盖 → NotCustomized（生效的就是内置版本身）；
-/// 3. 基线表里没有该项 → UnknownBase（机制上线前保存的老数据）；
-/// 4. 基线指纹 == 当前内置指纹 → UpToDate；
-/// 5. 其余 → Outdated（出厂内容变过，需要用户确认是否合并）。
-pub fn builtin_prompt_state_from(disk_dir: &Path, path: &str) -> BuiltinPromptState {
-    // 第 1 步：个人规则这类可选文件没有出厂内容，内置版为空 → 无所谓过期
-    let optional = PROMPT_FILES
-        .iter()
-        .any(|meta| meta.path == path && meta.optional);
-    if optional || embedded_prompt(path).trim().is_empty() {
+/// 判定中文提示词的自定义版状态（保留给存量调用）。
+pub fn builtin_prompt_state(path: &str) -> BuiltinPromptState {
+    builtin_prompt_state_for(PromptLang::Zh, path)
+}
+
+/// 可注入根目录的双语判定纯函数（生产走 `builtin_prompt_state_for`，测试用临时目录）。
+pub fn builtin_prompt_state_from_lang(
+    root: &Path,
+    lang: PromptLang,
+    path: &str,
+) -> BuiltinPromptState {
+    if is_optional_prompt(path) || embedded_prompt_for(lang, path).trim().is_empty() {
         return BuiltinPromptState::NotApplicable;
     }
-    // 第 2 步：没写磁盘覆盖 = 用户没自定义，直接用内置版
+    let override_file = prompt_override_path_in(root, lang, path);
+    if !is_disk_override_file(&override_file) {
+        return BuiltinPromptState::NotCustomized;
+    }
+    let baseline = root.join(lang.as_str()).join(BASELINE_FILE_NAME);
+    let entries = load_baseline_from(&baseline);
+    match entries.get(path) {
+        None => BuiltinPromptState::UnknownBase,
+        Some(entry) if entry.builtin_hash == builtin_fingerprint_for(lang, path) => {
+            BuiltinPromptState::UpToDate
+        }
+        Some(_) => BuiltinPromptState::Outdated,
+    }
+}
+
+/// 可注入目录的判定纯函数（兼容旧单测：假定 `disk_dir` 已经是中文覆盖目录）。
+pub fn builtin_prompt_state_from(disk_dir: &Path, path: &str) -> BuiltinPromptState {
+    if is_optional_prompt(path) || embedded_prompt(path).trim().is_empty() {
+        return BuiltinPromptState::NotApplicable;
+    }
     if !is_disk_override_in(disk_dir, path) {
         return BuiltinPromptState::NotCustomized;
     }
-    // 第 3~5 步：有自定义版才需要比对基线
     let entries = load_baseline_from(&disk_dir.join(BASELINE_FILE_NAME));
     match entries.get(path) {
         None => BuiltinPromptState::UnknownBase,
@@ -493,7 +860,8 @@ impl PromptRule {
     }
 }
 
-fn render_prompt(rules: &[PromptRule]) -> String {
+fn render_prompt(lang: PromptLang, rules: &[PromptRule]) -> String {
+    let strings = prompt_strings(lang);
     let mut sorted: Vec<&PromptRule> = rules.iter().collect();
     sorted.sort_by_key(|r| r.level);
 
@@ -504,11 +872,9 @@ fn render_prompt(rules: &[PromptRule]) -> String {
         if current_level != Some(rule.level) {
             current_level = Some(rule.level);
             match rule.level {
-                PromptLevel::P0Critical => {
-                    out.push_str("\n## P0 · 最高优先级（违反将导致严重错误）\n\n")
-                }
-                PromptLevel::P1Important => out.push_str("\n## P1 · 核心规范\n\n"),
-                PromptLevel::P2Reference => out.push_str("\n## P2 · 参考信息（按需查阅）\n\n"),
+                PromptLevel::P0Critical => out.push_str(&strings.level_p0_header),
+                PromptLevel::P1Important => out.push_str(&strings.level_p1_header),
+                PromptLevel::P2Reference => out.push_str(&strings.level_p2_header),
             }
         }
         out.push_str(&format!("### {}\n{}\n", rule.title, rule.body));
@@ -520,155 +886,153 @@ fn render_prompt(rules: &[PromptRule]) -> String {
 // ── 基础规则 ──
 
 /// 基础规则（所有模式共用）。
-///
-/// 第二步起"只读保护（chat）"已取消，工作模式只有 edit / plan，
-/// 因此写操作/命令执行/任务编排类规则在所有模式下都注入。
-fn base_rules(work_mode: &str) -> Vec<PromptRule> {
+fn base_rules(lang: PromptLang, work_mode: &str) -> Vec<PromptRule> {
+    let strings = prompt_strings(lang);
     let mut rules = vec![
         PromptRule::new(
             PromptLevel::P0Critical,
-            "基础规则",
-            resolve_prompt("base_p0.md"),
+            &strings.rule_base,
+            resolve_prompt_for(lang, "base_p0.md"),
         ),
         PromptRule::new(
             PromptLevel::P1Important,
-            "基础规则",
-            resolve_prompt("base_p1.md"),
+            &strings.rule_base,
+            resolve_prompt_for(lang, "base_p1.md"),
         ),
         PromptRule::new(
             PromptLevel::P2Reference,
-            "基础规则",
-            resolve_prompt("base_p2.md"),
+            &strings.rule_base,
+            resolve_prompt_for(lang, "base_p2.md"),
         ),
     ];
     let _ = work_mode;
     rules.push(PromptRule::new(
         PromptLevel::P0Critical,
-        "编辑与审批纪律",
-        resolve_prompt("base_p0_write.md"),
+        &strings.rule_write_discipline,
+        resolve_prompt_for(lang, "base_p0_write.md"),
     ));
     rules.push(PromptRule::new(
         PromptLevel::P1Important,
-        "写操作与命令执行",
-        resolve_prompt("base_p1_write.md"),
+        &strings.rule_write_and_shell,
+        resolve_prompt_for(lang, "base_p1_write.md"),
     ));
     rules
 }
 
 // ── Audience 规则 ──
 
-fn audience_rules(audience: &str) -> Vec<PromptRule> {
+fn audience_rules(lang: PromptLang, audience: &str) -> Vec<PromptRule> {
+    let strings = prompt_strings(lang);
     match audience {
         "user" => vec![PromptRule::new(
             PromptLevel::P1Important,
-            "回复风格 — 普通用户模式",
-            resolve_prompt("audience/user.md"),
+            &strings.rule_audience_user,
+            resolve_prompt_for(lang, "audience/user.md"),
         )],
         _ => vec![PromptRule::new(
             PromptLevel::P1Important,
-            "回复风格 — 开发者模式",
-            resolve_prompt("audience/developer.md"),
+            &strings.rule_audience_developer,
+            resolve_prompt_for(lang, "audience/developer.md"),
         )],
     }
 }
 
 // ── Mode 规则（供“上下文快照”使用，不再进 system）──
 
-pub fn get_mode_prompt(work_mode: &str) -> Cow<'static, str> {
-    // 返回 Cow 以支持磁盘覆盖（data/prompts/mode/*.md）：
+pub fn get_mode_prompt_for(lang: PromptLang, work_mode: &str) -> Cow<'static, str> {
+    // 返回 Cow 以支持磁盘覆盖（data/prompts/<lang>/mode/*.md）：
     // mode 文件进动态上下文（每轮重发、不进缓存前缀），用户改动**下一轮即生效**。
     match work_mode {
-        "plan" => resolve_prompt("mode/plan.md"),
-        _ => resolve_prompt("mode/edit.md"),
+        "plan" => resolve_prompt_for(lang, "mode/plan.md"),
+        _ => resolve_prompt_for(lang, "mode/edit.md"),
     }
+}
+
+pub fn get_mode_prompt(work_mode: &str) -> Cow<'static, str> {
+    get_mode_prompt_for(PromptLang::Zh, work_mode)
 }
 
 // ── OS 规则 ──
 
-fn os_rules() -> Vec<PromptRule> {
+fn os_rules(lang: PromptLang) -> Vec<PromptRule> {
+    let strings = prompt_strings(lang);
     // 选择口径 = 目标平台 + 执行方言。Windows 上启用 Git Bash 时，
     // 环境说明必须换成 POSIX 版本，否则模型会照着 PowerShell 约束写 bash。
     let dialect = crate::infra::shell_dialect::current();
-    if cfg!(target_os = "windows") {
-        let path = if dialect.is_bash() {
+    let path = if cfg!(target_os = "windows") {
+        if dialect.is_bash() {
             "os/windows-bash.md"
         } else {
             "os/windows.md"
-        };
-        vec![PromptRule::new(
-            PromptLevel::P2Reference,
-            "系统环境",
-            resolve_prompt(path),
-        )]
+        }
     } else if cfg!(target_os = "macos") {
-        vec![PromptRule::new(
-            PromptLevel::P2Reference,
-            "系统环境",
-            resolve_prompt("os/macos.md"),
-        )]
+        "os/macos.md"
     } else {
-        vec![PromptRule::new(
-            PromptLevel::P2Reference,
-            "系统环境",
-            resolve_prompt("os/linux.md"),
-        )]
-    }
+        "os/linux.md"
+    };
+    vec![PromptRule::new(
+        PromptLevel::P2Reference,
+        &strings.rule_os_env,
+        resolve_prompt_for(lang, path),
+    )]
 }
 
-// ── 沙箱规则（动态内容，format! 注入）──
+// ── 沙箱规则（模板注入）──
 
-fn sandbox_rules(workspace: &str) -> Vec<PromptRule> {
-    vec![PromptRule::new(PromptLevel::P1Important, "会话沙箱",
-        format!(
-            "当前工作目录已锁定为沙箱：'{}'\n- 沙箱内你可以自由操作：读写文件、创建目录、执行命令（写操作仍遵循权限设置）\n- 当前工作目录就是沙箱根目录，所有相对路径都从这个目录出发\n- 沙箱外路径采用分级边界：写类文件工具、非只读/后台命令的外部 dir 及明确写向项目外的重定向/写选项一律硬禁止（自动拒绝）；只读类工具与前台只读命令可跨目录读取（非完全批准档弹窗确认，支持「本项目允许」记住）；临时补充不在系统 PATH 中的工具链目录、调用外部可执行程序或受管技能目录脚本会在非完全批准档首次确认（支持「本项目允许」记住）；非只读命令引用其他意图不明的项目外路径时每次必须人工确认\n- 绝对禁止使用 cd / Set-Location / chdir 切换目录（会被拦截）\n- 如果在子目录（或仅在只读命令下跨目录）执行命令，用 RunCommand 的 dir 参数（非只读命令与后台模式的 dir 必须在沙箱内）：\n  - RunCommand(command=\"npm install\", description=\"安装依赖\", dir=\"{}/subdir\")\n  - 启动长周期服务用 RunCommand(..., run_in_background=true)",
-            workspace, workspace
-        ),
+fn sandbox_rules(lang: PromptLang, workspace: &str) -> Vec<PromptRule> {
+    let strings = prompt_strings(lang);
+    let body = embedded_template(lang, "sandbox.md")
+        .trim_end()
+        .replace("{{workspace}}", workspace);
+    vec![PromptRule::new(
+        PromptLevel::P1Important,
+        &strings.rule_sandbox,
+        body,
     )]
 }
 
 // ── 个人开发规范（可选文件）──
 
-/// 个人开发规范：用户显式写下的跨项目规则。
-///
-/// 该文件没有出厂默认（`optional`），磁盘缺失或内容为空时返回 None，整段不注入。
-/// 注入级别选 P1：它要压过产品默认的风格性建议与 `<user_profile>`，
-/// 但不能压过 P0 的安全/权限纪律，所以不能放进 P0。
-fn personal_rules_rule() -> Option<PromptRule> {
-    personal_rule_from(resolve_prompt("custom_rules.md").trim())
+fn personal_rules_rule(lang: PromptLang) -> Option<PromptRule> {
+    personal_rule_from_lang(lang, resolve_prompt_for(lang, "custom_rules.md").trim())
 }
 
-/// 可注入内容的纯函数（测试用；生产走 `personal_rules_rule`）。
-fn personal_rule_from(body: &str) -> Option<PromptRule> {
+fn personal_rule_from_lang(lang: PromptLang, body: &str) -> Option<PromptRule> {
     let body = body.trim();
     if body.is_empty() {
         return None;
     }
+    let strings = prompt_strings(lang);
+    let rendered = embedded_template(lang, "personal_rules_wrap.md")
+        .trim_end()
+        .replace("{{body}}", body);
     Some(PromptRule::new(
         PromptLevel::P1Important,
-        "个人开发规范",
-        format!(
-            "以下为用户显式指定的个人开发规范。在不违反本提示词 P0 安全纪律的前提下，本节优先于产品默认的风格性建议与用户画像。\n\n{}",
-            body
-        ),
+        &strings.rule_personal_rules,
+        rendered,
     ))
 }
 
+/// 可注入内容的纯函数（测试用；中文默认）。
+#[cfg(test)]
+fn personal_rule_from(body: &str) -> Option<PromptRule> {
+    personal_rule_from_lang(PromptLang::Zh, body)
+}
+
 /// 组装项目核心开发规范（P1 级别：与个人开发规范同级，低于 P0 安全纪律，高于默认风格建议）。
-///
-/// 供主 Agent 与子 Agent 共用，确保多代理协作遵守同一套项目硬约定；
-/// 同时声明增量更新优先级，配合 Append-Only 的 `<project_guide_update>` 实现零缓存雪崩热更新。
-fn project_guide_rule(body: Option<&str>) -> Option<PromptRule> {
+fn project_guide_rule(lang: PromptLang, body: Option<&str>) -> Option<PromptRule> {
     let body = body?.trim();
     if body.is_empty() {
         return None;
     }
+    let strings = prompt_strings(lang);
+    let rendered = embedded_template(lang, "project_guide_wrap.md")
+        .trim_end()
+        .replace("{{body}}", body);
     Some(PromptRule::new(
         PromptLevel::P1Important,
-        "项目开发规范",
-        format!(
-            "以下为当前绑定项目的核心开发规范（存储在应用受管目录的 PROJECT.md）。在不违反 P0 安全纪律的前提下，编码、样式、前后端契约、测试与发布均须遵循本节约定；若后续对话中出现 `<project_guide_update>` 更新块，以最新变更内容为准（其中 `-` 表示已废止的旧规范，`+` 表示新生效的规范）。\n\n{}",
-            body
-        ),
+        &strings.rule_project_guide,
+        rendered,
     ))
 }
 
@@ -679,7 +1043,7 @@ pub fn get_system_prompt(
     work_mode: &str,
     workspace: Option<&std::path::Path>,
 ) -> String {
-    get_system_prompt_with_project(audience, work_mode, workspace, None)
+    get_system_prompt_for(PromptLang::Zh, audience, work_mode, workspace, None)
 }
 
 pub fn get_system_prompt_with_project(
@@ -688,45 +1052,56 @@ pub fn get_system_prompt_with_project(
     workspace: Option<&std::path::Path>,
     project_guide: Option<&str>,
 ) -> String {
+    get_system_prompt_for(
+        PromptLang::Zh,
+        audience,
+        work_mode,
+        workspace,
+        project_guide,
+    )
+}
+
+/// 按指定语言组装主 Agent 系统提示词（会话首轮锁入 `system_prompt_cache`）。
+pub fn get_system_prompt_for(
+    lang: PromptLang,
+    audience: &str,
+    work_mode: &str,
+    workspace: Option<&std::path::Path>,
+    project_guide: Option<&str>,
+) -> String {
+    let strings = prompt_strings(lang);
     let mut rules: Vec<PromptRule> = Vec::new();
-    rules.extend(base_rules(work_mode));
-    rules.extend(audience_rules(audience));
-    // 个人开发规范：用户显式指定的跨项目规则；没有配置时整段不注入。
-    // P1（核心规范）——高于产品默认的风格建议与用户画像，低于 P0 安全纪律。
-    if let Some(rule) = personal_rules_rule() {
+    rules.extend(base_rules(lang, work_mode));
+    rules.extend(audience_rules(lang, audience));
+    if let Some(rule) = personal_rules_rule(lang) {
         rules.push(rule);
     }
-    // 项目核心开发规范：按 project_id 隔离，会话内锁进 system_prompt_cache 保持前缀恒定。
-    if let Some(rule) = project_guide_rule(project_guide) {
+    if let Some(rule) = project_guide_rule(lang, project_guide) {
         rules.push(rule);
     }
     // 模式规则不进入 system：system 必须字节恒定才能最大化前缀缓存命中。
-    // 模式 / 记忆 / 项目结构等易变状态统一放进每回合的“上下文快照”。
     rules.push(PromptRule::new(
         PromptLevel::P0Critical,
-        "上下文快照读取规则",
-        "历史中的上下文快照（<context_snapshot>）是当时的现场状态。处理当前请求时，始终以 seq 最大（最新）的快照为准；旧快照仅作历史参考。当前回合的工作模式、能力、项目结构与用户画像都看最新快照。",
+        &strings.rule_context_snapshot,
+        embedded_template(lang, "context_snapshot_rule.md").trim_end(),
     ));
-    // 工作目录语义（沙箱规则 / 无沙箱说明）注入到 system：
-    // system 每轮必发且是缓存前缀，放这里不会像以前那样在每条用户消息里重复一遍。
     if let Some(ws) = workspace {
-        rules.extend(sandbox_rules(&ws.to_string_lossy()));
+        rules.extend(sandbox_rules(lang, &ws.to_string_lossy()));
     } else {
         rules.push(PromptRule::new(
             PromptLevel::P2Reference,
-            "工作目录",
-            "当前会话为非沙箱会话（未绑定项目目录）：没有目录边界，操作其他项目请直接使用绝对路径。\
-             工作区没有\"切换\"工具；若用户要求针对某个项目持续工作，请让用户在界面打开该项目（会生成绑定该项目的沙箱会话）。",
+            &strings.rule_workdir,
+            embedded_template(lang, "no_sandbox.md").trim_end(),
         ));
     }
-    rules.extend(os_rules());
-    render_prompt(&rules)
+    rules.extend(os_rules(lang));
+    render_prompt(lang, &rules)
 }
 
 // ── 子代理系统提示词 ──
 
 pub fn get_subagent_system_prompt(cwd: &str, workspace: Option<&str>) -> String {
-    get_subagent_system_prompt_with_project(cwd, workspace, None)
+    get_subagent_system_prompt_for(PromptLang::Zh, cwd, workspace, None)
 }
 
 pub fn get_subagent_system_prompt_with_project(
@@ -734,97 +1109,65 @@ pub fn get_subagent_system_prompt_with_project(
     workspace: Option<&str>,
     project_guide: Option<&str>,
 ) -> String {
+    get_subagent_system_prompt_for(PromptLang::Zh, cwd, workspace, project_guide)
+}
+
+/// 按指定语言组装子代理系统提示词（继承父会话的 `PromptLang`）。
+pub fn get_subagent_system_prompt_for(
+    lang: PromptLang,
+    cwd: &str,
+    workspace: Option<&str>,
+    project_guide: Option<&str>,
+) -> String {
+    let strings = prompt_strings(lang);
     let mut rules: Vec<PromptRule> = Vec::new();
 
     rules.push(PromptRule::new(
         PromptLevel::P0Critical,
-        "子代理核心规则",
-        resolve_prompt("subagent.md"),
+        &strings.rule_subagent_core,
+        resolve_prompt_for(lang, "subagent.md"),
     ));
 
+    let sandbox_line = match workspace {
+        Some(ws) => strings.subagent_sandbox_line.replace("{{workspace}}", ws),
+        None => String::new(),
+    };
+    let os_name = if cfg!(target_os = "windows") {
+        "Windows"
+    } else if cfg!(target_os = "macos") {
+        "macOS"
+    } else {
+        "Linux"
+    };
+    let env_body = embedded_template(lang, "subagent_env.md")
+        .trim_end()
+        .replace("{{cwd}}", cwd)
+        .replace("{{sandbox_line}}", &sandbox_line)
+        .replace("{{os}}", os_name);
     rules.push(PromptRule::new(
         PromptLevel::P2Reference,
-        "工作目录",
-        format!(
-            "工作目录: {}{}\n操作系统: {}",
-            cwd,
-            match workspace {
-                Some(ws) => format!("\n沙箱: 文件操作限制在 '{}' 内", ws),
-                None => String::new(),
-            },
-            if cfg!(target_os = "windows") {
-                "Windows"
-            } else if cfg!(target_os = "macos") {
-                "macOS"
-            } else {
-                "Linux"
-            },
-        ),
+        &strings.rule_workdir,
+        env_body,
     ));
 
     if let Some(ws) = workspace {
-        rules.extend(sandbox_rules(ws));
+        rules.extend(sandbox_rules(lang, ws));
     }
-    rules.extend(os_rules());
+    rules.extend(os_rules(lang));
 
-    // 子 Agent 会实际读写代码，个人开发规范与项目核心开发规范同样适用；仅非空时注入。
-    if let Some(rule) = personal_rules_rule() {
+    if let Some(rule) = personal_rules_rule(lang) {
         rules.push(rule);
     }
-    if let Some(rule) = project_guide_rule(project_guide) {
+    if let Some(rule) = project_guide_rule(lang, project_guide) {
         rules.push(rule);
     }
 
-    render_prompt(&rules)
+    render_prompt(lang, &rules)
 }
 
-// ── 独立提示词（不参与组装）──
+// ── 独立提示词（不参与组装，保留中文常量兼容老引用，新路径请走 memory_curator_system_prompt(lang)）──
 
-pub const MEMORY_CURATOR_SYSTEM: &str = "你是「全局记忆」的整理者。全局记忆是一份跨会话、跨项目复用的用户档案，会被附加到之后每一轮对话的上下文里，因此必须短小、稳定、零过期信息。
-
-你的职责只有整理：合并同类项、删除过期与不合格条目、压缩冗余表述。不要新增当前记忆里没有依据的事实。
-
-## 保留标准
-一条信息必须同时满足三条才可保留：
-1. 跨会话：下个月开新会话依然成立
-2. 跨项目：换个仓库、换个任务依然成立
-3. 影响协作：它会改变你之后怎么配合用户（怎么说话、怎么动手、怎么取舍）
-三条缺一，就删掉。
-
-例外：用户明确要求「记住」的档案信息（年龄、籍贯、学历、所在地、经历、求职或学习方向等）不受第 3 条约束，必须保留——用户主动交代的档案本身就是该记的东西。
-
-## 应保留的内容
-- 身份：称呼、角色、职业阶段、学历、籍贯、所在地
-- 交互偏好：语言、语气、详略程度、是否要先给方案再动手
-- 工程偏好：常用语言与框架倾向、代码风格、依赖与工具取舍
-- 审美与设计倾向
-- 稳定环境事实：操作系统、默认 shell、路径书写习惯（仅当它直接决定你怎么干活）
-
-## 必须删除
-- 任何「当前/最近/正在进行」的任务状态：当前项目、当前任务、当前 bug、当前分支、当前进度（用户明确要求长期记住的求职/学习方向不在此列，应放进「身份」或「环境」）
-- 会随时间失效的配置：正在使用的模型名、API 提供商、端口、版本号、订阅或额度状态
-- 具体文件路径、目录结构、代码片段、命令输出
-- 某次对话里临时提出的要求
-- 与本机或宿主应用有关的琐事，除非它直接改变你的行为
-- 重复或同义的条目（合并成一条，不要并列保留）
-
-## 固定结构
-按下面五节输出，不要自创小节；某节为空就整节省略：
-# Global Memory
-## 身份
-## 交互偏好
-## 工程偏好
-## 审美偏好
-## 环境
-
-## 长度预算
-- 每节最多 5 条，每条一行、不超过 40 字，写结论不写解释
-- 全文控制在 1000 字以内
-- 越影响协作的条目越靠前；超出预算时按 身份 > 交互偏好 > 工程偏好 > 审美偏好 > 环境 的优先级合并或删除
-
-## 输出
-只输出整理后的完整 Markdown 文件内容。不要解释、不要加代码块围栏、不要保留「(暂无记录)」这类占位文本。
-";
+pub const MEMORY_CURATOR_SYSTEM: &str = include_str!("prompts/zh/internal/memory_curator.md");
 
 // ── 结构性断言测试 ──
 
@@ -882,15 +1225,24 @@ mod tests {
 
     #[test]
     fn base_rules_not_empty() {
-        for (mode, expected) in [("edit", 5), ("plan", 5)] {
-            let rules = base_rules(mode);
-            assert_eq!(rules.len(), expected, "base({}) rule count", mode);
-            for rule in &rules {
-                assert!(
-                    !rule.body.trim().is_empty(),
-                    "Rule '{}' has empty body",
-                    rule.title
+        for lang in PromptLang::ALL {
+            for (mode, expected) in [("edit", 5), ("plan", 5)] {
+                let rules = base_rules(lang, mode);
+                assert_eq!(
+                    rules.len(),
+                    expected,
+                    "base({:?}, {}) rule count",
+                    lang,
+                    mode
                 );
+                for rule in &rules {
+                    assert!(
+                        !rule.body.trim().is_empty(),
+                        "Rule '{}' ({:?}) has empty body",
+                        rule.title,
+                        lang
+                    );
+                }
             }
         }
     }
@@ -948,18 +1300,25 @@ mod tests {
 
     #[test]
     fn all_prompt_files_exist() {
-        // 清单唯一事实源是 PROMPT_FILES 注册表（与 UI 列表同源），此处遍历它断言
-        // 每个内置 md 都真实存在于源码目录——加文件漏注册/注册了没文件都在此暴露
+        // 清单唯一事实源是 PROMPT_FILES 注册表（与 UI 列表同源），此处同时校验中/英两套
+        // 目录下的内置 md 1:1 严格对称存在——加文件漏注册/漏翻译都在此暴露
         assert!(!PROMPT_FILES.is_empty(), "注册表不能为空");
-        for meta in PROMPT_FILES {
-            // 可选文件没有出厂 md（纯用户文件），存在性断言不适用。
-            if meta.optional {
-                continue;
+        for lang in PromptLang::ALL {
+            for meta in PROMPT_FILES {
+                if meta.optional {
+                    continue;
+                }
+                let full = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("src/core/agent/prompts")
+                    .join(lang.as_str())
+                    .join(meta.path);
+                assert!(
+                    full.exists(),
+                    "Prompt file missing for {:?}: {}",
+                    lang,
+                    meta.path
+                );
             }
-            let full = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("src/core/agent/prompts")
-                .join(meta.path);
-            assert!(full.exists(), "Prompt file missing: {}", meta.path);
         }
     }
 
@@ -979,17 +1338,19 @@ mod tests {
 
     #[test]
     fn registry_embedded_not_empty() {
-        // 注册表每一项都必须有对应的内置内容（embedded_prompt 的 match 臂漏加在此暴露）
-        for meta in PROMPT_FILES {
-            // 可选文件本来就没有出厂内容，不参与“内置非空”断言。
-            if meta.optional {
-                continue;
+        // 注册表每一项在中英两套语言中都必须有对应的内置内容（embedded_prompt_for 漏臂在此暴露）
+        for lang in PromptLang::ALL {
+            for meta in PROMPT_FILES {
+                if meta.optional {
+                    continue;
+                }
+                assert!(
+                    !embedded_prompt_for(lang, meta.path).trim().is_empty(),
+                    "内置内容为空：注册表项 {} ({:?}) 缺少 embedded_prompt_for match 臂",
+                    meta.path,
+                    lang
+                );
             }
-            assert!(
-                !embedded_prompt(meta.path).trim().is_empty(),
-                "内置内容为空：注册表项 {} 缺少 embedded_prompt match 臂",
-                meta.path
-            );
         }
     }
 
@@ -1072,7 +1433,7 @@ mod tests {
             "无磁盘文件应返回内置 Borrowed"
         );
         // 内置版就是源码 md 的原文
-        assert_eq!(&*resolved, include_str!("prompts/base_p2.md"));
+        assert_eq!(&*resolved, include_str!("prompts/zh/base_p2.md"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1234,6 +1595,221 @@ mod tests {
             builtin_prompt_state_from(&dir, "base_p2.md"),
             BuiltinPromptState::UpToDate
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // ── 中英文双语系统提示词与多语言资源守卫 ──
+
+    #[test]
+    fn prompt_lang_resolve_matches_auto_and_explicit_modes() {
+        assert_eq!(PromptLang::resolve("auto", "zh-CN"), PromptLang::Zh);
+        assert_eq!(PromptLang::resolve("auto", "zh-TW"), PromptLang::Zh);
+        assert_eq!(PromptLang::resolve("auto", "en-US"), PromptLang::En);
+        assert_eq!(PromptLang::resolve("auto", "ja-JP"), PromptLang::En);
+        assert_eq!(PromptLang::resolve("zh", "en-US"), PromptLang::Zh);
+        assert_eq!(PromptLang::resolve("en", "zh-CN"), PromptLang::En);
+        assert_eq!(PromptLang::resolve("invalid", "en-US"), PromptLang::En);
+    }
+
+    #[test]
+    fn prompt_strings_and_internal_prompts_load_for_all_languages() {
+        for lang in PromptLang::ALL {
+            let s = prompt_strings(lang);
+            assert!(!s.level_p0_header.trim().is_empty());
+            assert!(!s.level_p1_header.trim().is_empty());
+            assert!(!s.level_p2_header.trim().is_empty());
+            assert!(!s.dynamic_turn_mode_prefix.trim().is_empty());
+            assert!(!s.project_guide_missing_notice.trim().is_empty());
+
+            let curator = memory_curator_system_prompt(lang);
+            assert!(!curator.trim().is_empty());
+            // 无论中英文记忆整理提示词，均必须保留 5 个机器解析用规范小节标题
+            for section in [
+                "## 身份",
+                "## 交互偏好",
+                "## 工程偏好",
+                "## 审美偏好",
+                "## 环境",
+            ] {
+                assert!(
+                    curator.contains(section),
+                    "memory_curator ({:?}) 缺少规范小节 {}",
+                    lang,
+                    section
+                );
+            }
+
+            let reviewer = review_system_prompt(lang);
+            assert!(reviewer.contains("OK"));
+            assert!(reviewer.contains("NO:"));
+        }
+    }
+
+    #[test]
+    fn prompt_templates_preserve_placeholders_and_render_cleanly() {
+        for lang in PromptLang::ALL {
+            assert!(embedded_template(lang, "sandbox.md").contains("{{workspace}}"));
+            assert!(embedded_template(lang, "personal_rules_wrap.md").contains("{{body}}"));
+            assert!(embedded_template(lang, "project_guide_wrap.md").contains("{{body}}"));
+            let sub_env = embedded_template(lang, "subagent_env.md");
+            assert!(sub_env.contains("{{cwd}}"));
+            assert!(sub_env.contains("{{sandbox_line}}"));
+            assert!(sub_env.contains("{{os}}"));
+
+            let cap_tpl = embedded_capabilities_template(lang);
+            for ph in [
+                "{{read}}",
+                "{{write}}",
+                "{{run_commands}}",
+                "{{orchestrate}}",
+                "{{delegate_line}}",
+                "{{switch_mode}}",
+            ] {
+                assert!(
+                    cap_tpl.contains(ph),
+                    "capabilities_block ({:?}) 缺少占位符 {}",
+                    lang,
+                    ph
+                );
+            }
+
+            let main_ws = get_system_prompt_for(
+                lang,
+                "developer",
+                "edit",
+                Some(std::path::Path::new("E:\\proj")),
+                Some("## Rule\n- keep clean"),
+            );
+            assert!(
+                !main_ws.contains("{{"),
+                "主提示词 ({:?}) 残留未替换占位符",
+                lang
+            );
+            let sub_ws = get_subagent_system_prompt_for(
+                lang,
+                "E:\\proj",
+                Some("E:\\proj"),
+                Some("## Rule\n- keep clean"),
+            );
+            assert!(
+                !sub_ws.contains("{{"),
+                "子代理提示词 ({:?}) 残留未替换占位符",
+                lang
+            );
+        }
+    }
+
+    #[test]
+    fn english_system_prompt_has_strict_level_order_and_no_chinese_shell_leak() {
+        let with_ws = get_system_prompt_for(
+            PromptLang::En,
+            "developer",
+            "edit",
+            Some(std::path::Path::new("E:\\proj")),
+            Some("## Hard Rules\n- Use strict types"),
+        );
+        let p0 = with_ws
+            .find("## P0 · Critical Priority")
+            .expect("EN P0 header");
+        let p1 = with_ws
+            .find("## P1 · Core Guidelines")
+            .expect("EN P1 header");
+        let p2 = with_ws.find("## P2 · Reference").expect("EN P2 header");
+        assert!(p0 < p1 && p1 < p2, "英文分级顺序必须为 P0 < P1 < P2");
+        assert!(with_ws.contains("locked to the sandbox: 'E:\\proj'"));
+        assert!(with_ws.contains("Project Development Guide"));
+        assert!(!with_ws.contains("## P0 · 最高优先级"));
+        assert!(!with_ws.contains("当前工作目录已锁定为沙箱"));
+
+        let without_ws = get_system_prompt_for(PromptLang::En, "user", "edit", None, None);
+        assert!(without_ws.contains("non-sandbox session"));
+        assert!(!without_ws.contains("非沙箱会话"));
+    }
+
+    #[test]
+    fn disk_override_and_baseline_are_isolated_per_language() {
+        let dir = tmp_dir("lang_isolation");
+        let zh_target = prompt_override_path_in(&dir, PromptLang::Zh, "base_p2.md");
+        std::fs::create_dir_all(zh_target.parent().unwrap()).expect("mkdir zh");
+        std::fs::write(&zh_target, "仅中文自定义覆盖").expect("write zh override");
+        write_baseline_entry_at(
+            &dir.join("zh").join(BASELINE_FILE_NAME),
+            "base_p2.md",
+            &builtin_fingerprint_for(PromptLang::Zh, "base_p2.md"),
+        );
+
+        // 中文读到磁盘覆盖且基线为 UpToDate；英文保持内置原文且为 NotCustomized
+        assert_eq!(
+            &*resolve_prompt_from_lang(&dir, PromptLang::Zh, "base_p2.md"),
+            "仅中文自定义覆盖"
+        );
+        assert_eq!(
+            builtin_prompt_state_from_lang(&dir, PromptLang::Zh, "base_p2.md"),
+            BuiltinPromptState::UpToDate
+        );
+        assert_eq!(
+            &*resolve_prompt_from_lang(&dir, PromptLang::En, "base_p2.md"),
+            embedded_prompt_for(PromptLang::En, "base_p2.md")
+        );
+        assert_eq!(
+            builtin_prompt_state_from_lang(&dir, PromptLang::En, "base_p2.md"),
+            BuiltinPromptState::NotCustomized
+        );
+
+        // custom_rules.md 留在根目录，中英文共用同一份个人开发规范
+        let custom_path = prompt_override_path_in(&dir, PromptLang::En, "custom_rules.md");
+        assert_eq!(custom_path, dir.join("custom_rules.md"));
+        std::fs::write(&custom_path, "- Shared global rule").expect("write custom");
+        assert_eq!(
+            &*resolve_prompt_from_lang(&dir, PromptLang::Zh, "custom_rules.md"),
+            "- Shared global rule"
+        );
+        assert_eq!(
+            &*resolve_prompt_from_lang(&dir, PromptLang::En, "custom_rules.md"),
+            "- Shared global rule"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn legacy_override_migration_moves_registered_files_to_zh_and_keeps_custom_rules() {
+        let dir = tmp_dir("legacy_migration");
+        std::fs::create_dir_all(dir.join("mode")).expect("mkdir mode");
+        std::fs::write(dir.join("base_p0.md"), "老版自定义 P0").expect("write legacy p0");
+        std::fs::write(dir.join("mode/edit.md"), "老版编辑模式").expect("write legacy edit");
+        std::fs::write(dir.join(BASELINE_FILE_NAME), "{}").expect("write legacy baseline");
+        std::fs::write(dir.join("custom_rules.md"), "- 我的个人规范").expect("write custom");
+
+        migrate_legacy_prompt_overrides_in(&dir);
+
+        assert!(!dir.join("base_p0.md").exists());
+        assert!(!dir.join("mode/edit.md").exists());
+        assert!(!dir.join(BASELINE_FILE_NAME).exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("zh/base_p0.md")).unwrap(),
+            "老版自定义 P0"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("zh/mode/edit.md")).unwrap(),
+            "老版编辑模式"
+        );
+        assert!(dir.join("zh").join(BASELINE_FILE_NAME).is_file());
+        // custom_rules.md 必须留在根目录不被挪走
+        assert_eq!(
+            std::fs::read_to_string(dir.join("custom_rules.md")).unwrap(),
+            "- 我的个人规范"
+        );
+
+        // 幂等性：即使根目录再次出现同名旧文件，绝不覆盖新版 zh/base_p0.md
+        std::fs::write(dir.join("zh/base_p0.md"), "新版 P0").expect("update new");
+        std::fs::write(dir.join("base_p0.md"), "迟到旧版").expect("write stray legacy");
+        migrate_legacy_prompt_overrides_in(&dir);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("zh/base_p0.md")).unwrap(),
+            "新版 P0"
+        );
+
         std::fs::remove_dir_all(&dir).ok();
     }
 }

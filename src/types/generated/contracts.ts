@@ -381,6 +381,16 @@ agentApprovalMode: string,
  */
 thinkingDefault: string, locale: string,
 /**
+ * 系统提示词语言模式："auto"（跟随界面语言，默认）/ "zh"（强制中文）/ "en"（强制英文）。
+ *
+ * 语义：
+ * - "auto"：界面语言以 `zh` 开头（如 zh-CN）时采用中文系统提示词，其余采用英文；
+ * - "zh" / "en"：在「设置 → 提示词」显式覆盖生效语言，不受界面语言影响；
+ * - 与 `thinking_default` / `agent_audience` 同构：只在新建会话首轮固化进 `sessions.prompt_lang`，
+ *   不热改已有会话的 `system_prompt_cache`，避免打穿多轮提示词前缀缓存。
+ */
+promptLanguage: string,
+/**
  * 「崩溃保护（实时保存）」开关——**纯全局、默认关**。
  *
  * 开：主 Agent 流式期间按攒批粒度（200ms / 1KB）把半截正文写进

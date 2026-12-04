@@ -829,14 +829,16 @@
     },
     "prompts": {
       "loading": "加载中...",
-      "catPersonal": "个人规则 · 跨项目 · 进 system · 新会话生效",
-      "catBase": "基础规则 · 进 system · 新会话生效",
-      "catAudience": "回复风格 · 按用户类型二选一",
-      "catMode": "工作模式 · 进动态上下文 · 下一轮生效",
-      "catOs": "系统环境 · 按平台选一",
+      "catPersonal": "个人规范",
+      "catBase": "基础规则",
+      "catAudience": "回复风格",
+      "catMode": "工作模式",
+      "catOs": "系统环境",
       "catSubagent": "子代理",
+      "scopeSystem": "system",
+      "scopeDynamic": "每轮",
       "customized": "已自定义",
-      "notConfigured": "尚未配置",
+      "notConfigured": "未配置",
       "thisMachine": "本机",
       "effNewSession": "新会话生效",
       "effNextTurn": "下一轮生效",
@@ -851,6 +853,7 @@
       "resetDefault": "恢复默认",
       "clearRules": "清空规则",
       "previewAssembled": "预览拼装全文",
+      "previewShort": "预览",
       "dirtyHint": "有未保存的修改",
       "customizedHint": "当前显示自定义版 · 删除自定义即恢复出厂内容",
       "embeddedHint": "当前显示内置出厂版 · 保存后成为自定义版",
@@ -867,7 +870,77 @@
       "previewFooter": "以上为当前配置下真正发给对应通道的完整文本（独立对话形态）；主 Agent system、子代理 system、随消息注入的动态上下文是三条独立链路。动态上下文按「项目操作」场景拼装，模式切换只影响它。",
       "unsavedConfirm": "当前文件有未保存的修改，确定切换吗？",
       "resetConfirm": "确定恢复出厂默认吗？自定义内容将被删除。",
-      "clearConfirm": "清空个人开发规范？删除后新会话不再注入这些规则。"
+      "clearConfirm": "清空个人开发规范？删除后新会话不再注入这些规则。",
+      "promptLangLabel": "提示词语言",
+      "promptLangAuto": "跟随界面",
+      "promptLangZh": "中文",
+      "promptLangEn": "English",
+      "langNameZh": "中文",
+      "langNameEn": "English",
+      "promptLangAutoHint": "生效：{lang}（跟随界面）· 仅新会话",
+      "promptLangFixedHint": "已锁定：{lang} · 仅新会话",
+      "files": {
+        "custom_rules": {
+          "name": "个人开发规范",
+          "desc": "跨项目与跨语言共用的用户自定义规则；无出厂默认，内容为空时不注入"
+        },
+        "base_p0": {
+          "name": "基础规则",
+          "desc": "违反即出事故的硬禁令：权限纪律、工具调用格式、禁止读二进制/依赖目录"
+        },
+        "base_p0_write": {
+          "name": "编辑与审批纪律",
+          "desc": "改动范围、遵循现有风格、复杂任务先出方案等写操作硬纪律"
+        },
+        "base_p1": {
+          "name": "探索工具选择",
+          "desc": "文件探索的工具优先级：FindFiles → SearchRepo → SymbolSearch → ReadFile"
+        },
+        "base_p1_write": {
+          "name": "写操作与命令执行",
+          "desc": "EditFile/WriteFile/ApplyPatch 的选择原则、启动服务、任务编排指南"
+        },
+        "base_p2": {
+          "name": "信息获取原则",
+          "desc": "渐进式探索：不自动深入、不过度操作"
+        },
+        "audience_user": {
+          "name": "回复风格 — 普通用户",
+          "desc": "面向普通用户的措辞与详略（与开发者版二选一注入）"
+        },
+        "audience_developer": {
+          "name": "回复风格 — 开发者",
+          "desc": "面向开发者的专业措辞（与普通用户版二选一注入）"
+        },
+        "mode_edit": {
+          "name": "编辑模式规则",
+          "desc": "编辑模式的行为规范（进动态上下文，改动下一轮即生效）"
+        },
+        "mode_plan": {
+          "name": "规划模式规则",
+          "desc": "规划模式的行为规范（进动态上下文，改动下一轮即生效）"
+        },
+        "os_windows": {
+          "name": "系统环境 — Windows",
+          "desc": "PowerShell 5.1 语法约束（Windows 未启用 Git Bash 时注入）"
+        },
+        "os_windows_bash": {
+          "name": "系统环境 — Windows（Git Bash）",
+          "desc": "Git Bash / POSIX 语法约束（Windows 上启用 Git Bash 执行模式时注入）"
+        },
+        "os_macos": {
+          "name": "系统环境 — macOS",
+          "desc": "macOS/zsh 环境说明（按目标平台与执行方言选一个注入）"
+        },
+        "os_linux": {
+          "name": "系统环境 — Linux",
+          "desc": "Linux/bash 环境说明（按编译目标选一个注入）"
+        },
+        "subagent": {
+          "name": "子代理核心规则",
+          "desc": "子代理的工具调用格式、验证纪律、禁止事项"
+        }
+      }
     },
     "profiles": {
       "section": "配置预设",

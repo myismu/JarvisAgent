@@ -1,27 +1,35 @@
-//! # prompt.rs — 提示词管理 Tauri 命令
+//! # prompt.rs — 提示词管理 Tauri 命令（中英双语）
 //!
-//! 设置页「提示词」tab 的后端：列出/查看/保存/重置提示词文件
-//! （14 个内置 + 1 个可选的个人规则），以及拼装后的 system 全文预览。
+//! 设置页「提示词」tab 的后端：按目标语言（`zh` / `en`）列出/查看/保存/重置提示词文件
+//! （14 个双语内置 + 1 个跨语言共用的个人规则），以及拼装后的 system / 动态上下文全文预览。
 //!
-//! ## 架构（见 doc/提示词磁盘化-可视化编辑方案.md）
-//! - 内置版：`include_str!` 编译期嵌进 exe（出厂默认，兜底）；
-//! - 用户版：`data/prompts/<path>` 磁盘覆盖层，**懒落盘**——只有点保存才写；
-//! - 恢复默认 = 删磁盘文件；列表以代码内 `PROMPT_FILES` 注册表为准，不扫描目录；
-//! - 基线：用户点保存时记下「当时的内置版指纹」（`data/prompts/.baseline.json`），
-//!   之后只比对一次`当前内置指纹 vs 基线指纹`即可判定自定义版是否落后于出厂默认，
-//!   结果由 DTO 的 `builtinState` 字段下发（取值见 `BuiltinPromptState::as_str`）。
+//! ## 架构（见 `core/agent/prompts/README.md` 与 `docs/backend-architecture/09-提示词系统.md`）
+//! - 内置版：`prompts/{zh,en}/` 经 `include_str!` 编译期嵌进 exe（出厂默认，兜底）；
+//! - 用户版：内置文件按语言隔离懒落盘于 `data/prompts/{zh,en}/<path>`（只有点保存才写），
+//!   个人开发规范 `custom_rules.md` 落在 `data/prompts/custom_rules.md` 跨语言共享；
+//! - 恢复默认 = 删除对应语言的磁盘覆盖文件；列表以 `PROMPT_FILES` 注册表为准，不扫描目录；
+//! - 基线：按语言独立保存在 `data/prompts/{zh,en}/.baseline.json`，保存时记下对应语言
+//!   当时内置版的 SHA-256 指纹，后续通过比对得出 `builtinState`（`BuiltinPromptState::as_str`）。
+//! - 老数据兼容：首次访问目录时自动幂等将根目录遗留的非可选覆盖与基线迁入 `data/prompts/zh/`。
 //!
 //! ## 依赖
-//! - Internal: `core::agent::prompts`（注册表 + resolve + 组装）
+//! - Internal: `core::agent::prompts`（注册表 + 双语 resolve + 模板组装）
 //! - External: 无（直接 std::fs）
 
 use crate::core::agent::prompts::{
-    builtin_fingerprint, builtin_prompt_state, embedded_prompt, get_system_prompt,
-    has_disk_override, is_registered_prompt, prompt_disk_dir, remove_baseline_entry,
-    resolve_prompt, write_baseline_entry, PromptCategory, PromptFileMeta, PROMPT_FILES,
+    builtin_fingerprint_for, builtin_prompt_state_for, embedded_prompt_for,
+    get_subagent_system_prompt_for, get_system_prompt_for, has_disk_override_for,
+    is_registered_prompt, prompt_override_path, remove_baseline_entry_for, resolve_prompt_for,
+    write_baseline_entry_for, PromptCategory, PromptFileMeta, PromptLang, PROMPT_FILES,
 };
 use crate::infra::types::error::CommandError;
 use serde::Serialize;
+
+/// 解析前端传入的可选语言参数；省略或传 `"auto"` 时按当前 `UiPreferences` 自动解析。
+fn resolve_command_lang(lang: Option<&str>) -> PromptLang {
+    lang.and_then(PromptLang::try_parse)
+        .unwrap_or_else(PromptLang::from_current_preferences)
+}
 
 /// 列表项：注册表元数据 + 磁盘覆盖状态 + 当前生效版体积
 #[derive(Serialize, ts_rs::TS)]
@@ -86,13 +94,14 @@ fn char_len(s: &str) -> usize {
     s.chars().count()
 }
 
-/// 列出全部提示词文件（以注册表为准，不扫描磁盘目录）
+/// 列出全部提示词文件（以注册表为准，不扫描磁盘目录；按 `lang` 读取对应语言覆盖与基线状态）
 #[tauri::command]
-pub async fn list_prompts() -> Result<Vec<PromptMeta>, CommandError> {
+pub async fn list_prompts(lang: Option<String>) -> Result<Vec<PromptMeta>, CommandError> {
+    let prompt_lang = resolve_command_lang(lang.as_deref());
     Ok(PROMPT_FILES
         .iter()
         .map(|meta| {
-            let current = resolve_prompt(meta.path);
+            let current = resolve_prompt_for(prompt_lang, meta.path);
             PromptMeta {
                 path: meta.path.to_string(),
                 display_name: meta.display_name.to_string(),
@@ -100,8 +109,10 @@ pub async fn list_prompts() -> Result<Vec<PromptMeta>, CommandError> {
                 category: meta.category.as_str().to_string(),
                 goes_into_system: meta.goes_into_system,
                 optional: meta.optional,
-                customized: has_disk_override(meta.path),
-                builtin_state: builtin_prompt_state(meta.path).as_str().to_string(),
+                customized: has_disk_override_for(prompt_lang, meta.path),
+                builtin_state: builtin_prompt_state_for(prompt_lang, meta.path)
+                    .as_str()
+                    .to_string(),
                 size_chars: char_len(&current),
                 is_platform_active: is_platform_active(meta),
             }
@@ -109,31 +120,40 @@ pub async fn list_prompts() -> Result<Vec<PromptMeta>, CommandError> {
         .collect())
 }
 
-/// 获取单个提示词详情（编辑器初始内容 = 当前生效版）
+/// 获取单个提示词详情（编辑器初始内容 = 指定语言的当前生效版）
 #[tauri::command]
-pub async fn get_prompt_detail(path: String) -> Result<PromptDetail, CommandError> {
+pub async fn get_prompt_detail(
+    path: String,
+    lang: Option<String>,
+) -> Result<PromptDetail, CommandError> {
+    let prompt_lang = resolve_command_lang(lang.as_deref());
     let meta: &PromptFileMeta = PROMPT_FILES
         .iter()
         .find(|m| m.path == path)
         .ok_or_else(|| CommandError::not_found(format!("未注册的提示词文件：{}", path)))?;
-    let customized = has_disk_override(meta.path);
+    let customized = has_disk_override_for(prompt_lang, meta.path);
     Ok(PromptDetail {
         path: meta.path.to_string(),
         display_name: meta.display_name.to_string(),
         description: meta.description.to_string(),
         goes_into_system: meta.goes_into_system,
         optional: meta.optional,
-        current_content: resolve_prompt(meta.path).into_owned(),
-        embedded_content: embedded_prompt(meta.path).to_string(),
+        current_content: resolve_prompt_for(prompt_lang, meta.path).into_owned(),
+        embedded_content: embedded_prompt_for(prompt_lang, meta.path).to_string(),
         customized,
-        builtin_state: builtin_prompt_state(meta.path).as_str().to_string(),
+        builtin_state: builtin_prompt_state_for(prompt_lang, meta.path)
+            .as_str()
+            .to_string(),
     })
 }
 
-/// 保存用户自定义版（懒落盘：这一步才真正写 data/prompts/）
+/// 保存用户自定义版（懒落盘：按语言写入 `data/prompts/<lang>/<path>`；个人规则写根目录共用）
 #[tauri::command]
-pub async fn save_prompt(path: String, content: String) -> Result<(), CommandError> {
-    // 白名单：path 必须精确命中注册表，杜绝 "../" 穿越写出 data 目录
+pub async fn save_prompt(
+    path: String,
+    content: String,
+    lang: Option<String>,
+) -> Result<(), CommandError> {
     if !is_registered_prompt(&path) {
         return Err(CommandError::invalid_input(format!(
             "未注册的提示词文件，拒绝保存：{}",
@@ -145,68 +165,66 @@ pub async fn save_prompt(path: String, content: String) -> Result<(), CommandErr
             "提示词内容不能为空（想恢复默认请用「恢复默认」删除自定义版）",
         ));
     }
-    let target = prompt_disk_dir().join(&path);
+    let prompt_lang = resolve_command_lang(lang.as_deref());
+    let target = prompt_override_path(prompt_lang, &path);
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| CommandError::internal(format!("创建目录失败：{}", e)))?;
     }
     std::fs::write(&target, content)
         .map_err(|e| CommandError::internal(format!("写入失败：{}", e)))?;
-    // 记基线：把「此刻的内置版指纹」写进基线表，之后才能判定这份自定义版
-    // 是否落后于出厂默认（保存时是照着这一版内置内容改的）。
-    // 注意基线属于辅助元数据，`write_baseline_entry` 内部已把全部失败降级为
-    // stderr 告警（不返回 Result），所以它绝不可能让已成功的保存变成失败。
-    write_baseline_entry(&path, &builtin_fingerprint(&path));
-    println!("[PROMPT] 用户自定义提示词已保存：{}", path);
+    write_baseline_entry_for(
+        prompt_lang,
+        &path,
+        &builtin_fingerprint_for(prompt_lang, &path),
+    );
+    println!(
+        "[PROMPT] 用户自定义提示词已保存（{}）：{}",
+        prompt_lang.as_str(),
+        path
+    );
     Ok(())
 }
 
-/// 恢复出厂默认（删除磁盘覆盖文件，文件不存在则静默成功）
+/// 恢复出厂默认（删除指定语言的磁盘覆盖文件，文件不存在则静默成功）
 #[tauri::command]
-pub async fn reset_prompt(path: String) -> Result<(), CommandError> {
+pub async fn reset_prompt(path: String, lang: Option<String>) -> Result<(), CommandError> {
     if !is_registered_prompt(&path) {
         return Err(CommandError::invalid_input(format!(
             "未注册的提示词文件：{}",
             path
         )));
     }
-    let target = prompt_disk_dir().join(&path);
+    let prompt_lang = resolve_command_lang(lang.as_deref());
+    let target = prompt_override_path(prompt_lang, &path);
     match std::fs::remove_file(&target) {
         Ok(()) => {
-            // 覆盖文件已删 → 同步删掉基线项。基线的生命周期与覆盖文件完全绑定，
-            // 留着就是一条指向不存在自定义版的孤儿记录（下次保存会重新写入）。
-            remove_baseline_entry(&path);
-            println!("[PROMPT] 提示词已恢复出厂默认：{}", path);
+            remove_baseline_entry_for(prompt_lang, &path);
+            println!(
+                "[PROMPT] 提示词已恢复出厂默认（{}）：{}",
+                prompt_lang.as_str(),
+                path
+            );
             Ok(())
         }
-        // 本来就没有磁盘覆盖：仍然清一次基线项，兜住「历史残留 / 用户手工删了文件」
-        // 的情况，保持基线表里不留孤儿项；删除本身算成功（已是出厂默认）。
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            remove_baseline_entry(&path);
+            remove_baseline_entry_for(prompt_lang, &path);
             Ok(())
         }
         Err(e) => Err(CommandError::internal(format!("删除失败：{}", e))),
     }
 }
 
-/// 预览拼装结果（当前磁盘状态下的真实产物，只读）。
-///
-/// - `target = "main"`：主 Agent 的 system（`get_system_prompt`）；
-///   注意工作模式**不影响** system（模式规则进动态上下文），忽略 `work_mode`。
-/// - `target = "subagent"`：子代理的 system（`get_subagent_system_prompt`），
-///   与主 Agent 是两份独立拼装；忽略 `work_mode`。
-/// - `target = "dynamic"`：随用户消息注入的动态上下文（`build_dynamic_context`，
-///   按"项目操作 ACTION"场景拼装最全形态）。**`work_mode` 在这里有效**——
-///   模式规则（mode_rules）是动态上下文的一部分，随 edit/plan 而变。
-///
-/// `workspace` 传项目路径可预览沙箱形态 + 项目结构；传空则按非沙箱会话拼装。
+/// 预览拼装结果（当前磁盘状态下的真实产物，只读；按 `lang` 展示对应语言拼装结果）。
 #[tauri::command]
 pub async fn get_assembled_system_prompt(
     target: String,
     audience: String,
     work_mode: Option<String>,
     workspace: Option<String>,
+    lang: Option<String>,
 ) -> Result<String, CommandError> {
+    let prompt_lang = resolve_command_lang(lang.as_deref());
     let ws_buf = workspace
         .map(std::path::PathBuf::from)
         .filter(|p| !p.as_os_str().is_empty());
@@ -215,30 +233,40 @@ pub async fn get_assembled_system_prompt(
         _ => "edit",
     };
     match target.as_str() {
-        // 子代理：cwd 语义与真实调用一致（run_subagent：无工作区时给明确占位说明）
         "subagent" => {
             let cwd = ws_buf
                 .as_ref()
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_else(|| "No session workspace is configured".to_string());
             let ws_str = ws_buf.as_ref().map(|p| p.to_string_lossy().to_string());
-            Ok(crate::core::agent::prompts::get_subagent_system_prompt(
+            Ok(get_subagent_system_prompt_for(
+                prompt_lang,
                 &cwd,
                 ws_str.as_deref(),
+                None,
             ))
         }
-        // 动态上下文：按 ACTION（项目操作）场景拼装最全形态；模式规则随所选模式变
         "dynamic" => {
-            // 预览路径没有会话上下文，用 allow_all：这里展示的是"提示词模板长什么样"，
-            // 不是某个会话的实际生效形态（真实会话走 pipeline，那里传的是会话快照）。
             let caps = crate::core::tools::framework::capabilities::Capabilities::for_work_mode(
                 mode,
                 &crate::core::tools::framework::registry::ToolFilter::allow_all(),
             );
-            Ok(crate::core::agent::build_dynamic_context(
-                "ACTION", &ws_buf, &caps, mode, 0,
+            Ok(crate::core::agent::build_dynamic_context_for_lang(
+                prompt_lang,
+                "ACTION",
+                &ws_buf,
+                &caps,
+                mode,
+                0,
+                None,
             ))
         }
-        _ => Ok(get_system_prompt(&audience, "edit", ws_buf.as_deref())),
+        _ => Ok(get_system_prompt_for(
+            prompt_lang,
+            &audience,
+            "edit",
+            ws_buf.as_deref(),
+            None,
+        )),
     }
 }

@@ -673,6 +673,7 @@ impl PipelineState {
                                 api_format: self.api_format,
                             },
                             model_id: &self.cfg.utility_model,
+                            prompt_lang: self.prompt_lang,
                             session_messages: &session_messages,
                             user_request: &self.msg,
                             current_assistant_blocks: &current_blocks,

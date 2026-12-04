@@ -16,15 +16,17 @@ import { invokeTyped } from "./commands";
 import type { CommandMap } from "./commands";
 
 // === 提示词管理 ===
-export const listPrompts = () => invokeTyped("list_prompts");
+export const listPrompts = (lang?: string | null) =>
+  invokeTyped("list_prompts", { lang: lang ?? null });
 
-export const getPromptDetail = (path: string) =>
-  invokeTyped("get_prompt_detail", { path });
+export const getPromptDetail = (path: string, lang?: string | null) =>
+  invokeTyped("get_prompt_detail", { path, lang: lang ?? null });
 
-export const savePrompt = (path: string, content: string) =>
-  invokeTyped("save_prompt", { path, content });
+export const savePrompt = (path: string, content: string, lang?: string | null) =>
+  invokeTyped("save_prompt", { path, content, lang: lang ?? null });
 
-export const resetPrompt = (path: string) => invokeTyped("reset_prompt", { path });
+export const resetPrompt = (path: string, lang?: string | null) =>
+  invokeTyped("reset_prompt", { path, lang: lang ?? null });
 
 export const getAssembledSystemPrompt = (
   args: CommandMap["get_assembled_system_prompt"]["args"],

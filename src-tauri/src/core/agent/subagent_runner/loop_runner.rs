@@ -127,6 +127,7 @@ pub async fn run_subagent(params: SubagentRunParams) -> (String, u64, u64) {
     let client = crate::infra::llm::api_client::build_streaming_client();
     let ws = crate::core::runtime::effective_workspace(&app, &session_id).await;
     let project_id = crate::core::runtime::effective_project_id(&app, &session_id).await;
+    let prompt_lang = crate::core::runtime::effective_prompt_lang(&app, &session_id).await;
     let project_guide = project_id
         .as_deref()
         .and_then(crate::core::session::project_knowledge::read_project_guide);
@@ -152,6 +153,7 @@ pub async fn run_subagent(params: SubagentRunParams) -> (String, u64, u64) {
         activations.insert(name, true);
     }
     let system_prompt = build_subagent_system_prompt(&SubagentPromptInput {
+        prompt_lang,
         cwd: &cwd,
         ws_str: ws_str.as_deref(),
         project_guide: project_guide.as_deref(),

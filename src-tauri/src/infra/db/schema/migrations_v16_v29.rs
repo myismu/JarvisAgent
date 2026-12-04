@@ -1195,3 +1195,30 @@ pub(super) fn migrate_v34_add_session_pinned_at(conn: &Connection) -> Result<(),
     }
     Ok(())
 }
+
+/// v35：为 `sessions` 表增加可空列 `prompt_lang`（会话固化的系统提示词语言："zh" / "en"）。
+///
+/// ## 语义
+/// - `NULL`：历史存量会话（v35 前创建）或尚未首轮落库的新建空会话；
+///   恢复加载时有历史消息的存量会话回落 `"zh"` 保持旧前缀不变，新空会话按当前 `UiPreferences` 解析；
+/// - `"zh"` / `"en"`：首轮组装系统提示词后落库固化，重开软件续聊老会话时仍保持同一语言，
+///   确保 `system_prompt_cache` 字节恒定、不打穿模型厂商的 Prompt Cache。
+pub(super) fn migrate_v35_add_session_prompt_lang(
+    conn: &Connection,
+) -> Result<(), rusqlite::Error> {
+    if !db_table_exists(conn, "sessions")? {
+        return Ok(());
+    }
+    let has_col = {
+        let mut stmt = conn.prepare("PRAGMA table_info(sessions)")?;
+        let found = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(Result::ok)
+            .any(|column| column == "prompt_lang");
+        found
+    };
+    if !has_col {
+        conn.execute("ALTER TABLE sessions ADD COLUMN prompt_lang TEXT", [])?;
+    }
+    Ok(())
+}

@@ -644,12 +644,14 @@ pub struct SessionRuntimePrefs {
     pub max_context_tokens_override: Option<u32>,
     /// 会话级思考强度覆盖（None = 跟随预设默认或模型注册表默认）
     pub thinking_effort_override: Option<String>,
+    /// 会话固化的系统提示词语言（"zh" / "en"；None = 历史旧会话或尚未首轮运行）
+    pub prompt_lang: Option<String>,
 }
 
 pub fn get_session_runtime_prefs(id: &str) -> Result<SessionRuntimePrefs, String> {
     crate::infra::db::with_read_connection(|conn| {
         conn.query_row(
-            "SELECT work_mode, approval_mode, agent_audience, max_context_tokens_override, thinking_effort_override FROM sessions \
+            "SELECT work_mode, approval_mode, agent_audience, max_context_tokens_override, thinking_effort_override, prompt_lang FROM sessions \
              WHERE id = ?1 AND deleted_at IS NULL",
             [id],
             |row| {
@@ -660,12 +662,17 @@ pub fn get_session_runtime_prefs(id: &str) -> Result<SessionRuntimePrefs, String
                 let thinking_effort_override = raw_effort
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty());
+                let raw_lang: Option<String> = row.get(5)?;
+                let prompt_lang = raw_lang
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
                 Ok(SessionRuntimePrefs {
                     work_mode: row.get(0)?,
                     approval_mode: row.get(1)?,
                     agent_audience: row.get(2)?,
                     max_context_tokens_override,
                     thinking_effort_override,
+                    prompt_lang,
                 })
             },
         )
@@ -703,6 +710,19 @@ pub fn update_session_approval_mode(id: &str, mode: &str) -> Result<(), String> 
 
 pub fn update_session_agent_audience(id: &str, audience: &str) -> Result<(), String> {
     update_session_text_column(id, "agent_audience", audience)
+}
+
+/// 幂等固化会话系统提示词语言：仅在 `prompt_lang IS NULL` 时写入，已固化会话绝不被覆盖。
+pub fn persist_session_prompt_lang_if_empty(id: &str, lang: &str) -> Result<(), String> {
+    crate::infra::db::with_connection(|conn| {
+        conn.execute(
+            "UPDATE sessions SET prompt_lang = ?2 \
+             WHERE id = ?1 AND deleted_at IS NULL AND (prompt_lang IS NULL OR trim(prompt_lang) = '')",
+            params![id, lang],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
 }
 
 /// 落库会话级上下文窗口上限覆盖（None 写 NULL，表示恢复跟随模型最大值）

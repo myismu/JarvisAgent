@@ -139,6 +139,7 @@ fn should_reflect_smart(thinking_text: &str) -> bool {
 pub struct ReflectionReviewRequest<'a> {
     pub endpoint: api_client::LlmEndpoint<'a>,
     pub model_id: &'a str,
+    pub prompt_lang: crate::core::agent::prompts::PromptLang,
     pub session_messages: &'a [Message],
     pub user_request: &'a str,
     pub current_assistant_blocks: &'a [ContentBlock],
@@ -159,6 +160,7 @@ pub async fn execute_review(
     let ReflectionReviewRequest {
         endpoint,
         model_id,
+        prompt_lang,
         session_messages,
         user_request,
         current_assistant_blocks,
@@ -194,20 +196,44 @@ pub async fn execute_review(
         })
         .collect();
 
-    let tool_names_str = if tool_names.is_empty() {
-        "未知".to_string()
-    } else {
-        tool_names.join("、")
+    let (review_prompt, system_prompt) = match prompt_lang {
+        crate::core::agent::prompts::PromptLang::En => {
+            let tool_names_str = if tool_names.is_empty() {
+                "unknown".to_string()
+            } else {
+                tool_names.join(", ")
+            };
+            (
+                format!(
+                    "The user's request is: {}\n\n\
+                     You just invoked the following tool(s): {}.\n\n\
+                     Judge whether these tool results genuinely advance the user's request:\n\
+                     - If correct and advancing the task, reply: OK\n\
+                     - If wrong, off-target, or missing key information, reply: NO: <reason> | Suggestion: <concrete fix>",
+                    user_request, tool_names_str
+                ),
+                prompt::get_review_system_prompt_for(prompt_lang),
+            )
+        }
+        crate::core::agent::prompts::PromptLang::Zh => {
+            let tool_names_str = if tool_names.is_empty() {
+                "未知".to_string()
+            } else {
+                tool_names.join("、")
+            };
+            (
+                format!(
+                    "用户的需求是：{}\n\n\
+                     你刚才调用了 {} 工具。\n\n\
+                     请判断：这些工具的执行结果是否有助于满足用户需求？\n\
+                     - 如果结果正确且推进了任务，回复 OK\n\
+                     - 如果结果有误、偏离需求或遗漏关键信息，回复 NO: <原因> | 建议: <修正方案>",
+                    user_request, tool_names_str
+                ),
+                prompt::get_review_system_prompt_for(prompt_lang),
+            )
+        }
     };
-
-    let review_prompt = format!(
-        "用户的需求是：{}\n\n\
-         你刚才调用了 {} 工具。\n\n\
-         请判断：这些工具的执行结果是否有助于满足用户需求？\n\
-         - 如果结果正确且推进了任务，回复 OK\n\
-         - 如果结果有误、偏离需求或遗漏关键信息，回复 NO: <原因> | 建议: <修正方案>",
-        user_request, tool_names_str
-    );
 
     review_messages.push(Message::User {
         content: Content::Single(review_prompt),
@@ -219,7 +245,7 @@ pub async fn execute_review(
     let completion = api_client::call_llm_with_messages(
         endpoint,
         model_id,
-        prompt::get_review_system_prompt(),
+        system_prompt,
         review_messages,
         512, // 审查回复不需要太长
     )
@@ -232,11 +258,32 @@ pub async fn execute_review(
     ))
 }
 
+/// 拆分 `NO:` 后半段里的原因与修正建议，兼容中英文写法：
+/// - `<reason> | 建议: <suggestion>` / `<reason>|建议:<suggestion>`
+/// - `<reason> | Suggestion: <suggestion>` / `<reason>|Suggestion:<suggestion>`（不区分大小写）
+fn split_reason_and_suggestion(no_part: &str) -> Option<(&str, &str)> {
+    let (left, right) = no_part.split_once('|')?;
+    let right_trimmed = right.trim();
+    let suggestion = right_trimmed
+        .strip_prefix("建议:")
+        .or_else(|| right_trimmed.strip_prefix("建议："))
+        .or_else(|| {
+            let lower = right_trimmed.to_ascii_lowercase();
+            if lower.starts_with("suggestion:") {
+                Some(&right_trimmed["suggestion:".len()..])
+            } else {
+                None
+            }
+        })?;
+    let reason = left.trim().strip_prefix("建议:").unwrap_or(left).trim();
+    Some((reason, suggestion.trim()))
+}
+
 /// 解析审查 Agent 的回复
 ///
 /// 格式：
 /// - `OK` → Judgment::Ok
-/// - `NO: <reason> | 建议: <suggestion>` → Judgment::NotOk
+/// - `NO: <reason> | 建议: <suggestion>` 或 `NO: <reason> | Suggestion: <suggestion>` → Judgment::NotOk
 fn parse_reflection_response(response: &str) -> ReflectionJudgment {
     let trimmed = response.trim();
 
@@ -245,21 +292,16 @@ fn parse_reflection_response(response: &str) -> ReflectionJudgment {
         return ReflectionJudgment::Ok;
     }
 
-    // NO: <reason> | 建议: <suggestion>
+    // NO: <reason> | 建议: <suggestion>（中英文分隔符均兼容）
     if let Some(no_part) = trimmed
         .strip_prefix("NO:")
         .or_else(|| trimmed.strip_prefix("NO :"))
     {
         let no_part = no_part.trim();
-        // 兼容 "|建议:" 和 "| 建议:" 两种格式
-        if let Some((reason, suggestion)) = no_part
-            .split_once("|建议:")
-            .or_else(|| no_part.split_once("| 建议:"))
-        {
-            let reason = reason.trim().strip_prefix("建议:").unwrap_or(reason).trim();
+        if let Some((reason, suggestion)) = split_reason_and_suggestion(no_part) {
             return ReflectionJudgment::NotOk {
                 reason: reason.to_string(),
-                suggestion: suggestion.trim().to_string(),
+                suggestion: suggestion.to_string(),
             };
         }
         // 只有 NO: <reason>，没有建议
@@ -302,6 +344,17 @@ mod tests {
             parse_reflection_response("  OK  "),
             ReflectionJudgment::Ok
         ));
+    }
+
+    #[test]
+    fn test_parse_english_no_with_suggestion() {
+        match parse_reflection_response("NO: Wrong file edited | Suggestion: Update src/main.rs") {
+            ReflectionJudgment::NotOk { reason, suggestion } => {
+                assert_eq!(reason, "Wrong file edited");
+                assert_eq!(suggestion, "Update src/main.rs");
+            }
+            ReflectionJudgment::Ok => panic!("英文 NO + Suggestion 应解析为 NotOk"),
+        }
     }
 
     #[test]
