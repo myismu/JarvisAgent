@@ -513,7 +513,7 @@ async fn api_call_with_retry_core(
                         let wait_secs = header_secs.unwrap_or(fallback_secs);
                         next_wait_override = Some(wait_secs);
                         last_reason = "触发频率限制 (429)".to_string();
-                        last_error = format!("频率限制 (429)，建议等待 {}s", wait_secs);
+                        last_error = format!("频率限制 (429)，建议稍后重试");
                         println!(
                             "{} 触发频率限制 (429)，计划等待 {}s 后重试（第 {}/{} 次）",
                             log_prefix,
