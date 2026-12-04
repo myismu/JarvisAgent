@@ -75,6 +75,8 @@ mod meta_columns_tests {
             // 归档元数据：deleted_at 取自 s，project_name 取自 p.name（结果列名 "name"）
             "deleted_at",
             "name",
+            // v34 新增的置顶时间戳，供侧边栏置顶排序
+            "pinned_at",
         ] {
             assert!(
                 names.iter().any(|n| n == name),
@@ -83,8 +85,8 @@ mod meta_columns_tests {
         }
         assert_eq!(
             names.len(),
-            17,
-            "列数应为 17，实际 {}：{names:?}",
+            18,
+            "列数应为 18，实际 {}：{names:?}",
             names.len()
         );
     }

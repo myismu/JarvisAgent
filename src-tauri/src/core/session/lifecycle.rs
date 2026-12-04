@@ -411,7 +411,8 @@ fn message_text_content(content: &Content) -> String {
 
 /// 从用户消息内容中提取全部图片并组装为 `data:<mime>;base64,...` 供前端撤回回填到输入框。
 fn message_image_data_urls(content: &Content) -> Vec<String> {
-    message_image_data_urls_with_loader(content, |fp| session::load_image_data(fp))
+    // 直接传入函数项而非包一层闭包，避免 clippy::redundant_closure
+    message_image_data_urls_with_loader(content, session::load_image_data)
 }
 
 /// 可注入图片读取器的纯逻辑版本（便于单元测试不依赖全局 SQLite 单例）。
