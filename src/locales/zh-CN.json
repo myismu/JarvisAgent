@@ -408,7 +408,11 @@
     "copied": "已复制",
     "editMessage": "编辑并重发",
     "editHint": "Ctrl+Enter 确认 · Esc 取消",
-    "editConfirm": "确认修改"
+    "editConfirm": "确认修改",
+    "editAddImage": "添加图片（支持点击选择 / 粘贴 / 拖拽）",
+    "editRemoveImage": "移除图片",
+    "editImageLimitReached": "单条消息最多支持 {max} 张图片",
+    "editImageReadFailed": "部分图片读取失败，已跳过"
   },
   "rollback": {
     "trigger": "撤回此消息",

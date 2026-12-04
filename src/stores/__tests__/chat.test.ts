@@ -467,7 +467,7 @@ describe("useChatStore 核心主链路（发送、并发代次、取消、撤回
     expect(v1.stopping).toBe(false);
   });
 
-  it("recallAndEdit：定位最新已落库用户消息，截断其后本地消息并返回原文", async () => {
+  it("recallAndEdit：定位最新已落库用户消息，截断其后本地消息并返回原文与附带图片", async () => {
     const session = useSessionStore();
     const chat = useChatStore();
     session.activeSessionId = "s1";
@@ -481,10 +481,16 @@ describe("useChatStore 核心主链路（发送、并发代次、取消、撤回
     ];
     view.showRecallEdit = true;
 
-    invokeMock.mockResolvedValueOnce("第二句");
-    const text = await chat.recallAndEdit();
+    invokeMock.mockResolvedValueOnce({
+      text: "第二句",
+      images: ["data:image/png;base64,IMG_2"],
+    });
+    const recalled = await chat.recallAndEdit();
 
-    expect(text).toBe("第二句");
+    expect(recalled).toEqual({
+      text: "第二句",
+      images: ["data:image/png;base64,IMG_2"],
+    });
     expect(invokeMock).toHaveBeenCalledWith("recall_message", {
       sessionId: "s1",
       messageId: "mid-2",

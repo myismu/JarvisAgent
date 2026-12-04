@@ -408,7 +408,11 @@
     "copied": "Copied",
     "editMessage": "Edit and resend",
     "editHint": "Ctrl+Enter confirm · Esc cancel",
-    "editConfirm": "Save & Resend"
+    "editConfirm": "Save & Resend",
+    "editAddImage": "Add images (click, paste, or drag & drop)",
+    "editRemoveImage": "Remove image",
+    "editImageLimitReached": "Up to {max} images per message",
+    "editImageReadFailed": "Some images could not be read and were skipped"
   },
   "rollback": {
     "trigger": "Recall this message",

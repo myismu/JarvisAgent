@@ -76,6 +76,8 @@ use crate::core::rollback::snapshot::{
     Branch as SnapshotBranch, BranchView, FileInfo, Snapshot, SnapshotNode, SnapshotSummary,
     SnapshotTreeView, Workspace, WorkspaceState,
 };
+use crate::core::session::draft_media::DraftMediaItem;
+use crate::core::session::lifecycle::RecallMessageResult;
 use crate::core::session::{
     BatchOpFailure, BatchOpResult, ProjectMeta, SessionMeta, SessionUsageBreakdownView,
     SessionUsageView, UsageBreakdown, UsageSource, UsageSourceBreakdown, UsageSourceView,
@@ -113,6 +115,8 @@ fn render_contracts_ts() -> String {
         // 会话元数据、批量操作与用量视图契约（core/session/mod.rs）
         ProjectMeta::decl(),
         SessionMeta::decl(),
+        DraftMediaItem::decl(),
+        RecallMessageResult::decl(),
         BatchOpFailure::decl(),
         BatchOpResult::decl(),
         UsageSource::decl(),

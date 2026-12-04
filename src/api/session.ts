@@ -14,6 +14,7 @@
  */
 import { invokeTyped } from "./commands";
 import type { CommandMap } from "./commands";
+import type { DraftMediaItem } from "../types";
 
 // === 会话生命周期与归档 ===
 export const getActiveSessionId = () => invokeTyped("get_active_session_id");
@@ -30,6 +31,14 @@ export const renameSession = (id: string, title: string) =>
   invokeTyped("rename_session", { id, title });
 export const setSessionPinned = (id: string, pinned: boolean) =>
   invokeTyped("set_session_pinned", { id, pinned });
+export const loadDraftMedia = (draftKey: string) =>
+  invokeTyped("load_draft_media", { draftKey });
+export const saveDraftMediaItem = (draftKey: string, item: DraftMediaItem) =>
+  invokeTyped("save_draft_media_item", { draftKey, item });
+export const deleteDraftMediaItem = (draftKey: string, itemId: string) =>
+  invokeTyped("delete_draft_media_item", { draftKey, itemId });
+export const clearDraftMedia = (draftKey: string) =>
+  invokeTyped("clear_draft_media", { draftKey });
 export const restoreSession = (id: string) => invokeTyped("restore_session", { id });
 export const purgeSession = (id: string) => invokeTyped("purge_session", { id });
 export const restoreSessions = (ids: string[]) => invokeTyped("restore_sessions", { ids });

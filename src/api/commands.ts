@@ -34,6 +34,7 @@ import type {
   Conflict,
   ConflictResolution,
   CustomWindowState,
+  DraftMediaItem,
   GitCommitDetail,
   GitCommitMessageDraft,
   GitExecuteReleaseRequest,
@@ -97,6 +98,7 @@ import type {
   ProjectMeta,
   PromptDetail,
   PromptMeta,
+  RecallMessageResult,
   ResolvePermissionResult,
   ResolveUserQuestionResult,
   ResumeAgentRunPlan,
@@ -156,6 +158,10 @@ export interface CommandMap {
   delete_session: { args: { id: string }; result: void };
   rename_session: { args: { id: string; title: string }; result: SessionMeta };
   set_session_pinned: { args: { id: string; pinned: boolean }; result: SessionMeta };
+  load_draft_media: { args: { draftKey: string }; result: DraftMediaItem[] };
+  save_draft_media_item: { args: { draftKey: string; item: DraftMediaItem }; result: void };
+  delete_draft_media_item: { args: { draftKey: string; itemId: string }; result: void };
+  clear_draft_media: { args: { draftKey: string }; result: void };
   restore_session: { args: { id: string }; result: void };
   purge_session: { args: { id: string }; result: void };
   restore_sessions: { args: { ids: string[] }; result: BatchOpResult };
@@ -211,7 +217,7 @@ export interface CommandMap {
   };
   resume_jarvis: { args: { sessionId: string; reason: string }; result: JarvisResult };
   cancel_jarvis: { args: { sessionId: string }; result: void };
-  recall_last_message: { args: { sessionId: string }; result: string };
+  recall_last_message: { args: { sessionId: string }; result: RecallMessageResult };
   recall_message: {
     args: {
       sessionId: string;
@@ -220,7 +226,7 @@ export interface CommandMap {
       pruneMetadataCutoff?: number | null;
       keepEmptySession?: boolean | null;
     };
-    result: string;
+    result: RecallMessageResult;
   };
   get_session_messages: { args: { sessionId: string }; result: SessionMessage[] };
   get_session_messages_paged: {

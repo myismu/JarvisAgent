@@ -233,6 +233,18 @@ pub struct RecallMessageParams<'a> {
     pub keep_empty_session: bool,
 }
 
+/// 消息撤回结果：同时返回被撤回用户消息的纯文本正文与还原后的图片 Data URL 列表。
+#[derive(serde::Serialize, Debug, Clone, PartialEq, Eq, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct RecallMessageResult {
+    /// 被撤回用户消息的文本正文（纯图片消息时为空字符串）
+    pub text: String,
+    /// 被撤回用户消息附带的图片列表（格式为 `data:<mime>;base64,...`）
+    #[serde(default)]
+    pub images: Vec<String>,
+}
+
 /// 已持有执行槽时使用的撤回实现。
 ///
 /// 文件回滚与会话截断必须处于同一个执行槽内：否则删完文件后 `recall_message`
@@ -246,7 +258,7 @@ pub async fn recall_message_locked(
     params: RecallMessageParams<'_>,
     ctx: &SessionContext,
     app: &tauri::AppHandle,
-) -> Result<String, String> {
+) -> Result<RecallMessageResult, String> {
     let RecallMessageParams {
         session_id,
         message_id,
@@ -273,8 +285,11 @@ pub async fn recall_message_locked(
     if !is_real_user_message(&stored_target) {
         return Err("撤回目标不是用户消息".to_string());
     }
-    let recalled_text = match &stored_target.content {
-        Message::User { content } => message_text_content(content),
+    let (recalled_text, recalled_images) = match &stored_target.content {
+        Message::User { content } => (
+            message_text_content(content),
+            message_image_data_urls(content),
+        ),
         _ => return Err("撤回目标不是用户消息".to_string()),
     };
     // 被撤回区间内的所有 message_id：每条都可能触发过 agent_run，逐个清理，
@@ -347,7 +362,10 @@ pub async fn recall_message_locked(
         session::notify_messages_changed(app, session_id, "recall");
     }
 
-    Ok(recalled_text)
+    Ok(RecallMessageResult {
+        text: recalled_text,
+        images: recalled_images,
+    })
 }
 
 /// 撤回“压缩前”的历史消息时，根据目标之前的持久化可见消息重建大模型上下文内存。
@@ -389,6 +407,47 @@ fn message_text_content(content: &Content) -> String {
             .collect::<Vec<_>>()
             .join(" "),
     }
+}
+
+/// 从用户消息内容中提取全部图片并组装为 `data:<mime>;base64,...` 供前端撤回回填到输入框。
+fn message_image_data_urls(content: &Content) -> Vec<String> {
+    message_image_data_urls_with_loader(content, |fp| session::load_image_data(fp))
+}
+
+/// 可注入图片读取器的纯逻辑版本（便于单元测试不依赖全局 SQLite 单例）。
+fn message_image_data_urls_with_loader<F>(content: &Content, mut loader: F) -> Vec<String>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let Content::Multiple(blocks) = content else {
+        return Vec::new();
+    };
+    let mut urls = Vec::new();
+    for block in blocks {
+        if let ContentBlock::Image { source } = block {
+            let raw_b64 = if !source.data.trim().is_empty() {
+                source.data.trim().to_string()
+            } else if let Some(ref fp) = source.file_path {
+                loader(fp).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            if raw_b64.is_empty() {
+                continue;
+            }
+            if raw_b64.starts_with("data:") {
+                urls.push(raw_b64);
+            } else {
+                let mime = if source.media_type.trim().is_empty() {
+                    "image/png"
+                } else {
+                    source.media_type.trim()
+                };
+                urls.push(format!("data:{};base64,{}", mime, raw_b64));
+            }
+        }
+    }
+    urls
 }
 
 /// 应用退出（ExitRequested）收尾：把内存态会话整仓落库，并把所有仍为
@@ -564,9 +623,12 @@ pub async fn compact_session_memory(
 
 #[cfg(test)]
 mod tests {
-    use super::rebuild_memory_from_stored_prefix;
+    use super::{
+        message_image_data_urls_with_loader, message_text_content,
+        rebuild_memory_from_stored_prefix,
+    };
     use crate::core::session::repository::StoredSessionMessage;
-    use crate::infra::types::models::{Content, Message, MessageSource};
+    use crate::infra::types::models::{Content, ContentBlock, Message, MessageSource};
 
     fn stored_msg(
         id: &str,
@@ -637,6 +699,57 @@ mod tests {
         assert_eq!(
             rebuilt.interrupt_kinds,
             vec![None, Some("user_abort".to_string())]
+        );
+    }
+
+    #[test]
+    fn extracts_inline_and_attachment_images_for_recalled_user_message() {
+        use crate::infra::types::models::ImageSource;
+
+        let content = Content::Multiple(vec![
+            ContentBlock::Text {
+                text: "帮我看这两张图".to_string(),
+            },
+            ContentBlock::Image {
+                source: ImageSource {
+                    r#type: "base64".to_string(),
+                    media_type: "image/png".to_string(),
+                    data: "INLINE_B64".to_string(),
+                    file_path: None,
+                },
+            },
+            ContentBlock::Image {
+                source: ImageSource {
+                    r#type: "base64".to_string(),
+                    media_type: "image/jpeg".to_string(),
+                    data: String::new(),
+                    file_path: Some("sess_1_img.jpg".to_string()),
+                },
+            },
+            ContentBlock::Image {
+                source: ImageSource {
+                    r#type: "base64".to_string(),
+                    media_type: "image/webp".to_string(),
+                    data: String::new(),
+                    file_path: Some("missing.webp".to_string()),
+                },
+            },
+        ]);
+
+        assert_eq!(message_text_content(&content), "帮我看这两张图");
+        let urls = message_image_data_urls_with_loader(&content, |fp| {
+            if fp == "sess_1_img.jpg" {
+                Some("LOADED_JPG_B64".to_string())
+            } else {
+                None
+            }
+        });
+        assert_eq!(
+            urls,
+            vec![
+                "data:image/png;base64,INLINE_B64".to_string(),
+                "data:image/jpeg;base64,LOADED_JPG_B64".to_string(),
+            ]
         );
     }
 }

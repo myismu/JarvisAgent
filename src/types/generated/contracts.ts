@@ -65,6 +65,50 @@ projectName?: string,
  */
 pinnedAt?: number | null, };
 
+export type DraftMediaItem = {
+/**
+ * 附件唯一标识（仅允许字母/数字/`_`/`-`，同时作为本地缓存文件主干名）
+ */
+id: string,
+/**
+ * 原始磁盘路径或剪贴板虚拟文件名（如 `粘贴图片-092512.png`）
+ */
+path: string,
+/**
+ * 附件类型：`"image"` 或 `"video"`
+ */
+mediaType: string,
+/**
+ * 图片 Data URL（如 `data:image/jpeg;base64,...`）；视频占位条目为空字符串
+ */
+base64: string,
+/**
+ * 原始图片宽度（像素，仅展示 tooltip）
+ */
+naturalWidth?: number | null,
+/**
+ * 原始图片高度（像素，仅展示 tooltip）
+ */
+naturalHeight?: number | null,
+/**
+ * 压缩后图片宽度（像素）
+ */
+compressedWidth?: number | null,
+/**
+ * 压缩后图片高度（像素）
+ */
+compressedHeight?: number | null, };
+
+export type RecallMessageResult = {
+/**
+ * 被撤回用户消息的文本正文（纯图片消息时为空字符串）
+ */
+text: string,
+/**
+ * 被撤回用户消息附带的图片列表（格式为 `data:<mime>;base64,...`）
+ */
+images: Array<string>, };
+
 export type BatchOpFailure = { id: string,
 /**
  * 失败原因（面向用户的中文短句，直接展示）
@@ -990,6 +1034,10 @@ export type BranchInfo = { name: string, headCheckpointId?: string | null, check
 export type CheckpointTree = { sessionId: string, branches: Array<BranchInfo>, checkpoints: Array<Checkpoint>, };
 
 export type RollbackRecallResult = { restoredFiles: Array<string>, recalledText: string,
+/**
+ * 被撤回用户消息附带的图片 Data URL 列表，供前端回填到底部输入框或编辑重发兜底
+ */
+recalledImages: Array<string>,
 /**
  * 回滚后**没能恢复**的对象（快照无内容 **且** 回收站副本缺失）。
  *

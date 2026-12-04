@@ -11,6 +11,7 @@
 //!
 //! 存储结构：`<agent_home>/jarvis.sqlite3`
 
+pub mod draft_media;
 pub mod history_view;
 pub mod lifecycle;
 pub mod memory;
@@ -1514,6 +1515,13 @@ pub fn purge_rollback_artifacts(session_id: &str) {
         );
     }
     crate::core::rollback::trash::purge_session(session_id);
+    // 彻底删除会话时同步清理其未发送的图片/媒体草稿缓存目录（归档时不走本路径，草稿予以保留）
+    if let Err(e) = draft_media::clear_draft_media(session_id) {
+        eprintln!(
+            "[Session] 清理已删会话 {} 的媒体草稿缓存失败: {}",
+            session_id, e
+        );
+    }
 }
 
 /// 判断会话重命名是否真正需要落库，并返回更新后的标题与来源标记（None 表示无变更，可直接短路返回原元数据）

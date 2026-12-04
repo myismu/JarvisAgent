@@ -110,6 +110,8 @@ export function useChatRollback() {
     messageId: string | null;
     editedText: string;
     images: string[];
+    /** 是否由原地编辑显式提交了图片列表（为 true 时即使为空数组也代表用户主动删光图片，禁止用旧图覆盖） */
+    hasExplicitImages: boolean;
     title: string;
     message: string;
     files: PatchSummary[];
@@ -225,7 +227,12 @@ export function useChatRollback() {
     fillInputWithRecalled: boolean;
     /** 撤回首条消息变空时是否原地保留当前会话（编辑重发为 true，避免项目会话被删除变成独立会话） */
     keepEmptySession?: boolean;
-  }): Promise<{ ok: boolean; restoreWarnings: string[] }> => {
+  }): Promise<{
+    ok: boolean;
+    restoreWarnings: string[];
+    recalledText: string;
+    recalledImages: string[];
+  }> => {
     rollbackLoading.value = true;
     rollbackError.value = "";
     let restoreWarnings: string[] = [];
@@ -233,7 +240,7 @@ export function useChatRollback() {
       const sessionId = session.activeSessionId;
       if (!sessionId) {
         alert(t("rollback.noSession"));
-        return { ok: false, restoreWarnings: [] };
+        return { ok: false, restoreWarnings: [], recalledText: "", recalledImages: [] };
       }
 
       // 普通撤回若把首条消息撤空，后端会删除该空会话；撤回前先记住项目归属，
@@ -249,7 +256,8 @@ export function useChatRollback() {
       }
 
       const keepEmptySession = Boolean(params.keepEmptySession);
-      let recalledText: string | null = null;
+      let recalledText = "";
+      let recalledImages: string[] = [];
       if (params.snapshotId || params.fallbackSnapshotId || params.mode === "both") {
         const result = await rollbackToCheckpointWithRecall({
           sessionId,
@@ -258,26 +266,28 @@ export function useChatRollback() {
           messageId: params.messageId,
           keepEmptySession,
         });
-        recalledText = result.recalledText;
+        recalledText = result.recalledText ?? "";
+        recalledImages = Array.isArray(result.recalledImages) ? result.recalledImages : [];
         restoreWarnings = result.restoreWarnings ?? [];
       } else if (params.messageId) {
-        recalledText = await recallMessage({
+        const result = await recallMessage({
           sessionId,
           messageId: params.messageId,
           keepEmptySession,
         });
+        recalledText = result?.text ?? "";
+        recalledImages = Array.isArray(result?.images) ? result.images : [];
       } else {
-        recalledText = await recallLastMessage(sessionId);
+        const result = await recallLastMessage(sessionId);
+        recalledText = result?.text ?? "";
+        recalledImages = Array.isArray(result?.images) ? result.images : [];
       }
 
       rollbackPreview.value = createEmptyPreview();
       closeRollbackMenu();
 
-      if (params.fillInputWithRecalled && recalledText) {
-        chat.rollbackRecalledMessage = recalledText;
-      }
-
-      // 普通撤回若已将空会话归档删除，不再对已删除会话执行重载，并把项目归属写回 pendingProjectId
+      // 普通撤回若已将空会话归档删除：先同步切离 activeSessionId 并恢复原项目归属，
+      // 再触发 recalledDraft 回填，确保撤回的文字与图片直接落入 __new__ 而非已删会话
       if (!keepEmptySession) {
         let sessionStillExists = true;
         try {
@@ -286,12 +296,20 @@ export function useChatRollback() {
           sessionStillExists = false;
         }
         if (!sessionStillExists) {
+          session.activeSessionId = null;
           if (originalProjectId) {
             session.pendingProjectId = originalProjectId;
           }
+          if (params.fillInputWithRecalled && (recalledText || recalledImages.length > 0)) {
+            chat.recalledDraft = { text: recalledText, images: recalledImages };
+          }
           chat.triggerRender();
-          return { ok: true, restoreWarnings };
+          return { ok: true, restoreWarnings, recalledText, recalledImages };
         }
+      }
+
+      if (params.fillInputWithRecalled && (recalledText || recalledImages.length > 0)) {
+        chat.recalledDraft = { text: recalledText, images: recalledImages };
       }
 
       try {
@@ -307,12 +325,12 @@ export function useChatRollback() {
         chat.triggerRender();
       }
 
-      return { ok: true, restoreWarnings };
+      return { ok: true, restoreWarnings, recalledText, recalledImages };
     } catch (err) {
       const message = normalizeRollbackError(err);
       console.error("回滚失败:", err);
       rollbackError.value = message;
-      return { ok: false, restoreWarnings: [] };
+      return { ok: false, restoreWarnings: [], recalledText: "", recalledImages: [] };
     } finally {
       rollbackLoading.value = false;
     }
@@ -361,19 +379,27 @@ export function useChatRollback() {
   const submitEditedMessage = async (
     message: ChatViewMessage,
     editedText: string,
+    editedImages?: string[],
     onDone?: () => void,
   ): Promise<boolean> => {
     const rollbackMode = message.rollbackMode === "both" ? "both" : "session";
     const snapshotId = message.rollbackCheckpointId || "";
     const messageId = message.messageId || null;
-    const images: string[] = Array.isArray(message.images) ? [...message.images] : [];
+    // 若调用方显式传入了编辑后的图片数组（含主动删光后的 []），以该数组为权威结果；
+    // 仅在未显式传参时回退读取 message.images 并在后端撤回后兜底 recalledImages。
+    const hasExplicitImages = Array.isArray(editedImages);
+    const images: string[] = hasExplicitImages
+      ? [...editedImages]
+      : Array.isArray(message.images)
+        ? [...message.images]
+        : [];
 
     rollbackError.value = "";
 
     // 无代码改动：按需求直接撤回会话并重发，不弹二次确认；
     // 传入 keepEmptySession: true 原地保留当前会话（避免首条项目消息被删后新建成非项目独立对话）
     if (rollbackMode !== "both") {
-      const { ok } = await performRollbackCore({
+      const { ok, recalledImages } = await performRollbackCore({
         mode: "session",
         snapshotId,
         fallbackSnapshotId: "",
@@ -386,7 +412,16 @@ export function useChatRollback() {
         return false;
       }
       onDone?.();
-      void chat.sendToJarvis(editedText, undefined, images.length > 0 ? images : undefined);
+      const effectiveImages = hasExplicitImages
+        ? images
+        : images.length > 0
+          ? images
+          : recalledImages;
+      void chat.sendToJarvis(
+        editedText,
+        undefined,
+        effectiveImages.length > 0 ? effectiveImages : undefined,
+      );
       return true;
     }
 
@@ -416,6 +451,7 @@ export function useChatRollback() {
         messageId,
         editedText,
         images,
+        hasExplicitImages,
         title: t("rollback.editResendTitle"),
         message: previewMessage,
         files: result.files,
@@ -434,14 +470,14 @@ export function useChatRollback() {
 
   /**
    * 确认二选一弹窗中的编辑重发模式（`'session'` 或 `'both'`）。
-   * 若代码回滚返回了 `restoreWarnings`，则先弹出警告并把修改后的文本暂存回底部输入框，
+   * 若代码回滚返回了 `restoreWarnings`，则先弹出警告并把修改后的文本与图片暂存回底部输入框，
    * 不盲目自动重发，避免在不一致的工作区状态下继续执行。
    */
   const confirmEditResend = async (mode: "session" | "both", onDone?: () => void) => {
     const pending = editResendConfirm.value;
     if (!pending) return;
 
-    const { ok, restoreWarnings } = await performRollbackCore({
+    const { ok, restoreWarnings, recalledImages } = await performRollbackCore({
       mode,
       snapshotId: pending.snapshotId,
       fallbackSnapshotId: "",
@@ -454,9 +490,14 @@ export function useChatRollback() {
     editResendConfirm.value = null;
     onDone?.();
 
+    const effectiveImages = pending.hasExplicitImages
+      ? pending.images
+      : pending.images.length > 0
+        ? pending.images
+        : recalledImages;
     if (restoreWarnings.length > 0) {
-      // 有文件未能恢复：暂停自动重发，把用户刚改好的文本放进底部输入框方便确认后手动发送
-      chat.rollbackRecalledMessage = pending.editedText;
+      // 有文件未能恢复：暂停自动重发，把用户刚改好的文本与图片一并退回底部输入框方便确认后手动发送
+      chat.recalledDraft = { text: pending.editedText, images: effectiveImages };
       rollbackConfirm.value = {
         mode: "session",
         snapshotId: "",
@@ -474,7 +515,7 @@ export function useChatRollback() {
     void chat.sendToJarvis(
       pending.editedText,
       undefined,
-      pending.images.length > 0 ? pending.images : undefined,
+      effectiveImages.length > 0 ? effectiveImages : undefined,
     );
   };
 

@@ -25,7 +25,7 @@ import { usePermissionStore } from "../permission";
 import { usePreferences } from "../../composables/usePreferences";
 import { buildAgentTurnSnapshot } from "../../utils/agentTurnState";
 import { stripPseudoToolCalls } from "../../utils/agentTurnRender";
-import type { JarvisResult } from "../../types";
+import type { JarvisResult, RecallMessageResult } from "../../types";
 import {
   agentMessageId,
   buildFinalResponseParts,
@@ -478,22 +478,22 @@ export function createChatExecutionActions(deps: ChatExecutionDeps) {
     }
   }
 
-  /** 报错/取消后的快捷「撤回并编辑」：定位最新已落库用户消息，原地保留会话并退回原文 */
-  async function recallAndEdit(): Promise<string> {
+  /** 报错/取消后的快捷「撤回并编辑」：定位最新已落库用户消息，原地保留会话并退回原文与附带图片 */
+  async function recallAndEdit(): Promise<RecallMessageResult | null> {
     const session = useSessionStore();
     const sessionId = session.activeSessionId;
-    if (!sessionId) return "";
+    if (!sessionId) return null;
     const view = session.getSessionView(sessionId);
     const target = [...view.messages]
       .reverse()
       .find((message) => message.role === "user" && message.messageId);
     if (!target) {
       console.error("撤回失败：当前消息尚未保存，无法定位准确的撤回目标");
-      return "";
+      return null;
     }
 
     try {
-      const recalledText = await recallMessage({
+      const recalled = await recallMessage({
         sessionId,
         messageId: target.messageId ?? null,
         pruneMetadataCutoff: null,
@@ -511,10 +511,13 @@ export function createChatExecutionActions(deps: ChatExecutionDeps) {
       view.lastUserMessage = "";
       renderThrottle.triggerRender();
 
-      return recalledText || "";
+      return {
+        text: recalled?.text ?? "",
+        images: Array.isArray(recalled?.images) ? recalled.images : [],
+      };
     } catch (err) {
       console.error("撤回失败:", err);
-      return "";
+      return null;
     }
   }
 

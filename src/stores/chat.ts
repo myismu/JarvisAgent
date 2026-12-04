@@ -14,15 +14,24 @@
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
 import { useSessionStore, type LatestCheckpoint } from "./session";
-import type { ChatViewMessage } from "../types";
+import type { ChatViewMessage, RecallMessageResult } from "../types";
 import { createRenderThrottleController } from "./chat/renderThrottle";
 import { createSessionHydrationController } from "./chat/hydration";
 import { createChatExecutionActions } from "./chat/execution";
 import { createChatGovernanceActions } from "./chat/governance";
 
+export type InlineEditDropHandler = (paths: string[]) => Promise<boolean> | boolean;
+
 export const useChatStore = defineStore("chat", () => {
-  const rollbackRecalledMessage = ref("");
+  /** 撤回/回滚退回到底部输入框的结构化草稿（同时包含文本正文与还原的图片 Data URL 列表） */
+  const recalledDraft = ref<RecallMessageResult | null>(null);
   const memoryNotice = ref<string | null>(null);
+  /** 当前会话活跃模型是否支持多模态视觉输入（由输入区预设探测同步，供消息原地编辑共用） */
+  const canModelVision = ref(true);
+  /** 应用窗口当前是否处于原生文件拖拽悬停态（供消息原地编辑高亮投放区） */
+  const isWindowDragging = ref(false);
+  /** 当前处于原地编辑态的用户消息气泡注册的拖放处理器（优先承接拖入的图片，避免落入底部输入框） */
+  let inlineEditDropHandler: InlineEditDropHandler | null = null;
   // 渲染 tick，用于驱动流式滚动与节流刷新
   const renderTick = ref(0);
 
@@ -111,10 +120,30 @@ export const useChatStore = defineStore("chat", () => {
     showRecallEdit.value = false;
   }
 
+  /** 注册当前处于原地编辑态的消息气泡拖放处理器 */
+  function registerInlineEditDropHandler(handler: InlineEditDropHandler) {
+    inlineEditDropHandler = handler;
+  }
+
+  /** 仅当注册者仍为当前处理器时注销，防止前后两个气泡切换编辑态时互相误清 */
+  function unregisterInlineEditDropHandler(handler: InlineEditDropHandler) {
+    if (inlineEditDropHandler === handler) {
+      inlineEditDropHandler = null;
+    }
+  }
+
+  /** 优先尝试把窗口拖入的文件路径交给当前正在原地编辑的消息气泡处理，返回 true 表示已消费 */
+  async function dispatchInlineEditDrop(paths: string[]): Promise<boolean> {
+    if (!inlineEditDropHandler || paths.length === 0) return false;
+    return Boolean(await inlineEditDropHandler(paths));
+  }
+
   return {
     renderTick,
-    rollbackRecalledMessage,
+    recalledDraft,
     memoryNotice,
+    canModelVision,
+    isWindowDragging,
     toolBuffer,
     contentBuffer,
     tempBuffer,
@@ -134,6 +163,9 @@ export const useChatStore = defineStore("chat", () => {
     cancelJarvis: execution.cancelJarvis,
     recallAndEdit: execution.recallAndEdit,
     dismissRecallEdit,
+    registerInlineEditDropHandler,
+    unregisterInlineEditDropHandler,
+    dispatchInlineEditDrop,
     cancelSubAgentRun: execution.cancelSubAgentRun,
     resumeAgentRun: execution.resumeAgentRun,
     /**

@@ -171,6 +171,19 @@ pub fn run() {
                 mgr.initialize(handle).await;
             });
 
+            // 后台清理已彻底删除会话遗留的孤儿图片草稿及超期未发送的 __new__ 草稿（不阻塞启动）
+            tauri::async_runtime::spawn(async move {
+                if let Ok(cleaned) = tokio::task::spawn_blocking(
+                    core::session::draft_media::cleanup_orphan_draft_media,
+                )
+                .await
+                {
+                    if cleaned > 0 {
+                        println!("[System] 已清理孤儿/过期媒体草稿缓存 {} 个", cleaned);
+                    }
+                }
+            });
+
             // 后台定期回收空闲会话上下文与快照管理器缓存，防止长时运行内存累积
             let handle_for_gc = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -266,6 +279,10 @@ pub fn run() {
             command::session::restore_session,
             command::session::purge_session,
             command::session::set_session_pinned,
+            command::session::load_draft_media,
+            command::session::save_draft_media_item,
+            command::session::delete_draft_media_item,
+            command::session::clear_draft_media,
             command::session::rename_session,
             command::session::update_session_profile,
             command::session::get_session_meta,

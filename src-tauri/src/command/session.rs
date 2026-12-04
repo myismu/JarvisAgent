@@ -24,7 +24,7 @@ use crate::core::session::lifecycle::{
     align_active_model_selection_to_session, compact_session_memory, ensure_session_recovered,
     is_real_user_message, recall_message_locked, switch_away, switch_away_and_delete_session,
     sync_active_context_window, sync_active_profile_id, sync_active_thinking_effort,
-    RecallMessageParams,
+    RecallMessageParams, RecallMessageResult,
 };
 use crate::infra::background::CompactingState;
 use crate::infra::config::app_config;
@@ -148,6 +148,54 @@ pub async fn set_session_pinned(
     let meta = session::set_session_pinned(&id, pinned).map_err(CommandError::from)?;
     let _ = app.emit("session-updated", ());
     Ok(meta)
+}
+
+/// 读取指定会话（或 `__new__`）在本地草稿缓存目录中暂存的媒体附件列表。
+#[tauri::command]
+pub async fn load_draft_media(
+    draft_key: String,
+) -> Result<Vec<session::draft_media::DraftMediaItem>, CommandError> {
+    tokio::task::spawn_blocking(move || session::draft_media::load_draft_media(&draft_key))
+        .await
+        .map_err(|e| CommandError::internal(format!("读取草稿媒体缓存后台任务异常: {}", e)))?
+        .map_err(CommandError::from)
+}
+
+/// 增量落盘单条输入框媒体草稿（二进制文件 + manifest.json）。
+#[tauri::command]
+pub async fn save_draft_media_item(
+    draft_key: String,
+    item: session::draft_media::DraftMediaItem,
+) -> Result<(), CommandError> {
+    tokio::task::spawn_blocking(move || {
+        session::draft_media::save_draft_media_item(&draft_key, &item)
+    })
+    .await
+    .map_err(|e| CommandError::internal(format!("保存草稿媒体缓存后台任务异常: {}", e)))?
+    .map_err(CommandError::from)
+}
+
+/// 删除指定会话中的单条草稿媒体附件。
+#[tauri::command]
+pub async fn delete_draft_media_item(
+    draft_key: String,
+    item_id: String,
+) -> Result<(), CommandError> {
+    tokio::task::spawn_blocking(move || {
+        session::draft_media::delete_draft_media_item(&draft_key, &item_id)
+    })
+    .await
+    .map_err(|e| CommandError::internal(format!("删除草稿媒体缓存后台任务异常: {}", e)))?
+    .map_err(CommandError::from)
+}
+
+/// 清空指定会话的全部草稿媒体缓存目录。
+#[tauri::command]
+pub async fn clear_draft_media(draft_key: String) -> Result<(), CommandError> {
+    tokio::task::spawn_blocking(move || session::draft_media::clear_draft_media(&draft_key))
+        .await
+        .map_err(|e| CommandError::internal(format!("清空草稿媒体缓存后台任务异常: {}", e)))?
+        .map_err(CommandError::from)
 }
 
 #[tauri::command]
@@ -317,7 +365,7 @@ pub async fn recall_last_message(
     session_id: String,
     session_manager: tauri::State<'_, SessionManager>,
     app: tauri::AppHandle,
-) -> Result<String, CommandError> {
+) -> Result<RecallMessageResult, CommandError> {
     let visible = session::list_visible_session_messages(&session_id)?;
     let target = visible
         .iter()
@@ -348,7 +396,7 @@ pub async fn recall_message(
     keep_empty_session: Option<bool>,
     session_manager: tauri::State<'_, SessionManager>,
     app: tauri::AppHandle,
-) -> Result<String, CommandError> {
+) -> Result<RecallMessageResult, CommandError> {
     let ctx = session_manager.get_or_create(&session_id).await;
     let _execution_guard = ctx.execution_gate.lock().await;
     if ctx.has_active_execution() {

@@ -160,6 +160,11 @@ const {
   openProfileMenuLayout,
 } = useProfileSwitcher();
 
+// 将当前模型视觉能力同步给全局 chat store，供消息原地编辑共用而无需重复探测
+watch(canModelVision, (vision) => {
+  chat.canModelVision = vision;
+}, { immediate: true });
+
 const handleToggleProfileMenu = () => {
   showWorkModeMenu.value = false;
   showOptionsMenu.value = false;
@@ -174,7 +179,12 @@ const handleOpenPresetsFromModelMenu = () => {
   emit('open-settings', 'presets');
 };
 
-// ── 图片/媒体附件与压缩管线 ──
+// ── 未发送草稿键（文本与媒体附件共用同一套按会话隔离口径） ──
+const NEW_SESSION_DRAFT_KEY = '__new__';
+const draftKeyOf = (sessionId: string | null) => sessionId || NEW_SESSION_DRAFT_KEY;
+const currentDraftKey = computed(() => draftKeyOf(session.activeSessionId));
+
+// ── 图片/媒体附件与压缩管线（按会话分桶 + 独立本地磁盘草稿持久化） ──
 const {
   mediaFiles,
   showVisionWarning,
@@ -182,9 +192,14 @@ const {
   processDroppedFiles,
   handlePaste,
   removeMediaFile,
-  clearMediaFiles,
+  evictDraftBucket,
+  takeSubmittedMedia,
+  commitSubmittedMedia,
+  restoreSubmittedMedia,
+  appendRecalledImages,
   hideVisionWarning,
 } = useMediaAttachments({
+  draftKey: currentDraftKey,
   canModelVision,
   userInput,
   inputRef,
@@ -211,10 +226,7 @@ const {
   hideWorkModeWarning,
 } = useSessionControlModes();
 
-// ── 未发送草稿：按会话隔离 ──
-const NEW_SESSION_DRAFT_KEY = '__new__';
-const draftKeyOf = (sessionId: string | null) => sessionId || NEW_SESSION_DRAFT_KEY;
-
+// ── 未发送文字草稿：按会话隔离 ──
 function restoreDraftForCurrentSession() {
   if (userInput.value) return;
   userInput.value = uiPrefs.getInputDraft(draftKeyOf(session.activeSessionId));
@@ -230,8 +242,7 @@ watch(prefsReady, (ready) => {
 watch(() => session.activeSessionId, (next, prev) => {
   uiPrefs.setInputDraft(draftKeyOf(prev), userInput.value);
   userInput.value = uiPrefs.getInputDraft(draftKeyOf(next));
-  // 附件不跨会话，切换时释放 ObjectURL 并清空
-  clearMediaFiles();
+  // 媒体附件已由 useMediaAttachments 按会话分桶并独立持久化，切换会话不再清空
   nextTick(() => {
     adjustHeight();
   });
@@ -248,15 +259,21 @@ watch(() => session.inputDraft, (draft) => {
   });
 }, { immediate: true });
 
-watch(() => chat.rollbackRecalledMessage, (msg) => {
-  if (msg) {
-    userInput.value = msg;
-    chat.rollbackRecalledMessage = "";
-    nextTick(() => {
-      inputRef.value?.focus();
-      adjustHeight();
-    });
+watch(() => chat.recalledDraft, (draft) => {
+  if (!draft) return;
+  const targetKey = currentDraftKey.value;
+  if (draft.text) {
+    userInput.value = draft.text;
+    uiPrefs.setInputDraft(targetKey, userInput.value);
   }
+  if (draft.images.length > 0) {
+    appendRecalledImages(targetKey, draft.images);
+  }
+  chat.recalledDraft = null;
+  nextTick(() => {
+    inputRef.value?.focus();
+    adjustHeight();
+  });
 });
 
 const closeMenuOnOutsideClick = (e: MouseEvent) => {
@@ -279,6 +296,7 @@ let unlistenWorkMode: UnlistenFn | null = null;
 let unlistenApprovalMode: UnlistenFn | null = null;
 let unlistenCompacting: UnlistenFn | null = null;
 let unlistenSessionCompacted: UnlistenFn | null = null;
+let unlistenActiveSessionChanged: UnlistenFn | null = null;
 
 // 将输入区实际高度写入根级 CSS 变量 `--input-area-height`，供消息列表底部留白与回底按钮对齐
 const inputAreaRef = ref<HTMLElement | null>(null);
@@ -316,6 +334,13 @@ onMounted(async () => {
       applyCompactingStatus(event.payload.sessionId, false);
     }
   });
+  // 会话被归档或彻底删除时释放其前端媒体预览内存桶（归档仍保留磁盘草稿，恢复会话时无损找回）
+  unlistenActiveSessionChanged = await listenTyped('active-session-changed', (event) => {
+    const deletedId = event.payload?.deletedSessionId;
+    if (deletedId) {
+      evictDraftBucket(deletedId);
+    }
+  });
   if (session.activeSessionId) {
     await syncCompactingStatus(session.activeSessionId);
   }
@@ -327,13 +352,21 @@ onMounted(async () => {
   unlistenDragDrop = await appWindow.onDragDropEvent((event) => {
     if (event.payload.type === 'enter') {
       isDragging.value = true;
+      chat.isWindowDragging = true;
       document.body.classList.add('dragging-active');
     } else if (event.payload.type === 'leave' || event.payload.type === 'drop') {
       isDragging.value = false;
+      chat.isWindowDragging = false;
       document.body.classList.remove('dragging-active');
     }
     if (event.payload.type === 'drop' && event.payload.paths.length > 0) {
-      void processDroppedFiles(event.payload.paths);
+      const droppedPaths = event.payload.paths;
+      // 若当前有用户消息正在原地编辑，优先让编辑气泡承接图片拖放，避免误落入底部输入框
+      void chat.dispatchInlineEditDrop(droppedPaths).then((handled) => {
+        if (!handled) {
+          void processDroppedFiles(droppedPaths);
+        }
+      });
     }
   });
 });
@@ -347,12 +380,14 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  chat.isWindowDragging = false;
   if (unlistenDragDrop) unlistenDragDrop();
   if (unlistenConfig) unlistenConfig();
   if (unlistenWorkMode) unlistenWorkMode();
   if (unlistenApprovalMode) unlistenApprovalMode();
   if (unlistenCompacting) unlistenCompacting();
   if (unlistenSessionCompacted) unlistenSessionCompacted();
+  if (unlistenActiveSessionChanged) unlistenActiveSessionChanged();
 });
 
 onBeforeUnmount(() => {
@@ -375,27 +410,27 @@ const handleKeydown = (e: KeyboardEvent) => {
 const handleSubmit = () => {
   const msg = userInput.value.trim();
   if (msg || mediaFiles.value.length > 0) {
+    const submittedDraftKey = draftKeyOf(session.activeSessionId);
     const imageBase64List = mediaFiles.value
       .filter((m) => m.type === 'image' && m.base64)
       .map((m) => m.base64);
-    const submittedMediaFiles = [...mediaFiles.value];
+    const submittedMediaFiles = takeSubmittedMedia(submittedDraftKey);
     const sendPromise = chat.sendToJarvis(msg, null, imageBase64List);
     userInput.value = '';
-    uiPrefs.setInputDraft(draftKeyOf(session.activeSessionId), '');
-    mediaFiles.value = [];
+    uiPrefs.setInputDraft(submittedDraftKey, '');
     showVisionWarning.value = false;
     void sendPromise.then((outcome) => {
       const retryDraft = outcome?.retryDraft;
       if (retryDraft) {
         const retrySessionId = retryDraft.sessionId;
         const retryDraftKey = draftKeyOf(retrySessionId);
+        // 无论用户此时是否停留在原会话，均将未发送成功的图片无损回填到目标会话分桶与磁盘缓存
+        restoreSubmittedMedia(retryDraftKey, submittedDraftKey, submittedMediaFiles);
         if (retrySessionId === session.activeSessionId) {
           userInput.value = userInput.value
             ? `${retryDraft.text}\n\n${userInput.value}`
             : retryDraft.text;
           uiPrefs.setInputDraft(retryDraftKey, userInput.value);
-          mediaFiles.value = [...submittedMediaFiles, ...mediaFiles.value];
-          showVisionWarning.value = mediaFiles.value.length > 0;
           nextTick(() => {
             inputRef.value?.focus();
             adjustHeight();
@@ -403,10 +438,10 @@ const handleSubmit = () => {
           return;
         }
         uiPrefs.setInputDraft(retryDraftKey, retryDraft.text);
+        return;
       }
-      submittedMediaFiles.forEach((m) => {
-        if (m.url) URL.revokeObjectURL(m.url);
-      });
+      // 后端已受理本次发送，安全释放预览内存并清理对应磁盘草稿
+      commitSubmittedMedia(submittedDraftKey, submittedMediaFiles);
     });
     nextTick(() => {
       adjustHeight();
@@ -420,14 +455,20 @@ const handleCancel = async () => {
 };
 
 const handleRecallEdit = async () => {
-  const text = await chat.recallAndEdit();
-  if (text) {
-    userInput.value = text;
-    nextTick(() => {
-      inputRef.value?.focus();
-      adjustHeight();
-    });
+  const recalled = await chat.recallAndEdit();
+  if (!recalled) return;
+  const targetKey = currentDraftKey.value;
+  if (recalled.text) {
+    userInput.value = recalled.text;
+    uiPrefs.setInputDraft(targetKey, userInput.value);
   }
+  if (recalled.images.length > 0) {
+    appendRecalledImages(targetKey, recalled.images);
+  }
+  nextTick(() => {
+    inputRef.value?.focus();
+    adjustHeight();
+  });
 };
 </script>
 

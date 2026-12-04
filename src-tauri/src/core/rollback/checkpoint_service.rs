@@ -118,6 +118,9 @@ pub struct BranchInfo {
 pub struct RollbackRecallResult {
     pub restored_files: Vec<String>,
     pub recalled_text: String,
+    /// 被撤回用户消息附带的图片 Data URL 列表，供前端回填到底部输入框或编辑重发兜底
+    #[serde(default)]
+    pub recalled_images: Vec<String>,
     /// 回滚后**没能恢复**的对象（快照无内容 **且** 回收站副本缺失）。
     ///
     /// 非空 = 工作区与目标快照**不完全一致**，前端必须提示用户。
@@ -888,7 +891,7 @@ pub async fn rollback_with_recall(
         restore_warnings = warnings;
     }
 
-    recall_message_locked(
+    let recalled = recall_message_locked(
         RecallMessageParams {
             session_id: &params.session_id,
             message_id: Some(target.clicked_message_id.clone()).filter(|id| !id.trim().is_empty()),
@@ -903,7 +906,12 @@ pub async fn rollback_with_recall(
 
     Ok(RollbackRecallResult {
         restored_files,
-        recalled_text: target.recalled_text,
+        recalled_text: if recalled.text.is_empty() {
+            target.recalled_text
+        } else {
+            recalled.text
+        },
+        recalled_images: recalled.images,
         restore_warnings,
     })
 }

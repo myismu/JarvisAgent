@@ -282,9 +282,13 @@ function cancelEditUserMsg() {
   editingMsgId.value = null;
 }
 
-async function handleConfirmEditUserMsg(message: ChatViewMessage, nextText: string) {
+async function handleConfirmEditUserMsg(
+  message: ChatViewMessage,
+  nextText: string,
+  nextImages: string[],
+) {
   if (rollbackLoading.value || session.isCurrentSessionRunning) return;
-  await submitEditedMessage(message, nextText, () => {
+  await submitEditedMessage(message, nextText, nextImages, () => {
     editingMsgId.value = null;
   });
 }
@@ -410,6 +414,8 @@ onUnmounted(() => {
           :menu-open="isRollbackMenuActiveFor(message)"
           :disabled="session.isCurrentSessionRunning || rollbackLoading"
           :rollback-loading="rollbackLoading"
+          :can-model-vision="chat.canModelVision"
+          :is-dragging-file="chat.isWindowDragging"
           :copy-plain-text="copyPlainText"
           @start-edit="startEditUserMsg"
           @cancel-edit="cancelEditUserMsg"
@@ -1257,6 +1263,12 @@ onUnmounted(() => {
   border: 1px solid color-mix(in srgb, var(--accent-blue) 65%, transparent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-blue) 12%, transparent);
   transform: none;
+}
+
+:deep(.user-message .message-content.is-editing.is-drag-target) {
+  border-style: dashed;
+  border-color: var(--accent-blue);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent-blue) 18%, transparent);
 }
 
 /* 编辑重发二选一弹窗底部操作栏：左幽灵取消，右紧凑双操作键 */
