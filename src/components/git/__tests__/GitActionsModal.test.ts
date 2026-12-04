@@ -324,7 +324,7 @@ describe("GitActionsModal.vue 排版、耗时、作业展开与停止运行交�
     expect(formatDurationCompact(computeWorkflowRunDurationMs(running, now))).toBe("1h 5m");
   });
 
-  it("支持在 Git 界面原位展开作业终端日志、按失败步骤时间区间聚焦并搜索过滤", async () => {
+  it("点击任意步骤直接在其正下方就地展开日志，且同秒 0s 后置步骤绝不串入上一步日志", async () => {
     const failedRun = makeRun({
       id: 3001,
       name: "CI",
@@ -362,6 +362,15 @@ describe("GitActionsModal.vue 排版、耗时、作业展开与停止运行交�
               startedAt: "2026-12-03T22:58:20Z",
               completedAt: "2026-12-03T23:00:46Z",
             },
+            {
+              // 模拟与第 7 步在同一秒结束的 0s 后置清理步骤，且无独立日志输出
+              name: "Post 安装 pnpm",
+              status: "completed",
+              conclusion: "success",
+              number: 15,
+              startedAt: "2026-12-03T23:00:46Z",
+              completedAt: "2026-12-03T23:00:46Z",
+            },
           ],
         },
       ],
@@ -372,9 +381,9 @@ describe("GitActionsModal.vue 排版、耗时、作业展开与停止运行交�
       "2026-12-03T22:57:01.200Z fmt ok",
       "2026-12-03T22:57:01.300Z ##[endgroup]",
       "2026-12-03T22:58:21.000Z running 897 tests",
-      "2026-12-03T23:00:44.500Z failures:",
-      "2026-12-03T23:00:44.600Z     progressive_run_hands_over_long_command_with_live_output",
-      "2026-12-03T23:00:45.100Z ##[error]Process completed with exit code 1.",
+      "2026-12-03T23:00:45.500Z failures:",
+      "2026-12-03T23:00:45.600Z     progressive_run_hands_over_long_command_with_live_output",
+      "2026-12-03T23:00:46.100Z ##[error]Process completed with exit code 1.",
     ].join("\n");
 
     await mountModal([failedRun], jobsByRun, {
@@ -391,10 +400,11 @@ describe("GitActionsModal.vue 排版、耗时、作业展开与停止运行交�
     await flushPromises();
     await nextTick();
 
-    // 点击第 7 步「单元测试」，自动拉取作业日志并聚焦到该步骤的时间范围
-    const stepRows = modalEl.querySelectorAll<HTMLElement>(".step-row");
-    expect(stepRows.length).toBe(2);
-    stepRows[1].click();
+    const stepItems = modalEl.querySelectorAll<HTMLElement>(".step-item");
+    expect(stepItems.length).toBe(3);
+
+    // 1. 点击第 7 步「单元测试」，日志应直接就地渲染在 stepItems[1] 内部正下方
+    stepItems[1].querySelector<HTMLElement>(".step-row")!.click();
     await flushPromises();
     await nextTick();
 
@@ -404,20 +414,28 @@ describe("GitActionsModal.vue 排版、耗时、作业展开与停止运行交�
       jobId: 9001,
     });
 
-    const viewer = modalEl.querySelector(".job-log-viewer")!;
-    expect(viewer).not.toBeNull();
-    expect(viewer.textContent).toContain("已定位步骤 #7：单元测试");
-    expect(viewer.textContent).toContain("progressive_run_hands_over_long_command_with_live_output");
-    // 步骤聚焦模式下不包含第 5 步的 fmt ok 日志
-    expect(viewer.textContent).not.toContain("fmt ok");
-    // 识别报错行并提供「定位报错」按钮
-    expect(viewer.querySelector(".log-line.kind-error")).not.toBeNull();
-    expect(viewer.querySelector(".log-tool-btn.error-jump")).not.toBeNull();
+    const inlineViewer = stepItems[1].querySelector(".job-log-viewer.is-inline")!;
+    expect(inlineViewer).not.toBeNull();
+    expect(inlineViewer.textContent).toContain("progressive_run_hands_over_long_command_with_live_output");
+    expect(inlineViewer.textContent).not.toContain("fmt ok");
+    expect(inlineViewer.querySelector(".log-line.kind-error")).not.toBeNull();
+    expect(inlineViewer.querySelector(".log-tool-btn.error-jump")).not.toBeNull();
 
-    // 点击「查看全部日志」切回整份作业日志，fmt ok 可见
-    viewer.querySelector<HTMLButtonElement>(".log-banner-link")!.click();
+    // 2. 点击同秒完成的 0s 步骤「Post 安装 pnpm」，绝不能串入第 7 步的报错日志，而应如实提示无独立日志
+    stepItems[2].querySelector<HTMLElement>(".step-row")!.click();
     await nextTick();
-    expect(viewer.textContent).toContain("fmt ok");
-    expect(viewer.textContent).toContain("Run cargo fmt --check");
+
+    const postViewer = stepItems[2].querySelector(".job-log-viewer.is-inline")!;
+    expect(postViewer).not.toBeNull();
+    expect(postViewer.textContent).toContain("该步骤无独立日志输出");
+    expect(postViewer.textContent).not.toContain("progressive_run_hands_over_long_command_with_live_output");
+
+    // 3. 点击「查看全部日志」切到整份作业完整日志，fmt ok 与完整内容均可见
+    postViewer.querySelector<HTMLButtonElement>(".log-inline-link")!.click();
+    await nextTick();
+    const fullViewer = modalEl.querySelector(".job-log-viewer:not(.is-inline)")!;
+    expect(fullViewer).not.toBeNull();
+    expect(fullViewer.textContent).toContain("fmt ok");
+    expect(fullViewer.textContent).toContain("Run cargo fmt --check");
   });
 });

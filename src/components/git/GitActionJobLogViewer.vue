@@ -1,13 +1,13 @@
 <!--
-# GitActionJobLogViewer.vue — GitHub Actions 作业原位终端日志查看器
+# GitActionJobLogViewer.vue — GitHub Actions 作业/步骤原位终端日志查看器
 
-在 GitActionsModal 的作业卡片内直接以暗色终端风格展示完整或步骤聚焦的 CI 日志：
-1. 复用 ansi.ts 的结构化 ANSI 解析器安全渲染彩色输出（零 v-html）；
-2. 支持行号展示、关键字实时过滤、一键跳转首个报错行、复制纯文本日志与重新拉取；
-3. 支持按步骤起止时间戳聚焦单个步骤日志（如「单元测试」），并可随时一键切回完整作业日志。
+支持两种嵌入模式：
+1. 步骤就地展开模式（传入 `step` 与 `allSteps`）：紧贴在被点击步骤正下方展开，仅渲染归属该步骤的日志片段；
+   若该步骤（如 0s 后置清理步骤）无独立输出，如实展示空态并提供「查看完整作业日志」跳转；
+2. 完整作业模式（不传 `step`）：在作业头部「完整日志」开启时渲染整份作业日志，便于跨步骤全局搜索。
 
 ## Key Exports
-- `GitActionJobLogViewer`: CI 作业终端日志查看组件
+- `GitActionJobLogViewer`: CI 作业/步骤暗色终端日志查看组件
 -->
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue';
@@ -27,12 +27,17 @@ const props = defineProps<{
   log: GitHubJobLog | null;
   loading: boolean;
   error: string;
-  focusedStep?: GitHubWorkflowJobStep | null;
+  /** 仅在步骤正下方就地展开时传入：按整份 job.steps 顺序切分出仅属该步骤的日志 */
+  step?: GitHubWorkflowJobStep | null;
+  /** 所属作业的全部步骤列表，用于顺序单调切分消除相邻 0s 步骤串台 */
+  allSteps?: GitHubWorkflowJobStep[];
+  /** 是否以紧凑嵌入式风格贴合在单条步骤下方 */
+  inline?: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: 'reload'): void;
-  (e: 'clear-step-focus'): void;
+  (e: 'show-full-log'): void;
 }>();
 
 const { t } = useI18n();
@@ -48,22 +53,18 @@ const allLines = computed<WorkflowJobLogLine[]>(() => {
   return parseWorkflowJobLogLines(props.log.content);
 });
 
-/** 若选中了具体步骤，优先按时间戳区间切出该步骤日志；无时间戳匹配时回退到整份作业日志 */
-const scopedLines = computed<{ lines: WorkflowJobLogLine[]; stepMatched: boolean }>(() => {
-  if (!props.focusedStep) {
-    return { lines: allLines.value, stepMatched: false };
+/** 当前视图对应的日志行：步骤模式仅取该步骤独占片段，完整模式取整份作业日志 */
+const scopedLines = computed<WorkflowJobLogLine[]>(() => {
+  if (!props.step) {
+    return allLines.value;
   }
-  const sliced = sliceLogLinesForStep(allLines.value, props.focusedStep);
-  if (sliced) {
-    return { lines: sliced, stepMatched: true };
-  }
-  return { lines: allLines.value, stepMatched: false };
+  return sliceLogLinesForStep(allLines.value, props.step, props.allSteps);
 });
 
 /** 结合关键字搜索过滤后的最终展示行 */
 const visibleLines = computed<WorkflowJobLogLine[]>(() => {
   const q = searchQuery.value.trim().toLowerCase();
-  const base = scopedLines.value.lines;
+  const base = scopedLines.value;
   if (!q) return base;
   return base.filter((line) => line.plainText.toLowerCase().includes(q));
 });
@@ -74,7 +75,7 @@ const firstErrorLineNumber = computed<number | null>(() => {
 });
 
 const truncatedHintText = computed(() => {
-  if (!props.log?.truncated) return '';
+  if (!props.log?.truncated || props.step) return '';
   return t('github.ciJobLogsTruncatedHint', {
     shown: formatByteSizeCompact(props.log.content.length),
     total: formatByteSizeCompact(props.log.totalBytes),
@@ -82,7 +83,7 @@ const truncatedHintText = computed(() => {
 });
 
 const lineCountSummary = computed(() => {
-  const total = scopedLines.value.lines.length;
+  const total = scopedLines.value.length;
   const matched = visibleLines.value.length;
   if (searchQuery.value.trim()) {
     return t('github.ciJobLogsMatchedCount', { matched, total });
@@ -134,9 +135,9 @@ async function copyCurrentLogs() {
   }
 }
 
-// 日志加载完成或切换聚焦步骤后：若有报错行自动滚到首个报错处，方便直达根因
+// 日志加载完成或切换目标步骤后：若有报错行自动滚动定位到首个报错处
 watch(
-  () => [props.log?.content, props.focusedStep?.number] as const,
+  () => [props.log?.content, props.step?.number] as const,
   () => {
     highlightedLineNumber.value = null;
     void nextTick(() => {
@@ -152,8 +153,14 @@ watch(
 </script>
 
 <template>
-  <div class="job-log-viewer" :data-job-id="jobId" @click.stop>
-    <div class="log-toolbar">
+  <div
+    class="job-log-viewer"
+    :class="{ 'is-inline': inline }"
+    :data-job-id="jobId"
+    :data-step-number="step?.number ?? undefined"
+    @click.stop
+  >
+    <div v-if="scopedLines.length > 0 || !step" class="log-toolbar">
       <div class="log-search-box">
         <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
           <circle cx="11" cy="11" r="7"></circle>
@@ -176,7 +183,7 @@ watch(
         </button>
       </div>
 
-      <span v-if="!loading && !error && allLines.length > 0" class="log-count-meta">
+      <span v-if="!loading && !error && scopedLines.length > 0" class="log-count-meta">
         {{ lineCountSummary }}
       </span>
 
@@ -198,6 +205,15 @@ watch(
           {{ copied ? t('github.ciJobLogsCopied') : t('github.ciJobLogsCopy') }}
         </button>
         <button
+          v-if="step"
+          type="button"
+          class="log-tool-btn"
+          @click="emit('show-full-log')"
+        >
+          {{ t('github.ciJobLogsShowAllSteps') }}
+        </button>
+        <button
+          v-else
           type="button"
           class="log-tool-btn"
           :disabled="loading"
@@ -206,15 +222,6 @@ watch(
           {{ t('github.ciRefreshJobLogsBtn') }}
         </button>
       </div>
-    </div>
-
-    <div v-if="focusedStep" class="log-step-banner">
-      <span class="log-step-banner-text">
-        {{ t('github.ciJobLogsStepScopeHint', { num: focusedStep.number, name: focusedStep.name }) }}
-      </span>
-      <button type="button" class="log-banner-link" @click="emit('clear-step-focus')">
-        {{ t('github.ciJobLogsShowAllSteps') }}
-      </button>
     </div>
 
     <div v-if="truncatedHintText" class="log-truncated-banner">
@@ -227,6 +234,13 @@ watch(
 
     <div v-else-if="error" class="log-state-box is-error" role="alert">
       {{ error }}
+    </div>
+
+    <div v-else-if="step && scopedLines.length === 0" class="log-state-box is-step-empty">
+      <span>{{ t('github.ciStepLogsEmpty') }}</span>
+      <button type="button" class="log-inline-link" @click="emit('show-full-log')">
+        {{ t('github.ciJobLogsShowAllSteps') }}
+      </button>
     </div>
 
     <div v-else-if="allLines.length === 0" class="log-state-box">
@@ -263,13 +277,23 @@ watch(
 
 <style scoped>
 .job-log-viewer {
-  margin: 4px 10px 10px;
+  margin: 6px 10px 10px;
   border-radius: 8px;
   overflow: hidden;
   border: 1px solid rgba(148, 163, 184, 0.22);
   background: #0f131a;
   color: #d6dde8;
   font-family: var(--font-mono);
+}
+
+/* 嵌入到单条步骤正下方时，与步骤正文对齐且更轻巧紧凑 */
+.job-log-viewer.is-inline {
+  margin: 4px 0 6px 20px;
+  border-radius: 7px;
+}
+
+.job-log-viewer.is-inline .log-terminal-body {
+  max-height: 300px;
 }
 
 .log-toolbar {
@@ -374,42 +398,6 @@ watch(
   background: rgba(239, 68, 68, 0.24);
 }
 
-.log-step-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 4px 10px;
-  background: rgba(59, 130, 246, 0.12);
-  border-bottom: 1px solid rgba(59, 130, 246, 0.22);
-  font-family: var(--font-sans);
-  font-size: 0.7rem;
-  color: #93c5fd;
-}
-
-.log-step-banner-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.log-banner-link {
-  flex-shrink: 0;
-  border: none;
-  background: transparent;
-  color: #bfdbfe;
-  font-size: 0.7rem;
-  font-weight: 600;
-  cursor: pointer;
-  text-decoration: underline;
-  padding: 0;
-}
-
-.log-banner-link:hover {
-  color: #ffffff;
-}
-
 .log-truncated-banner {
   padding: 4px 10px;
   background: rgba(245, 158, 11, 0.11);
@@ -420,10 +408,10 @@ watch(
 }
 
 .log-state-box {
-  padding: 18px 12px;
+  padding: 14px 12px;
   text-align: center;
   font-family: var(--font-sans);
-  font-size: 0.75rem;
+  font-size: 0.74rem;
   color: #94a3b8;
 }
 
@@ -431,8 +419,34 @@ watch(
   color: #fca5a5;
 }
 
+.log-state-box.is-step-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  text-align: left;
+}
+
+.log-inline-link {
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  color: #93c5fd;
+  font-family: var(--font-sans);
+  font-size: 0.71rem;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 0;
+  text-decoration: underline;
+}
+
+.log-inline-link:hover {
+  color: #dbeafe;
+}
+
 .log-terminal-body {
-  max-height: 360px;
+  max-height: 380px;
   overflow: auto;
   padding: 6px 0;
   font-size: 0.71rem;

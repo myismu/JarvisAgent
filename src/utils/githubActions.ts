@@ -359,29 +359,128 @@ export function parseWorkflowJobLogLines(raw: string): WorkflowJobLogLine[] {
 }
 
 /**
- * 按步骤起止时间区间从完整作业日志中切出该步骤对应的日志片段：
- * GitHub Actions 步骤的 `startedAt`/`completedAt` 仅精确到秒，而日志行精确到纳秒，
- * 因此起止边界各放宽 1 秒容差，避免因秒级向下取整漏掉步骤首尾关键输出。
- * 若该作业日志缺少时间戳或完全无命中，返回 null 由调用方回退到完整日志。
+ * 基于整份作业的步骤列表（`job.steps`）对日志行做**顺序单调、互不重叠**的切分，
+ * 返回 `Map<stepNumber, WorkflowJobLogLine[]>`：
+ *
+ * 相比对单个步骤做 `±1s` 模糊过滤，顺序切分有三个关键保证：
+ * 1. 每行日志至多归属一个步骤，不会因为 `-1s` 容差把上一步的构建日志偷到相邻 0s 步骤里；
+ * 2. 当上一步结束与下一步开始落在同一秒时，在同秒内优先以 `##[group]` 分组边界切开；
+ * 3. 耗时 0s 且原始日志中无独立输出的步骤返回空数组 `[]`，交由界面如实展示「该步骤无日志输出」。
+ */
+export function partitionLogLinesBySteps(
+  lines: WorkflowJobLogLine[],
+  steps: Pick<GitHubWorkflowJobStep, "number" | "name" | "startedAt" | "completedAt" | "conclusion">[],
+): Map<number, WorkflowJobLogLine[]> {
+  const result = new Map<number, WorkflowJobLogLine[]>();
+  const orderedSteps = [...steps].sort((a, b) => a.number - b.number);
+  for (const step of orderedSteps) {
+    result.set(step.number, []);
+  }
+  if (lines.length === 0 || orderedSteps.length === 0) {
+    return result;
+  }
+
+  // 仅参与分配已实际启动（存在有效 startedAt 且非 skipped）的步骤
+  const activeSteps = orderedSteps
+    .map((step) => {
+      const startMs = step.startedAt ? Date.parse(step.startedAt) : Number.NaN;
+      const endMs = step.completedAt ? Date.parse(step.completedAt) : Number.NaN;
+      return {
+        step,
+        startMs,
+        endMs: Number.isFinite(endMs) ? Math.max(startMs, endMs) : Number.POSITIVE_INFINITY,
+      };
+    })
+    .filter(
+      (item) =>
+        Number.isFinite(item.startMs) &&
+        (item.step.conclusion ?? "").trim().toLowerCase() !== "skipped",
+    );
+
+  if (activeSteps.length === 0) {
+    return result;
+  }
+
+  // 若日志完全没有时间戳，无法可靠按步骤切分，直接留空由界面回退到完整日志查看
+  const hasAnyTimestamp = lines.some((l) => l.timestampMs !== null);
+  if (!hasAnyTimestamp) {
+    return result;
+  }
+
+  let cursor = 0;
+
+  for (let i = 0; i < activeSteps.length; i += 1) {
+    const cur = activeSteps[i];
+    const next = i + 1 < activeSteps.length ? activeSteps[i + 1] : null;
+    const isZeroDuration = Number.isFinite(cur.endMs) && cur.endMs === cur.startMs;
+
+    // 跳过早于当前步骤开始秒之前的历史行（绝不倒退偷取上一步日志）
+    while (cursor < lines.length) {
+      const ts = lines[cursor].timestampMs;
+      if (ts !== null && ts < cur.startMs) {
+        cursor += 1;
+      } else {
+        break;
+      }
+    }
+
+    if (cursor >= lines.length) break;
+
+    const bucket: WorkflowJobLogLine[] = [];
+    // 允许当前步骤吃到的最大毫秒上界：
+    // - 若下一步开始时间严格晚于当前步骤结束秒，当前步骤最多吃到 cur.endMs + 999ms（覆盖结束那一整秒）
+    // - 若下一步在当前步骤结束的同一秒启动，需在同秒内遇到下一个 ##[group] 处让出给下一步
+    const endWindowMs = Number.isFinite(cur.endMs) ? cur.endMs + 999 : Number.POSITIVE_INFINITY;
+    const nextStartMs = next ? next.startMs : Number.POSITIVE_INFINITY;
+    const hardStopMs =
+      next && nextStartMs > cur.endMs ? Math.min(endWindowMs, nextStartMs - 1) : endWindowMs;
+    const sharesEndSecondWithNext = Boolean(next && Number.isFinite(cur.endMs) && nextStartMs <= cur.endMs);
+
+    while (cursor < lines.length) {
+      const line = lines[cursor];
+      const ts = line.timestampMs;
+
+      if (ts !== null && ts > hardStopMs) {
+        break;
+      }
+
+      // 与下一步共享结束秒（或两个 0s 步骤在同一秒连续执行）：
+      // 当已收集至少一行且在共享秒内遇到新的 ##[group] 起点时，切分给后续步骤
+      if (
+        sharesEndSecondWithNext &&
+        bucket.length > 0 &&
+        line.kind === "group" &&
+        ts !== null &&
+        ts >= nextStartMs
+      ) {
+        break;
+      }
+
+      // 0s 步骤如果当前首行时间戳已经落后于下一个严格更晚的步骤，则不属于本步骤
+      if (isZeroDuration && ts !== null && ts > cur.startMs + 999) {
+        break;
+      }
+
+      bucket.push(line);
+      cursor += 1;
+    }
+
+    result.set(cur.step.number, bucket);
+  }
+
+  return result;
+}
+
+/**
+ * 兼容辅助：按单步与所属作业完整步骤列表切出目标步骤的日志行。
  */
 export function sliceLogLinesForStep(
   lines: WorkflowJobLogLine[],
-  step: Pick<GitHubWorkflowJobStep, "startedAt" | "completedAt" | "name">,
-): WorkflowJobLogLine[] | null {
-  const startMs = step.startedAt ? Date.parse(step.startedAt) : Number.NaN;
-  if (!Number.isFinite(startMs)) return null;
-
-  const endMsRaw = step.completedAt ? Date.parse(step.completedAt) : Number.NaN;
-  const startBound = startMs - 1000;
-  const endBound = Number.isFinite(endMsRaw) ? endMsRaw + 1500 : Number.POSITIVE_INFINITY;
-
-  const matched = lines.filter(
-    (line) =>
-      line.timestampMs !== null &&
-      line.timestampMs >= startBound &&
-      line.timestampMs <= endBound,
-  );
-  return matched.length > 0 ? matched : null;
+  step: Pick<GitHubWorkflowJobStep, "number" | "name" | "startedAt" | "completedAt" | "conclusion">,
+  allSteps?: Pick<GitHubWorkflowJobStep, "number" | "name" | "startedAt" | "completedAt" | "conclusion">[],
+): WorkflowJobLogLine[] {
+  const steps = allSteps && allSteps.length > 0 ? allSteps : [step];
+  return partitionLogLinesBySteps(lines, steps).get(step.number) ?? [];
 }
 
 /** 查找日志行中第一条报错行索引（优先 `failures:` / `##[error]` 等关键错误，便于一键跳转） */

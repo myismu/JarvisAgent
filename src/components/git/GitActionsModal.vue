@@ -36,6 +36,7 @@ import {
   shortCommitSha,
   type WorkflowVisualKind,
 } from '../../utils/githubActions';
+import CollapseDrawer from '../common/CollapseDrawer.vue';
 import ConfirmModal from '../common/ConfirmModal.vue';
 import GitActionJobLogViewer from './GitActionJobLogViewer.vue';
 import type { GitHubWorkflowJob, GitHubWorkflowJobStep, GitHubWorkflowRun } from '../../types';
@@ -72,12 +73,12 @@ const nowMs = ref(Date.now());
 const expandedRunIds = ref<Record<number, boolean>>({});
 /** 已展开查看 Steps（步骤）明细的作业 ID 集合 */
 const expandedJobIds = ref<Record<number, boolean>>({});
-/** 已展开原位终端日志的作业 ID 集合 */
-const expandedJobLogIds = ref<Record<number, boolean>>({});
+/** 已展开「完整作业日志」面板的作业 ID 集合（作业头部按钮控制） */
+const expandedFullLogJobIds = ref<Record<number, boolean>>({});
+/** 各作业当前就地展开日志的步骤编号（点击某步在该步正下方手风琴式展开） */
+const expandedStepByJob = ref<Record<number, number | null>>({});
 /** 各作业原位日志拉取失败时的局部错误提示 */
 const jobLogErrorById = ref<Record<number, string>>({});
-/** 用户点击某个步骤后记录的聚焦步骤（用于按时间戳范围聚焦该步骤日志） */
-const focusedStepByJob = ref<Record<number, GitHubWorkflowJobStep | null>>({});
 /** 各运行加载 Jobs 失败时的局部错误提示 */
 const jobErrorByRun = ref<Record<number, string>>({});
 /** 已提交过标准停止请求、仍在等待 GitHub 落入 cancelled 终态的运行 ID 集合 */
@@ -259,18 +260,17 @@ async function loadJobLog(jobId: number, force = false) {
   }
 }
 
-/** 切换某作业原位终端日志面板的展开/收起 */
-function toggleJobLog(job: GitHubWorkflowJob) {
-  const nextOpen = !expandedJobLogIds.value[job.id];
-  expandedJobLogIds.value = {
-    ...expandedJobLogIds.value,
+/** 切换某作业「完整作业日志」面板的展开/收起（与单步就地展开互斥，避免重复占屏） */
+function toggleFullJobLog(job: GitHubWorkflowJob) {
+  const nextOpen = !expandedFullLogJobIds.value[job.id];
+  expandedFullLogJobIds.value = {
+    ...expandedFullLogJobIds.value,
     [job.id]: nextOpen,
   };
   if (nextOpen) {
-    // 从作业头部主动点「查看日志」时默认展示整份作业日志
-    if (focusedStepByJob.value[job.id]) {
-      focusedStepByJob.value = {
-        ...focusedStepByJob.value,
+    if (expandedStepByJob.value[job.id] != null) {
+      expandedStepByJob.value = {
+        ...expandedStepByJob.value,
         [job.id]: null,
       };
     }
@@ -280,20 +280,14 @@ function toggleJobLog(job: GitHubWorkflowJob) {
   }
 }
 
-/** 点击某个步骤（如「单元测试」）：自动展开该作业的原位终端日志并聚焦该步骤时间段 */
-function openStepLog(job: GitHubWorkflowJob, step: GitHubWorkflowJobStep) {
-  const sameStep = focusedStepByJob.value[job.id]?.number === step.number;
-  if (expandedJobLogIds.value[job.id] && sameStep) {
-    // 再次点击当前已聚焦的步骤，切换回完整日志
-    clearStepFocus(job.id);
-    return;
-  }
-  focusedStepByJob.value = {
-    ...focusedStepByJob.value,
-    [job.id]: step,
+/** 从步骤空态或工具条一键切到整份作业的完整日志 */
+function openFullJobLog(job: GitHubWorkflowJob) {
+  expandedStepByJob.value = {
+    ...expandedStepByJob.value,
+    [job.id]: null,
   };
-  expandedJobLogIds.value = {
-    ...expandedJobLogIds.value,
+  expandedFullLogJobIds.value = {
+    ...expandedFullLogJobIds.value,
     [job.id]: true,
   };
   if (!github.jobLogsById[job.id]) {
@@ -301,11 +295,30 @@ function openStepLog(job: GitHubWorkflowJob, step: GitHubWorkflowJobStep) {
   }
 }
 
-function clearStepFocus(jobId: number) {
-  focusedStepByJob.value = {
-    ...focusedStepByJob.value,
-    [jobId]: null,
+/** 点击某个步骤：直接在该步骤正下方就地展开/收起其终端日志 */
+function toggleStepLog(job: GitHubWorkflowJob, step: GitHubWorkflowJobStep) {
+  const isSameOpen = expandedStepByJob.value[job.id] === step.number;
+  if (isSameOpen) {
+    expandedStepByJob.value = {
+      ...expandedStepByJob.value,
+      [job.id]: null,
+    };
+    return;
+  }
+  expandedStepByJob.value = {
+    ...expandedStepByJob.value,
+    [job.id]: step.number,
   };
+  // 打开单步就地日志时收起底部的完整作业日志，保持视线聚焦当前步骤
+  if (expandedFullLogJobIds.value[job.id]) {
+    expandedFullLogJobIds.value = {
+      ...expandedFullLogJobIds.value,
+      [job.id]: false,
+    };
+  }
+  if (!github.jobLogsById[job.id]) {
+    void loadJobLog(job.id);
+  }
 }
 
 function runVisualKind(run: GitHubWorkflowRun): WorkflowVisualKind {
@@ -528,9 +541,9 @@ watch(
   () => {
     expandedRunIds.value = {};
     expandedJobIds.value = {};
-    expandedJobLogIds.value = {};
+    expandedFullLogJobIds.value = {};
+    expandedStepByJob.value = {};
     jobLogErrorById.value = {};
-    focusedStepByJob.value = {};
     jobErrorByRun.value = {};
     requestedCancelRunIds.value = {};
     noticeMessage.value = '';
@@ -923,12 +936,12 @@ onBeforeUnmount(() => {
                       <button
                         type="button"
                         class="job-log-toggle-btn"
-                        :class="{ active: Boolean(expandedJobLogIds[job.id]) }"
-                        :aria-expanded="Boolean(expandedJobLogIds[job.id])"
-                        @click.stop="toggleJobLog(job)"
+                        :class="{ active: Boolean(expandedFullLogJobIds[job.id]) }"
+                        :aria-expanded="Boolean(expandedFullLogJobIds[job.id])"
+                        @click.stop="toggleFullJobLog(job)"
                       >
                         {{
-                          expandedJobLogIds[job.id]
+                          expandedFullLogJobIds[job.id]
                             ? t('github.ciHideJobLogsBtn')
                             : t('github.ciViewJobLogsBtn')
                         }}
@@ -952,45 +965,75 @@ onBeforeUnmount(() => {
                       <div
                         v-for="step in job.steps"
                         :key="`${job.id}-${step.number}`"
-                        class="step-row clickable"
-                        :class="[
-                          `kind-${classifyWorkflowState(step.status, step.conclusion)}`,
-                          { 'is-focused': expandedJobLogIds[job.id] && focusedStepByJob[job.id]?.number === step.number },
-                        ]"
-                        role="button"
-                        tabindex="0"
-                        :title="`${step.name} — ${t('github.ciStepClickToViewLogsTooltip')}`"
-                        @click="openStepLog(job, step)"
-                        @keydown.enter.prevent="openStepLog(job, step)"
-                        @keydown.space.prevent="openStepLog(job, step)"
+                        class="step-item"
                       >
-                        <span class="step-num">{{ step.number }}</span>
-                        <span
-                          class="status-dot-xs"
-                          :class="`kind-${classifyWorkflowState(step.status, step.conclusion)}`"
-                          :title="statusLabel(step.status, step.conclusion)"
-                        ></span>
-                        <span class="step-name">{{ step.name }}</span>
-                        <span class="step-duration">
-                          {{
-                            stepDurationText(step.startedAt, step.completedAt, step.status) ||
-                            statusLabel(step.status, step.conclusion)
-                          }}
-                        </span>
+                        <div
+                          class="step-row clickable"
+                          :class="[
+                            `kind-${classifyWorkflowState(step.status, step.conclusion)}`,
+                            { 'is-focused': expandedStepByJob[job.id] === step.number },
+                          ]"
+                          role="button"
+                          tabindex="0"
+                          :aria-expanded="expandedStepByJob[job.id] === step.number"
+                          :title="`${step.name} — ${t('github.ciStepClickToViewLogsTooltip')}`"
+                          @click="toggleStepLog(job, step)"
+                          @keydown.enter.prevent="toggleStepLog(job, step)"
+                          @keydown.space.prevent="toggleStepLog(job, step)"
+                        >
+                          <span
+                            class="step-chevron"
+                            :class="{ open: expandedStepByJob[job.id] === step.number }"
+                            aria-hidden="true"
+                          >
+                            <svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                              <polyline points="9 18 15 12 9 6"></polyline>
+                            </svg>
+                          </span>
+                          <span class="step-num">{{ step.number }}</span>
+                          <span
+                            class="status-dot-xs"
+                            :class="`kind-${classifyWorkflowState(step.status, step.conclusion)}`"
+                            :title="statusLabel(step.status, step.conclusion)"
+                          ></span>
+                          <span class="step-name">{{ step.name }}</span>
+                          <span class="step-duration">
+                            {{
+                              stepDurationText(step.startedAt, step.completedAt, step.status) ||
+                              statusLabel(step.status, step.conclusion)
+                            }}
+                          </span>
+                        </div>
+
+                        <!-- 点哪一步，直接在该步骤正下方以抽屉动画就地展开终端日志 -->
+                        <CollapseDrawer>
+                          <GitActionJobLogViewer
+                            v-if="expandedStepByJob[job.id] === step.number"
+                            inline
+                            :job-id="job.id"
+                            :step="step"
+                            :all-steps="job.steps"
+                            :log="github.jobLogsById[job.id] ?? null"
+                            :loading="Boolean(github.loadingJobLogsById[job.id])"
+                            :error="jobLogErrorById[job.id] ?? ''"
+                            @reload="loadJobLog(job.id, true)"
+                            @show-full-log="openFullJobLog(job)"
+                          />
+                        </CollapseDrawer>
                       </div>
                     </div>
 
-                    <!-- 原位暗色终端日志查看器：支持按作业查看完整日志或点击步骤定位片段 -->
-                    <GitActionJobLogViewer
-                      v-if="expandedJobLogIds[job.id]"
-                      :job-id="job.id"
-                      :log="github.jobLogsById[job.id] ?? null"
-                      :loading="Boolean(github.loadingJobLogsById[job.id])"
-                      :error="jobLogErrorById[job.id] ?? ''"
-                      :focused-step="focusedStepByJob[job.id] ?? null"
-                      @reload="loadJobLog(job.id, true)"
-                      @clear-step-focus="clearStepFocus(job.id)"
-                    />
+                    <!-- 作业完整日志面板（点击作业头部「完整日志」或步骤内「查看全部日志」时展开） -->
+                    <CollapseDrawer>
+                      <GitActionJobLogViewer
+                        v-if="expandedFullLogJobIds[job.id]"
+                        :job-id="job.id"
+                        :log="github.jobLogsById[job.id] ?? null"
+                        :loading="Boolean(github.loadingJobLogsById[job.id])"
+                        :error="jobLogErrorById[job.id] ?? ''"
+                        @reload="loadJobLog(job.id, true)"
+                      />
+                    </CollapseDrawer>
                   </div>
                 </div>
               </div>
@@ -1744,11 +1787,32 @@ onBeforeUnmount(() => {
 
 .steps-list {
   border-top: 1px solid var(--glass-border-subtle);
-  padding: 6px 10px 8px 26px;
+  padding: 6px 10px 8px 16px;
   display: flex;
   flex-direction: column;
   gap: 2px;
   background: color-mix(in srgb, var(--bg-panel) 55%, transparent);
+}
+
+.step-item {
+  display: flex;
+  flex-direction: column;
+}
+
+.step-chevron {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), color 0.14s ease;
+}
+
+.step-chevron.open {
+  transform: rotate(90deg);
+  color: var(--accent-blue);
 }
 
 .step-row {
