@@ -184,3 +184,13 @@ export const gitPull = (workingDir: string) =>
 
 export const gitFetch = (workingDir: string) =>
   invokeTyped("git_fetch", { workingDir });
+
+/** 扫描当前仓库的版本声明文件、公告配置、最新标签与推荐 SemVer 版本号 */
+export const gitInspectReleasePrep = (workingDir: string) =>
+  invokeTyped("git_inspect_release_prep", { workingDir });
+
+/** 执行一键发版闭环：无损改版号、同步锁文件、写入公告、提交、打附注标签并可选推送 */
+export const gitExecuteRelease = (
+  workingDir: string,
+  request: import("../types").GitExecuteReleaseRequest,
+) => invokeTyped("git_execute_release", { workingDir, request });

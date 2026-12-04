@@ -1355,15 +1355,25 @@ fn build_release_changelog_context(
         .ok_or_else(|| "当前目录不是有效的 Git 仓库".to_string())?;
     let clean_target = validate_tag_arg(target_tag)?;
     let target_ref = format!("refs/tags/{}", clean_target);
-    if git::runner::run_git(&root, &["rev-parse", "--verify", "--quiet", &target_ref]).is_err() {
-        return Err(format!("本地未找到标签「{}」", clean_target));
-    }
+    // 若目标标签已存在则以该标签为终点（兼容已有标签发 Release）；
+    // 若尚未打标签（发版向导准备阶段），自动以 HEAD 为对比终点起草本版公告
+    let tag_exists =
+        git::runner::run_git(&root, &["rev-parse", "--verify", "--quiet", &target_ref]).is_ok();
+    let end_rev = if tag_exists {
+        clean_target.clone()
+    } else {
+        "HEAD".to_string()
+    };
 
     let resolved_prev = match previous_tag.map(str::trim).filter(|s| !s.is_empty()) {
         Some(prev) => Some(validate_tag_arg(prev)?),
         None => {
-            let parent_expr = format!("{}^", clean_target);
-            git::runner::run_git(&root, &["describe", "--tags", "--abbrev=0", &parent_expr])
+            let describe_base = if tag_exists {
+                format!("{}^", clean_target)
+            } else {
+                "HEAD".to_string()
+            };
+            git::runner::run_git(&root, &["describe", "--tags", "--abbrev=0", &describe_base])
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty() && s != &clean_target)
@@ -1371,8 +1381,8 @@ fn build_release_changelog_context(
     };
 
     let range = match resolved_prev {
-        Some(ref prev) => format!("{}..{}", prev, clean_target),
-        None => clean_target.clone(),
+        Some(ref prev) => format!("{}..{}", prev, end_rev),
+        None => end_rev.clone(),
     };
     let commits = git::runner::run_git(
         &root,
@@ -1388,8 +1398,7 @@ fn build_release_changelog_context(
     .unwrap_or_default();
 
     let stat = if let Some(ref prev) = resolved_prev {
-        git::runner::run_git(&root, &["diff", "--shortstat", prev, &clean_target])
-            .unwrap_or_default()
+        git::runner::run_git(&root, &["diff", "--shortstat", prev, &end_rev]).unwrap_or_default()
     } else {
         String::new()
     };

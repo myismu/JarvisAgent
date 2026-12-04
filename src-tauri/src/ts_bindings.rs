@@ -38,9 +38,11 @@ use crate::command::session::SessionThinkingSnapshot;
 use crate::command::tool::ToolMeta;
 use crate::core::git::{
     GitBranchItem, GitCommitDetail, GitCommitFile, GitCommitMessageDraft, GitDiffResponse,
-    GitFileChange, GitIdentity, GitIdentityScope, GitImageDiff, GitImageVersion, GitLogCommit,
-    GitLogResponse, GitMergeResult, GitMergeStatus, GitOpResult, GitRefsResponse, GitRepoSummary,
-    GitStashDetail, GitStashItem, GitStatusResponse,
+    GitExecuteReleaseRequest, GitExecuteReleaseResult, GitFileChange, GitIdentity,
+    GitIdentityScope, GitImageDiff, GitImageVersion, GitLogCommit, GitLogResponse, GitMergeResult,
+    GitMergeStatus, GitOpResult, GitRefsResponse, GitReleaseNotesTarget, GitReleasePrepSnapshot,
+    GitReleaseVersionTarget, GitRepoSummary, GitStashDetail, GitStashItem, GitStatusResponse,
+    ReleaseNotesMode, ReleaseVersionFileKind,
 };
 use crate::core::github::{
     AiPrReviewResult, AiReviewFinding, AiReviewSeverity, GitHubAccountProfile,
@@ -291,6 +293,13 @@ fn render_contracts_ts() -> String {
         GitStashDetail::decl(),
         GitCommitMessageDraft::decl(),
         GitOpResult::decl(),
+        ReleaseVersionFileKind::decl(),
+        GitReleaseVersionTarget::decl(),
+        ReleaseNotesMode::decl(),
+        GitReleaseNotesTarget::decl(),
+        GitReleasePrepSnapshot::decl(),
+        GitExecuteReleaseRequest::decl(),
+        GitExecuteReleaseResult::decl(),
         // GitHub 账号登录与一键发布契约（core/github/types.rs）
         GitHubEmailItem::decl(),
         GitHubAccountProfile::decl(),

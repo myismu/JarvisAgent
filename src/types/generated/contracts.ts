@@ -1700,6 +1700,140 @@ stagedOnly: boolean, };
 
 export type GitOpResult = { message: string, summary: GitRepoSummary, };
 
+export type ReleaseVersionFileKind = "package_json" | "tauri_conf" | "cargo_toml" | "pyproject_toml" | "maven_pom" | "gradle_properties" | "pubspec_yaml" | "custom";
+
+export type GitReleaseVersionTarget = {
+/**
+ * 相对仓库根目录路径（统一正斜杠，如 `src-tauri/Cargo.toml`）
+ */
+path: string,
+/**
+ * 文件技术栈类型
+ */
+kind: ReleaseVersionFileKind,
+/**
+ * 面向界面的技术栈简短标签（如 `Node` / `Tauri` / `Rust` / `Python` / `Maven` / `Gradle` / `Flutter` / `Custom`）
+ */
+label: string,
+/**
+ * 当前解析出的版本号文本（如 `0.17.1`）
+ */
+currentVersion: string,
+/**
+ * 是否默认勾选修改
+ */
+selectedByDefault: boolean,
+/**
+ * 若该文件为 Cargo.toml 且存在对应 Cargo.lock，附带同步锁文件相对路径
+ */
+lockfilePath?: string | null, };
+
+export type ReleaseNotesMode = "none" | "overwrite" | "prepend";
+
+export type GitReleaseNotesTarget = {
+/**
+ * 推荐写入的公告文件相对路径（如 `RELEASE_NOTES.md` 或 `CHANGELOG.md`）
+ */
+path: string,
+/**
+ * 推荐写入模式
+ */
+mode: ReleaseNotesMode,
+/**
+ * 仓库中该文件是否已存在
+ */
+exists: boolean, };
+
+export type GitReleasePrepSnapshot = { repoRoot: string, projectName: string, currentBranch: string, hasRemote: boolean, workingTreeDirty: boolean, dirtyFileCount: number, identityConfigured: boolean,
+/**
+ * 仓库最新 SemVer 标签（如 `v0.17.1`），无标签时为 None
+ */
+latestTag?: string | null,
+/**
+ * 推导出的当前版本号（不含前导 v，如 `0.17.1`）
+ */
+currentVersion?: string | null,
+/**
+ * 推荐的三个 SemVer 递增候选（补丁 / 次版本 / 主版本）
+ */
+nextPatch: string, nextMinor: string, nextMajor: string,
+/**
+ * 是否探测到监听 `v*` 标签的 GitHub Actions 自动发版流水线
+ */
+hasTagReleaseWorkflow: boolean,
+/**
+ * 是否存在项目级自定义规则 `.jarvis/release.json`
+ */
+hasCustomConfig: boolean,
+/**
+ * 探测到的全部版本声明文件
+ */
+versionTargets: Array<GitReleaseVersionTarget>,
+/**
+ * 推荐的本地公告文件配置
+ */
+notesTarget: GitReleaseNotesTarget, };
+
+export type GitExecuteReleaseRequest = {
+/**
+ * 目标版本号（不含前导 v，如 `0.17.2`）
+ */
+version: string,
+/**
+ * 目标标签名（默认 `v0.17.2`）
+ */
+tagName: string,
+/**
+ * 用户勾选需要修改的版本文件相对路径列表
+ */
+selectedVersionPaths: Array<string>,
+/**
+ * 本地公告写入模式（`none` / `overwrite` / `prepend`）
+ */
+notesMode: ReleaseNotesMode,
+/**
+ * 本地公告文件相对路径（`notes_mode != none` 时生效）
+ */
+notesPath: string,
+/**
+ * 公告正文内容（Markdown）
+ */
+notesContent: string,
+/**
+ * 发版提交信息（留空默认 `chore(release): <tag_name>`）
+ */
+commitMessage: string,
+/**
+ * 标签附注说明（留空默认 `Release <tag_name>`）
+ */
+tagMessage: string,
+/**
+ * 完成后是否推送当前分支与新标签到远程
+ */
+pushAfter: boolean, };
+
+export type GitExecuteReleaseResult = { version: string, tagName: string,
+/**
+ * 实际改写并纳入提交的文件相对路径列表（含自动同步的 Cargo.lock 与公告文件）
+ */
+updatedFiles: Array<string>,
+/**
+ * 新建的发版提交短哈希（未改动任何文件仅打标签时为 None）
+ */
+commitHash?: string | null,
+/**
+ * 是否已推送当前分支与新标签到远程
+ */
+pushed: boolean,
+/**
+ * 面向用户的一句话执行总结
+ */
+message: string,
+/**
+ * 刷新后的最新仓库摘要
+ */
+summary: GitRepoSummary, };
+
 export type GitHubEmailItem = {
 /**
  * 邮箱地址

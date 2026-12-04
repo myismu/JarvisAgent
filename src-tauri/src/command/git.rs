@@ -17,8 +17,9 @@
 use std::path::PathBuf;
 
 use crate::core::git::{
-    self, GitCommitDetail, GitCommitMessageDraft, GitDiffResponse, GitIdentity, GitIdentityScope,
-    GitLogResponse, GitMergeResult, GitOpResult, GitRefsResponse, GitRepoSummary, GitStashDetail,
+    self, GitCommitDetail, GitCommitMessageDraft, GitDiffResponse, GitExecuteReleaseRequest,
+    GitExecuteReleaseResult, GitIdentity, GitIdentityScope, GitLogResponse, GitMergeResult,
+    GitOpResult, GitRefsResponse, GitReleasePrepSnapshot, GitRepoSummary, GitStashDetail,
     GitStashItem, GitStatusResponse,
 };
 use crate::infra::types::error::CommandError;
@@ -361,4 +362,23 @@ pub async fn git_pull(working_dir: String) -> Result<GitOpResult, CommandError> 
 pub async fn git_fetch(working_dir: String) -> Result<GitOpResult, CommandError> {
     let dir = PathBuf::from(working_dir);
     run_blocking(move || git::fetch(&dir)).await
+}
+
+/// 扫描当前仓库的版本声明文件、公告配置、最新标签与推荐版本号（一键发版向导前置探测）
+#[tauri::command]
+pub async fn git_inspect_release_prep(
+    working_dir: String,
+) -> Result<GitReleasePrepSnapshot, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::inspect_release_prep(&dir)).await
+}
+
+/// 执行一键发版闭环：无损改版号、同步 Cargo.lock、写入公告、提交、打附注标签并可选推送
+#[tauri::command]
+pub async fn git_execute_release(
+    working_dir: String,
+    request: GitExecuteReleaseRequest,
+) -> Result<GitExecuteReleaseResult, CommandError> {
+    let dir = PathBuf::from(working_dir);
+    run_blocking(move || git::execute_release(&dir, request)).await
 }

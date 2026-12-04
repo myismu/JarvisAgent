@@ -332,6 +332,8 @@ pub fn run() {
             command::git::git_push,
             command::git::git_pull,
             command::git::git_fetch,
+            command::git::git_inspect_release_prep,
+            command::git::git_execute_release,
             command::github::github_get_auth_state,
             command::github::github_set_client_id,
             command::github::github_start_device_login,

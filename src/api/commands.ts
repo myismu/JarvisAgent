@@ -36,6 +36,9 @@ import type {
   CustomWindowState,
   GitCommitDetail,
   GitCommitMessageDraft,
+  GitExecuteReleaseRequest,
+  GitExecuteReleaseResult,
+  GitReleasePrepSnapshot,
   GitDiffResponse,
   GitHubAuthState,
   GitHubCloneTask,
@@ -645,6 +648,14 @@ export interface CommandMap {
   git_push: { args: { workingDir: string }; result: GitOpResult };
   git_pull: { args: { workingDir: string }; result: GitOpResult };
   git_fetch: { args: { workingDir: string }; result: GitOpResult };
+  git_inspect_release_prep: {
+    args: { workingDir: string };
+    result: GitReleasePrepSnapshot;
+  };
+  git_execute_release: {
+    args: { workingDir: string; request: GitExecuteReleaseRequest };
+    result: GitExecuteReleaseResult;
+  };
 
   // === GitHub 账号认证、仓库发布与克隆 ===
   github_get_auth_state: { args: undefined; result: GitHubAuthState };

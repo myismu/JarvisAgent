@@ -31,6 +31,7 @@ import GitIdentityModal from './GitIdentityModal.vue';
 import GitIssuesTab from './GitIssuesTab.vue';
 import GitLogTab from './GitLogTab.vue';
 import GitPublishModal from './GitPublishModal.vue';
+import GitReleasePrepModal from './GitReleasePrepModal.vue';
 import GitReviewTab from './GitReviewTab.vue';
 import type { GitHubPrSummary, ProjectMeta } from '../../types';
 
@@ -48,6 +49,7 @@ const showInitGitConfirm = ref(false);
 const showPublishModal = ref(false);
 const showCreatePrModal = ref(false);
 const showActionsModal = ref(false);
+const showReleasePrepModal = ref(false);
 const reviewInitialPr = ref<{ owner: string; repo: string; number: number } | null>(null);
 /** 已注册的本地项目列表，用于 Git 工作台页头直接跨项目切换仓库 */
 const projects = ref<ProjectMeta[]>([]);
@@ -449,6 +451,11 @@ function openIdentityFromMenu() {
   git.openIdentityModal('manage');
 }
 
+function openReleasePrepFromMenu() {
+  moreMenuOpen.value = false;
+  showReleasePrepModal.value = true;
+}
+
 async function confirmPush() {
   try {
     const res = await git.push();
@@ -843,6 +850,19 @@ async function confirmAbortMerge() {
 
               <div class="picker-menu-head">{{ t('git.moreSectionRepo') }}</div>
               <button
+                v-if="!git.summary?.isUnborn"
+                type="button"
+                class="more-menu-item"
+                role="menuitem"
+                :disabled="!!git.busyAction"
+                @click="openReleasePrepFromMenu"
+              >
+                <span class="more-item-main">
+                  <span class="more-item-label">{{ t('git.menuReleasePrepTitle') }}</span>
+                  <span class="more-item-sub">{{ t('git.menuReleasePrepSub') }}</span>
+                </span>
+              </button>
+              <button
                 type="button"
                 class="more-menu-item"
                 role="menuitem"
@@ -910,7 +930,11 @@ async function confirmAbortMerge() {
 
     <div v-else class="git-view-body">
       <GitChangesTab v-if="activeTab === 'changes'" />
-      <GitLogTab v-else-if="activeTab === 'log'" @go-changes="activeTab = 'changes'" />
+      <GitLogTab
+        v-else-if="activeTab === 'log'"
+        @go-changes="activeTab = 'changes'"
+        @open-release-prep="showReleasePrepModal = true"
+      />
       <GitReviewTab v-else-if="activeTab === 'review'" :initial-pr="reviewInitialPr" />
       <GitIssuesTab v-else />
     </div>
@@ -959,6 +983,11 @@ async function confirmAbortMerge() {
       @created="handlePrCreated"
     />
     <GitActionsModal :open="showActionsModal" @close="showActionsModal = false" />
+    <GitReleasePrepModal
+      :open="showReleasePrepModal"
+      @close="showReleasePrepModal = false"
+      @open-actions="showActionsModal = true"
+    />
   </div>
 </template>
 

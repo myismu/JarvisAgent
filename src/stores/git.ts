@@ -25,10 +25,12 @@ import {
   gitDeleteBranch,
   gitDeleteTag,
   gitDiscardFile,
+  gitExecuteRelease,
   gitFetch,
   gitGenerateCommitMessage,
   gitGetIdentity,
   gitInitRepo,
+  gitInspectReleasePrep,
   gitLog,
   gitMergeBranch,
   gitPull,
@@ -58,12 +60,15 @@ import type {
   GitCommitDetail,
   GitCommitMessageDraft,
   GitDiffResponse,
+  GitExecuteReleaseRequest,
+  GitExecuteReleaseResult,
   GitFileChange,
   GitIdentity,
   GitIdentityScope,
   GitLogCommit,
   GitMergeResult,
   GitOpResult,
+  GitReleasePrepSnapshot,
   GitRefsResponse,
   GitRepoSummary,
   GitStashDetail,
@@ -592,6 +597,34 @@ export const useGitStore = defineStore("git", () => {
   const pull = () => runWriteOp("pull", (dir) => gitPull(dir), true);
   const fetch = () => runWriteOp("fetch", (dir) => gitFetch(dir), true);
 
+  /** 扫描当前仓库的版本清单文件、公告配置与推荐发版版本号 */
+  async function inspectReleasePrep(): Promise<GitReleasePrepSnapshot> {
+    const dir = workingDir.value;
+    if (!dir) {
+      throw new Error("未绑定项目目录");
+    }
+    return gitInspectReleasePrep(dir);
+  }
+
+  /** 执行一键发版闭环并刷新仓库状态、标签与提交历史 */
+  async function executeRelease(request: GitExecuteReleaseRequest): Promise<GitExecuteReleaseResult> {
+    const dir = workingDir.value;
+    if (!dir) {
+      throw new Error("未绑定项目目录");
+    }
+    busyAction.value = "executeRelease";
+    try {
+      const res = await gitExecuteRelease(dir, request);
+      if (workingDir.value === dir) {
+        summary.value = res.summary.isRepo ? res.summary : null;
+        await refreshAll();
+      }
+      return res;
+    } finally {
+      busyAction.value = null;
+    }
+  }
+
   return {
     workingDir,
     workingDirLabel,
@@ -662,5 +695,7 @@ export const useGitStore = defineStore("git", () => {
     push,
     pull,
     fetch,
+    inspectReleasePrep,
+    executeRelease,
   };
 });

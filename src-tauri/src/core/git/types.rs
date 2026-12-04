@@ -363,3 +363,141 @@ pub struct GitCommitMessageDraft {
     /// 是否仅基于暂存区变更生成（false 表示基于工作区全部未提交改动）
     pub staged_only: bool,
 }
+
+/// 版本声明文件技术栈类型
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename_all = "snake_case")]
+pub enum ReleaseVersionFileKind {
+    PackageJson,
+    TauriConf,
+    CargoToml,
+    PyprojectToml,
+    MavenPom,
+    GradleProperties,
+    PubspecYaml,
+    Custom,
+}
+
+/// 探测到的单个版本声明文件目标
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitReleaseVersionTarget {
+    /// 相对仓库根目录路径（统一正斜杠，如 `src-tauri/Cargo.toml`）
+    pub path: String,
+    /// 文件技术栈类型
+    pub kind: ReleaseVersionFileKind,
+    /// 面向界面的技术栈简短标签（如 `Node` / `Tauri` / `Rust` / `Python` / `Maven` / `Gradle` / `Flutter` / `Custom`）
+    pub label: String,
+    /// 当前解析出的版本号文本（如 `0.17.1`）
+    pub current_version: String,
+    /// 是否默认勾选修改
+    pub selected_by_default: bool,
+    /// 若该文件为 Cargo.toml 且存在对应 Cargo.lock，附带同步锁文件相对路径
+    #[ts(optional = nullable)]
+    pub lockfile_path: Option<String>,
+}
+
+/// 本地发版公告文件写入模式
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename_all = "snake_case")]
+pub enum ReleaseNotesMode {
+    /// 不修改本地公告文件
+    None,
+    /// 覆盖写入单版公告文件（如 `RELEASE_NOTES.md`，适合 CI Release 读取）
+    Overwrite,
+    /// 在历史变更日志顶部插入新版本章节（如 `CHANGELOG.md`）
+    Prepend,
+}
+
+/// 探测到的本地公告文件配置建议
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitReleaseNotesTarget {
+    /// 推荐写入的公告文件相对路径（如 `RELEASE_NOTES.md` 或 `CHANGELOG.md`）
+    pub path: String,
+    /// 推荐写入模式
+    pub mode: ReleaseNotesMode,
+    /// 仓库中该文件是否已存在
+    pub exists: bool,
+}
+
+/// 一键发版向导前置探测快照（只读扫描当前仓库）
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitReleasePrepSnapshot {
+    pub repo_root: String,
+    pub project_name: String,
+    pub current_branch: String,
+    pub has_remote: bool,
+    pub working_tree_dirty: bool,
+    pub dirty_file_count: u32,
+    pub identity_configured: bool,
+    /// 仓库最新 SemVer 标签（如 `v0.17.1`），无标签时为 None
+    #[ts(optional = nullable)]
+    pub latest_tag: Option<String>,
+    /// 推导出的当前版本号（不含前导 v，如 `0.17.1`）
+    #[ts(optional = nullable)]
+    pub current_version: Option<String>,
+    /// 推荐的三个 SemVer 递增候选（补丁 / 次版本 / 主版本）
+    pub next_patch: String,
+    pub next_minor: String,
+    pub next_major: String,
+    /// 是否探测到监听 `v*` 标签的 GitHub Actions 自动发版流水线
+    pub has_tag_release_workflow: bool,
+    /// 是否存在项目级自定义规则 `.jarvis/release.json`
+    pub has_custom_config: bool,
+    /// 探测到的全部版本声明文件
+    pub version_targets: Vec<GitReleaseVersionTarget>,
+    /// 推荐的本地公告文件配置
+    pub notes_target: GitReleaseNotesTarget,
+}
+
+/// 一键发版执行入参
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitExecuteReleaseRequest {
+    /// 目标版本号（不含前导 v，如 `0.17.2`）
+    pub version: String,
+    /// 目标标签名（默认 `v0.17.2`）
+    pub tag_name: String,
+    /// 用户勾选需要修改的版本文件相对路径列表
+    pub selected_version_paths: Vec<String>,
+    /// 本地公告写入模式（`none` / `overwrite` / `prepend`）
+    pub notes_mode: ReleaseNotesMode,
+    /// 本地公告文件相对路径（`notes_mode != none` 时生效）
+    pub notes_path: String,
+    /// 公告正文内容（Markdown）
+    pub notes_content: String,
+    /// 发版提交信息（留空默认 `chore(release): <tag_name>`）
+    pub commit_message: String,
+    /// 标签附注说明（留空默认 `Release <tag_name>`）
+    pub tag_message: String,
+    /// 完成后是否推送当前分支与新标签到远程
+    pub push_after: bool,
+}
+
+/// 一键发版执行回执
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct GitExecuteReleaseResult {
+    pub version: String,
+    pub tag_name: String,
+    /// 实际改写并纳入提交的文件相对路径列表（含自动同步的 Cargo.lock 与公告文件）
+    pub updated_files: Vec<String>,
+    /// 新建的发版提交短哈希（未改动任何文件仅打标签时为 None）
+    #[ts(optional = nullable)]
+    pub commit_hash: Option<String>,
+    /// 是否已推送当前分支与新标签到远程
+    pub pushed: bool,
+    /// 面向用户的一句话执行总结
+    pub message: String,
+    /// 刷新后的最新仓库摘要
+    pub summary: GitRepoSummary,
+}

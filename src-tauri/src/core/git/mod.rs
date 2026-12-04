@@ -17,6 +17,7 @@ pub mod identity;
 pub mod log;
 pub mod media;
 pub mod ops;
+pub mod release;
 pub mod runner;
 pub mod stash;
 pub mod status;
@@ -33,15 +34,18 @@ pub use ops::{
     discard_file, fetch, init_repo, merge_branch, pull, push, push_tag, rename_branch,
     rename_initial_branch, stage_all, stage_files, unstage_all, unstage_files,
 };
+pub use release::{execute_release, inspect_release_prep};
 pub use stash::{
     apply_stash, drop_stash, get_stash_detail, get_stash_file_diff, list_stashes, push_stash,
 };
 pub use status::{get_repo_summary, get_status, get_status_paged, get_working_diff};
 pub use types::{
     GitBranchItem, GitCommitDetail, GitCommitFile, GitCommitMessageDraft, GitDiffResponse,
-    GitFileChange, GitIdentity, GitIdentityScope, GitImageDiff, GitImageVersion, GitLogCommit,
-    GitLogResponse, GitMergeResult, GitMergeStatus, GitOpResult, GitRefsResponse, GitRepoSummary,
-    GitStashDetail, GitStashItem, GitStatusResponse,
+    GitExecuteReleaseRequest, GitExecuteReleaseResult, GitFileChange, GitIdentity,
+    GitIdentityScope, GitImageDiff, GitImageVersion, GitLogCommit, GitLogResponse, GitMergeResult,
+    GitMergeStatus, GitOpResult, GitRefsResponse, GitReleaseNotesTarget, GitReleasePrepSnapshot,
+    GitReleaseVersionTarget, GitRepoSummary, GitStashDetail, GitStashItem, GitStatusResponse,
+    ReleaseNotesMode, ReleaseVersionFileKind,
 };
 
 #[cfg(test)]
