@@ -45,9 +45,10 @@ pub use sessions::{
     ensure_session_exists, get_last_active_session_id, get_session_meta, get_session_runtime_prefs,
     hard_delete_session, list_deleted_sessions, list_sessions, purge_sessions, rename_session,
     reset_non_manual_title, restore_project, restore_session, restore_sessions,
-    set_last_active_session_id, update_session_agent_audience, update_session_approval_mode,
-    update_session_max_context_tokens, update_session_profile, update_session_thinking_effort,
-    update_session_thinking_mode, update_session_work_mode, upsert_session, SessionRuntimePrefs,
+    set_last_active_session_id, set_session_pinned, update_session_agent_audience,
+    update_session_approval_mode, update_session_max_context_tokens, update_session_profile,
+    update_session_thinking_effort, update_session_thinking_mode, update_session_work_mode,
+    upsert_session, SessionRuntimePrefs,
 };
 #[allow(deprecated)]
 pub use usage::{
@@ -79,6 +80,6 @@ use messages::{
 use projects::{list_projects_in, PROJECT_META_COLUMNS};
 #[cfg(test)]
 use sessions::{
-    archive_project_in, count_deleted_sessions_in, list_deleted_sessions_in, purge_sessions_in,
-    restore_sessions_in, SESSION_META_COLUMNS,
+    archive_project_in, count_deleted_sessions_in, list_deleted_sessions_in, list_sessions_in,
+    purge_sessions_in, restore_sessions_in, set_session_pinned_in, SESSION_META_COLUMNS,
 };

@@ -28,6 +28,8 @@ export const getSessionMeta = (id: string) => invokeTyped("get_session_meta", { 
 export const deleteSession = (id: string) => invokeTyped("delete_session", { id });
 export const renameSession = (id: string, title: string) =>
   invokeTyped("rename_session", { id, title });
+export const setSessionPinned = (id: string, pinned: boolean) =>
+  invokeTyped("set_session_pinned", { id, pinned });
 export const restoreSession = (id: string) => invokeTyped("restore_session", { id });
 export const purgeSession = (id: string) => invokeTyped("purge_session", { id });
 export const restoreSessions = (ids: string[]) => invokeTyped("restore_sessions", { ids });

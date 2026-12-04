@@ -56,7 +56,14 @@ deletedAt?: number | null,
  * 归档页要回答「这条会话原本属于哪个项目」——项目归档后已不在项目列表里，
  * 前端拿不到名字就没法分组展示。无项目（独立会话）时为 `None`。
  */
-projectName?: string, };
+projectName?: string,
+/**
+ * 固定/置顶时间（**毫秒**，Unix epoch）。`None` = 未固定。
+ *
+ * 固定后的项目会话置顶在所属项目顶部，独立会话置顶在独立会话顶部；
+ * 归档时自动清除，恢复后不再抢占置顶位。
+ */
+pinnedAt?: number | null, };
 
 export type BatchOpFailure = { id: string,
 /**
@@ -240,7 +247,19 @@ thinkingEffort?: string | null, };
 
 export type ModelProfile = { id: string, name: string, config: AgentConfig, };
 
-export type AppConfig = { activeProfileId: string, globalProfileId: string, profiles: Array<ModelProfile>, };
+export type AppConfig = {
+/**
+ * 当前激活的模型预设 ID（新对话默认沿用该预设，不再存在独立的全局默认开关）
+ */
+activeProfileId: string,
+/**
+ * 最近一次激活对话的思考强度覆盖（None 表示跟随预设默认或模型注册表默认）
+ */
+activeThinkingEffort?: string | null,
+/**
+ * 最近一次激活对话的最大上下文窗口覆盖（None 表示跟随模型注册表最高档）
+ */
+activeContextWindow?: number | null, profiles: Array<ModelProfile>, };
 
 export type ImageCompressConfig = { maxWidth: number, maxHeight: number, quality: number, };
 

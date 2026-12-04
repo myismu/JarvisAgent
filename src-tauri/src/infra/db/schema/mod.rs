@@ -26,7 +26,7 @@ use migrations_v16_v29::{
     migrate_v27_project_archive, migrate_v28_request_usage,
     migrate_v29_checkpoint_links_message_id, migrate_v30_add_session_context_window,
     migrate_v31_add_session_thinking_effort, migrate_v32_multi_branch_conversation,
-    migrate_v33_session_todo_groups,
+    migrate_v33_session_todo_groups, migrate_v34_add_session_pinned_at,
 };
 use migrations_v1_v15::{
     migrate_v10_add_projects, migrate_v11_add_session_thinking_mode,
@@ -41,7 +41,7 @@ use migrations_v1_v15::{
 /// 3. 把新结构同步进 `init_schema` 末尾的建表 DDL（新库不跑迁移，DDL 就是它的全部结构）。
 ///
 /// 三者缺一，新库与升级库的结构就会分叉。
-pub const SCHEMA_VERSION: i64 = 33;
+pub const SCHEMA_VERSION: i64 = 34;
 
 pub fn init_schema(conn: &Connection) -> Result<(), String> {
     // 获取当前 schema 版本。
@@ -205,6 +205,9 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
         if current_version < 33 {
             migrate_v33_session_todo_groups(conn).map_err(|e| format!("v33 迁移失败: {}", e))?;
         }
+        if current_version < 34 {
+            migrate_v34_add_session_pinned_at(conn).map_err(|e| format!("v34 迁移失败: {}", e))?;
+        }
     }
 
     conn.execute_batch(
@@ -247,6 +250,8 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
             thinking_effort_override TEXT,
             -- v32：当前会话所处的活跃分支名称，与快照树当前分支保持一致
             current_branch TEXT NOT NULL DEFAULT 'main',
+            -- v34：固定/置顶时间戳（毫秒），NULL 表示未固定
+            pinned_at INTEGER,
             FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE SET NULL
         );
 

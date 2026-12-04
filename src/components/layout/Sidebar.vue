@@ -2,13 +2,15 @@
 # Sidebar.vue — 应用侧边栏与会话列表
 
 展示项目/会话分组导航、状态灯、归档计数与行内重命名交互；业务逻辑已下沉至 `useSessionSidebar`。
-项目行悬停仅保留高频「+ 新建对话」与「··· 更多操作」（支持右键呼出），其余低频与危险操作统一收口至 Teleport 定位浮层菜单。
+项目行悬停保留「+ 新建对话」与「··· 更多操作」；会话行收敛为高度恒定的单行卡片，悬停展示
+「固定」「归档」「··· 更多操作」（支持右键呼出），并将对话信息、重命名与彻底删除统一收口至
+Teleport 定位浮层菜单与独立弹窗。
 
 ## Key Exports
 - `Sidebar`: 左侧导航与会话管理组件
 
 ## Dependencies
-- Internal: `@/composables/sidebar/useSessionSidebar`, `@/components/common/ConfirmModal`, `@/components/git/GitHubCloneModal`
+- Internal: `@/composables/sidebar/useSessionSidebar`, `@/components/common/ConfirmModal`, `@/components/layout/SessionInfoModal`, `@/components/git/GitHubCloneModal`
 -->
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
@@ -20,6 +22,7 @@ import ConfirmModal from '../common/ConfirmModal.vue';
 import CollapseDrawer from '../common/CollapseDrawer.vue';
 import StatusIndicator from '../common/StatusIndicator.vue';
 import GitHubCloneModal from '../git/GitHubCloneModal.vue';
+import SessionInfoModal from './SessionInfoModal.vue';
 import SidebarMemoryMenu from './SidebarMemoryMenu.vue';
 
 const props = defineProps<{
@@ -52,9 +55,12 @@ const {
   sessionLightStates,
   pendingCloseProject,
   closingProject,
+  pendingPurgeSession,
+  purgingSession,
+  inspectingSession,
+  inspectingProfileName,
   toggleProject,
-  formatSessionTime,
-  formatSessionTokens,
+  isSessionPinned,
   openArchive,
   openExtensions,
   openProjectGit,
@@ -75,6 +81,12 @@ const {
   confirmCloseProject,
   switchToSession,
   deleteSession,
+  togglePinSession,
+  requestPurgeSession,
+  cancelPurgeSession,
+  confirmPurgeSession,
+  openSessionInfo,
+  closeSessionInfo,
 } = useSessionSidebar();
 
 /** 项目行「···」上下文浮动菜单状态（经 Teleport 渲染到 body，避免被侧栏滚动与双层吸顶裁切） */
@@ -86,11 +98,21 @@ interface ProjectMenuState {
   triggerEl: HTMLElement | null;
 }
 
-const PROJECT_MENU_WIDTH = 172;
-const PROJECT_MENU_ESTIMATED_HEIGHT = 122;
+/** 会话行「···」上下文浮动菜单状态 */
+interface SessionMenuState {
+  session: SessionMeta;
+  top: number;
+  left: number;
+  triggerEl: HTMLElement | null;
+}
+
+const CONTEXT_MENU_WIDTH = 172;
+const CONTEXT_MENU_ESTIMATED_HEIGHT = 122;
 
 const activeProjectMenu = ref<ProjectMenuState | null>(null);
 const projectMenuEl = ref<HTMLElement | null>(null);
+const activeSessionMenu = ref<SessionMenuState | null>(null);
+const sessionMenuEl = ref<HTMLElement | null>(null);
 /** v-for 内的项目/会话重命名输入框引用，进入编辑态后自动聚焦并全选方便直接改名或 Esc 取消 */
 const projectRenameInputRef = ref<HTMLInputElement | HTMLInputElement[] | null>(null);
 const sessionRenameInputRef = ref<HTMLInputElement | HTMLInputElement[] | null>(null);
@@ -99,8 +121,21 @@ function isProjectMenuOpen(projectId: string): boolean {
   return activeProjectMenu.value?.project.id === projectId;
 }
 
+function isSessionMenuOpen(sessionId: string): boolean {
+  return activeSessionMenu.value?.session.id === sessionId;
+}
+
 function closeProjectMenu() {
   activeProjectMenu.value = null;
+}
+
+function closeSessionMenu() {
+  activeSessionMenu.value = null;
+}
+
+function closeAllMenus() {
+  closeProjectMenu();
+  closeSessionMenu();
 }
 
 /** 计算浮层菜单在视口内的安全固定坐标，靠近右缘或底缘时自动钳位/向上翻转 */
@@ -111,10 +146,10 @@ function computeMenuCoords(
 ): { top: number; left: number } {
   const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280;
   const viewportH = typeof window !== 'undefined' ? window.innerHeight : 800;
-  const left = Math.max(8, Math.min(rawLeft, viewportW - PROJECT_MENU_WIDTH - 8));
-  const openAbove = belowTop + PROJECT_MENU_ESTIMATED_HEIGHT > viewportH - 8;
+  const left = Math.max(8, Math.min(rawLeft, viewportW - CONTEXT_MENU_WIDTH - 8));
+  const openAbove = belowTop + CONTEXT_MENU_ESTIMATED_HEIGHT > viewportH - 8;
   const top = openAbove
-    ? Math.max(8, aboveAnchorTop - PROJECT_MENU_ESTIMATED_HEIGHT - 4)
+    ? Math.max(8, aboveAnchorTop - CONTEXT_MENU_ESTIMATED_HEIGHT - 4)
     : Math.max(8, belowTop);
   return { top, left };
 }
@@ -122,6 +157,7 @@ function computeMenuCoords(
 /** 点击项目行右侧「···」按钮切换浮层菜单 */
 function toggleProjectMenu(project: ProjectMeta, event: MouseEvent) {
   event.stopPropagation();
+  closeSessionMenu();
   if (isProjectMenuOpen(project.id)) {
     closeProjectMenu();
     return;
@@ -130,7 +166,7 @@ function toggleProjectMenu(project: ProjectMeta, event: MouseEvent) {
   if (!trigger) return;
   const rect = trigger.getBoundingClientRect();
   const { top, left } = computeMenuCoords(
-    rect.right - PROJECT_MENU_WIDTH,
+    rect.right - CONTEXT_MENU_WIDTH,
     rect.bottom + 4,
     rect.top,
   );
@@ -140,8 +176,36 @@ function toggleProjectMenu(project: ProjectMeta, event: MouseEvent) {
 /** 右键点击项目行时在鼠标位置直接呼出同一个浮层菜单 */
 function openProjectMenuAtCursor(project: ProjectMeta, event: MouseEvent) {
   if (editingProjectId.value === project.id) return;
+  closeSessionMenu();
   const { top, left } = computeMenuCoords(event.clientX + 2, event.clientY + 2, event.clientY);
   activeProjectMenu.value = { project, top, left, triggerEl: null };
+}
+
+/** 点击会话行右侧「···」按钮切换会话上下文菜单 */
+function toggleSessionMenu(session: SessionMeta, event: MouseEvent) {
+  event.stopPropagation();
+  closeProjectMenu();
+  if (isSessionMenuOpen(session.id)) {
+    closeSessionMenu();
+    return;
+  }
+  const trigger = event.currentTarget as HTMLElement | null;
+  if (!trigger) return;
+  const rect = trigger.getBoundingClientRect();
+  const { top, left } = computeMenuCoords(
+    rect.right - CONTEXT_MENU_WIDTH,
+    rect.bottom + 4,
+    rect.top,
+  );
+  activeSessionMenu.value = { session, top, left, triggerEl: trigger };
+}
+
+/** 右键点击会话行时在鼠标位置呼出会话上下文菜单 */
+function openSessionMenuAtCursor(session: SessionMeta, event: MouseEvent) {
+  if (editingSessionId.value === session.id) return;
+  closeProjectMenu();
+  const { top, left } = computeMenuCoords(event.clientX + 2, event.clientY + 2, event.clientY);
+  activeSessionMenu.value = { session, top, left, triggerEl: null };
 }
 
 async function focusInputRef(targetRef: typeof projectRenameInputRef) {
@@ -154,9 +218,26 @@ async function focusInputRef(targetRef: typeof projectRenameInputRef) {
   }
 }
 
-function handleStartRenameSession(session: SessionMeta, event: Event) {
-  startRenameSession(session, event);
+function triggerSessionMenuInfo() {
+  const target = activeSessionMenu.value?.session;
+  closeSessionMenu();
+  if (!target) return;
+  void openSessionInfo(target);
+}
+
+function triggerSessionMenuRename() {
+  const target = activeSessionMenu.value?.session;
+  closeSessionMenu();
+  if (!target) return;
+  startRenameSession(target);
   void focusInputRef(sessionRenameInputRef);
+}
+
+function triggerSessionMenuPurge() {
+  const target = activeSessionMenu.value?.session;
+  closeSessionMenu();
+  if (!target) return;
+  requestPurgeSession(target);
 }
 
 function triggerMenuOpenGit() {
@@ -182,38 +263,44 @@ function triggerMenuCloseProject() {
 }
 
 function handleDocumentPointerDown(event: MouseEvent) {
-  const menu = activeProjectMenu.value;
-  if (!menu) return;
   const target = event.target as Node;
-  if (projectMenuEl.value?.contains(target)) return;
-  // 点在当前触发按钮上时交由按钮自身 click 切换关闭，避免 mousedown 关完又被 click 立刻打开
-  if (menu.triggerEl?.contains(target)) return;
-  closeProjectMenu();
+  const projMenu = activeProjectMenu.value;
+  if (projMenu) {
+    const insideProj =
+      projectMenuEl.value?.contains(target) || projMenu.triggerEl?.contains(target);
+    if (!insideProj) closeProjectMenu();
+  }
+  const sessMenu = activeSessionMenu.value;
+  if (sessMenu) {
+    const insideSess =
+      sessionMenuEl.value?.contains(target) || sessMenu.triggerEl?.contains(target);
+    if (!insideSess) closeSessionMenu();
+  }
 }
 
 function handleDocumentKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && activeProjectMenu.value) {
-    closeProjectMenu();
+  if (event.key === 'Escape' && (activeProjectMenu.value || activeSessionMenu.value)) {
+    closeAllMenus();
   }
 }
 
 watch(
   () => props.collapsed,
   (isCollapsed) => {
-    if (isCollapsed) closeProjectMenu();
+    if (isCollapsed) closeAllMenus();
   },
 );
 
 onMounted(() => {
   window.addEventListener('mousedown', handleDocumentPointerDown);
   window.addEventListener('keydown', handleDocumentKeydown);
-  window.addEventListener('resize', closeProjectMenu);
+  window.addEventListener('resize', closeAllMenus);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener('mousedown', handleDocumentPointerDown);
   window.removeEventListener('keydown', handleDocumentKeydown);
-  window.removeEventListener('resize', closeProjectMenu);
+  window.removeEventListener('resize', closeAllMenus);
 });
 
 defineExpose({
@@ -284,7 +371,7 @@ defineExpose({
       </div>
 
       <!-- 2. 中间独立滚动区：支持一级分区眉标与二级展开项目行双层吸顶 -->
-      <div class="sidebar-main" @scroll.passive="closeProjectMenu">
+      <div class="sidebar-main" @scroll.passive="closeAllMenus">
       <div class="sidebar-section">
         <div v-if="sessions.length === 0 && projects.length === 0" class="session-empty-state">
           {{ t('sidebar.noSessions') }}
@@ -381,53 +468,96 @@ defineExpose({
                 <ul v-if="!collapsedProjects.has(group.project.id)" class="session-list project-session-list">
                   <li
                     v-for="session in group.sessions"
-                  :key="session.id"
-                  :class="['session-item', { active: appView.isChatView && session.id === sessionStore.activeSessionId }]"
-                  @click="editingSessionId !== session.id && switchToSession(session.id)"
-                >
-                  <div class="session-main-row">
-                    <StatusIndicator
-                      v-if="sessionLightStates[session.id]"
-                      class="session-state-indicator"
-                      :state="sessionLightStates[session.id]"
-                      :size="12"
-                    />
-                    <input
-                      v-if="editingSessionId === session.id"
-                      ref="sessionRenameInputRef"
-                      v-model="editingTitle"
-                      class="session-title-input"
-                      maxlength="30"
-                      @click.stop
-                      @keydown.enter.prevent="submitRenameSession(session.id)"
-                      @keydown.esc.prevent="cancelRenameSession"
-                      @blur="submitRenameSession(session.id)"
-                    />
-                    <span v-else class="session-title">{{ session.title }}</span>
-                                    <button class="rename-btn" @click="handleStartRenameSession(session, $event)" :title="t('sidebar.rename')">
-                      <svg viewBox="0 0 24 24" width="11" height="11" stroke="currentColor" stroke-width="2" fill="none">
-                        <path d="M12 20h9"></path>
-                        <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z"></path>
+                    :key="session.id"
+                    :class="[
+                      'session-item',
+                      {
+                        active: appView.isChatView && session.id === sessionStore.activeSessionId,
+                        'is-pinned': isSessionPinned(session),
+                        'is-menu-open': isSessionMenuOpen(session.id),
+                        'is-editing': editingSessionId === session.id,
+                      },
+                    ]"
+                    @click="editingSessionId !== session.id && switchToSession(session.id)"
+                    @contextmenu.prevent="openSessionMenuAtCursor(session, $event)"
+                  >
+                    <div class="session-main-row">
+                      <StatusIndicator
+                        v-if="sessionLightStates[session.id]"
+                        class="session-state-indicator"
+                        :state="sessionLightStates[session.id]"
+                        :size="12"
+                      />
+                      <svg
+                        v-if="isSessionPinned(session) && editingSessionId !== session.id"
+                        class="session-pin-badge"
+                        viewBox="0 0 24 24"
+                        width="10"
+                        height="10"
+                        fill="currentColor"
+                        aria-hidden="true"
+                      >
+                        <path d="M16 3l5 5-2 2-2.2-.6-3.4 3.4.6 3.7-1.5 1.5-3.8-3.8-4.7 4.7-1.4-1.4 4.7-4.7-3.8-3.8 1.5-1.5 3.7.6 3.4-3.4L14 5l2-2z"></path>
                       </svg>
-                    </button>
-                    <button
-                      class="delete-btn"
-                      @click="deleteSession(session, $event)"
-                      :title="t('sidebar.delete')"
-                    >
-                      <svg viewBox="0 0 24 24" width="11" height="11" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round">
-                        <rect width="20" height="5" x="2" y="3" rx="1"></rect>
-                        <path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"></path>
-                        <path d="M10 12h4"></path>
-                      </svg>
-                    </button>
-                  </div>
-                  <div class="session-meta-row">
-                    <span>{{ formatSessionTime(session.updatedAt) }}</span>
-                    <span v-if="formatSessionTokens(session)" class="session-tokens">{{ formatSessionTokens(session) }}</span>
-                  </div>
-                </li>
-              </ul>
+                      <input
+                        v-if="editingSessionId === session.id"
+                        ref="sessionRenameInputRef"
+                        v-model="editingTitle"
+                        class="session-title-input"
+                        maxlength="30"
+                        @click.stop
+                        @keydown.enter.prevent="submitRenameSession(session.id)"
+                        @keydown.esc.prevent="cancelRenameSession"
+                        @blur="submitRenameSession(session.id)"
+                      />
+                      <span v-else class="session-title" :title="session.title">{{ session.title }}</span>
+                      <div v-if="editingSessionId !== session.id" class="session-actions">
+                        <button
+                          type="button"
+                          class="session-action-btn session-pin-btn"
+                          :class="{ pinned: isSessionPinned(session) }"
+                          :title="isSessionPinned(session) ? t('sidebar.unpin') : t('sidebar.pin')"
+                          :aria-label="isSessionPinned(session) ? t('sidebar.unpin') : t('sidebar.pin')"
+                          @click="togglePinSession(session, $event)"
+                        >
+                          <svg viewBox="0 0 24 24" width="12" height="12" :fill="isSessionPinned(session) ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <line x1="12" y1="17" x2="12" y2="22"></line>
+                            <path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"></path>
+                          </svg>
+                        </button>
+                        <button
+                          type="button"
+                          class="session-action-btn session-archive-btn"
+                          :title="t('sidebar.delete')"
+                          :aria-label="t('sidebar.delete')"
+                          @click="deleteSession(session, $event)"
+                        >
+                          <svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <rect width="20" height="5" x="2" y="3" rx="1"></rect>
+                            <path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"></path>
+                            <path d="M10 12h4"></path>
+                          </svg>
+                        </button>
+                        <button
+                          type="button"
+                          class="session-action-btn session-more-btn"
+                          :class="{ open: isSessionMenuOpen(session.id) }"
+                          :title="t('sidebar.sessionMoreActions')"
+                          :aria-label="t('sidebar.sessionMoreActions')"
+                          aria-haspopup="menu"
+                          :aria-expanded="isSessionMenuOpen(session.id)"
+                          @click="toggleSessionMenu(session, $event)"
+                        >
+                          <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true">
+                            <circle cx="5" cy="12" r="1.75"></circle>
+                            <circle cx="12" cy="12" r="1.75"></circle>
+                            <circle cx="19" cy="12" r="1.75"></circle>
+                          </svg>
+                        </button>
+                      </div>
+                    </div>
+                  </li>
+                </ul>
               </CollapseDrawer>
             </div>
           </div>
@@ -451,8 +581,17 @@ defineExpose({
             <li
               v-for="session in standaloneSessions"
               :key="session.id"
-              :class="['session-item', { active: appView.isChatView && session.id === sessionStore.activeSessionId }]"
+              :class="[
+                'session-item',
+                {
+                  active: appView.isChatView && session.id === sessionStore.activeSessionId,
+                  'is-pinned': isSessionPinned(session),
+                  'is-menu-open': isSessionMenuOpen(session.id),
+                  'is-editing': editingSessionId === session.id,
+                },
+              ]"
               @click="editingSessionId !== session.id && switchToSession(session.id)"
+              @contextmenu.prevent="openSessionMenuAtCursor(session, $event)"
             >
               <div class="session-main-row">
                 <StatusIndicator
@@ -461,6 +600,17 @@ defineExpose({
                   :state="sessionLightStates[session.id]"
                   :size="12"
                 />
+                <svg
+                  v-if="isSessionPinned(session) && editingSessionId !== session.id"
+                  class="session-pin-badge"
+                  viewBox="0 0 24 24"
+                  width="10"
+                  height="10"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <path d="M16 3l5 5-2 2-2.2-.6-3.4 3.4.6 3.7-1.5 1.5-3.8-3.8-4.7 4.7-1.4-1.4 4.7-4.7-3.8-3.8 1.5-1.5 3.7.6 3.4-3.4L14 5l2-2z"></path>
+                </svg>
                 <input
                   v-if="editingSessionId === session.id"
                   ref="sessionRenameInputRef"
@@ -472,28 +622,51 @@ defineExpose({
                   @keydown.esc.prevent="cancelRenameSession"
                   @blur="submitRenameSession(session.id)"
                 />
-                <span v-else class="session-title">{{ session.title }}</span>
-                              <button class="rename-btn" @click="handleStartRenameSession(session, $event)" :title="t('sidebar.rename')">
-                  <svg viewBox="0 0 24 24" width="11" height="11" stroke="currentColor" stroke-width="2" fill="none">
-                    <path d="M12 20h9"></path>
-                    <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z"></path>
-                  </svg>
-                </button>
-                <button
-                  class="delete-btn"
-                  @click="deleteSession(session, $event)"
-                  :title="t('sidebar.delete')"
-                >
-                  <svg viewBox="0 0 24 24" width="11" height="11" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round">
-                    <rect width="20" height="5" x="2" y="3" rx="1"></rect>
-                    <path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"></path>
-                    <path d="M10 12h4"></path>
-                  </svg>
-                </button>
-              </div>
-              <div class="session-meta-row">
-                <span>{{ formatSessionTime(session.updatedAt) }}</span>
-                <span v-if="formatSessionTokens(session)" class="session-tokens">{{ formatSessionTokens(session) }}</span>
+                <span v-else class="session-title" :title="session.title">{{ session.title }}</span>
+                <div v-if="editingSessionId !== session.id" class="session-actions">
+                  <button
+                    type="button"
+                    class="session-action-btn session-pin-btn"
+                    :class="{ pinned: isSessionPinned(session) }"
+                    :title="isSessionPinned(session) ? t('sidebar.unpin') : t('sidebar.pin')"
+                    :aria-label="isSessionPinned(session) ? t('sidebar.unpin') : t('sidebar.pin')"
+                    @click="togglePinSession(session, $event)"
+                  >
+                    <svg viewBox="0 0 24 24" width="12" height="12" :fill="isSessionPinned(session) ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <line x1="12" y1="17" x2="12" y2="22"></line>
+                      <path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"></path>
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    class="session-action-btn session-archive-btn"
+                    :title="t('sidebar.delete')"
+                    :aria-label="t('sidebar.delete')"
+                    @click="deleteSession(session, $event)"
+                  >
+                    <svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect width="20" height="5" x="2" y="3" rx="1"></rect>
+                      <path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"></path>
+                      <path d="M10 12h4"></path>
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    class="session-action-btn session-more-btn"
+                    :class="{ open: isSessionMenuOpen(session.id) }"
+                    :title="t('sidebar.sessionMoreActions')"
+                    :aria-label="t('sidebar.sessionMoreActions')"
+                    aria-haspopup="menu"
+                    :aria-expanded="isSessionMenuOpen(session.id)"
+                    @click="toggleSessionMenu(session, $event)"
+                  >
+                    <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true">
+                      <circle cx="5" cy="12" r="1.75"></circle>
+                      <circle cx="12" cy="12" r="1.75"></circle>
+                      <circle cx="19" cy="12" r="1.75"></circle>
+                    </svg>
+                  </button>
+                </div>
               </div>
             </li>
           </ul>
@@ -577,6 +750,66 @@ defineExpose({
       </div>
     </Teleport>
 
+    <!-- 会话行「···」上下文浮动菜单：收口对话信息、重命名与彻底删除 -->
+    <Teleport to="body">
+      <div
+        v-if="activeSessionMenu"
+        ref="sessionMenuEl"
+        class="project-context-menu session-context-menu"
+        role="menu"
+        :style="{ top: `${activeSessionMenu.top}px`, left: `${activeSessionMenu.left}px` }"
+      >
+        <button
+          type="button"
+          class="project-menu-item"
+          role="menuitem"
+          @click="triggerSessionMenuInfo"
+        >
+          <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"></circle>
+            <line x1="12" y1="16" x2="12" y2="12"></line>
+            <line x1="12" y1="8" x2="12.01" y2="8"></line>
+          </svg>
+          <span>{{ t('sidebar.sessionInfo') }}</span>
+        </button>
+        <button
+          type="button"
+          class="project-menu-item"
+          role="menuitem"
+          @click="triggerSessionMenuRename"
+        >
+          <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 20h9"></path>
+            <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z"></path>
+          </svg>
+          <span>{{ t('sidebar.rename') }}</span>
+        </button>
+        <div class="project-menu-divider" role="separator"></div>
+        <button
+          type="button"
+          class="project-menu-item danger"
+          role="menuitem"
+          @click="triggerSessionMenuPurge"
+        >
+          <svg viewBox="0 0 24 24" width="13" height="13" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="3 6 5 6 21 6"></polyline>
+            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
+            <path d="M10 11v6"></path>
+            <path d="M14 11v6"></path>
+            <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>
+          </svg>
+          <span>{{ t('sidebar.purgeSession') }}</span>
+        </button>
+      </div>
+    </Teleport>
+
+    <!-- 对话信息轻量弹窗：集中展示日期、Token 明细、消息数、模型预设与工作目录 -->
+    <SessionInfoModal
+      :session="inspectingSession"
+      :profile-name="inspectingProfileName"
+      @close="closeSessionInfo"
+    />
+
     <!-- 关闭项目二次确认弹窗：避免危险操作在窄侧栏内直接触发误删或撑爆行宽 -->
     <ConfirmModal
       :open="!!pendingCloseProject"
@@ -587,6 +820,19 @@ defineExpose({
       :loading="closingProject"
       @confirm="confirmCloseProject"
       @cancel="cancelCloseProject"
+    />
+
+    <!-- 彻底删除会话二次确认弹窗：明确警示永久不可恢复 -->
+    <ConfirmModal
+      :open="!!pendingPurgeSession"
+      :title="t('sidebar.purgeSessionTitle')"
+      :message="t('sidebar.purgeSessionConfirm', { name: pendingPurgeSession?.title ?? '' })"
+      :warning="t('sidebar.purgeSessionWarning')"
+      :confirm-text="t('sidebar.purgeSession')"
+      confirm-kind="danger"
+      :loading="purgingSession"
+      @confirm="confirmPurgeSession"
+      @cancel="cancelPurgeSession"
     />
   </div>
 
@@ -1126,7 +1372,7 @@ body.dark-mode .project-header {
 }
 
 .standalone-session-list .session-item {
-  padding-left: 14px;
+  padding-left: 12px;
 }
 
 .session-empty-state {
@@ -1141,7 +1387,7 @@ body.dark-mode .project-header {
 
 .session-list {
   list-style: none;
-  padding: 0 0 0 12px;
+  padding: 0 0 0 10px;
   margin: 0;
   display: flex;
   flex-direction: column;
@@ -1149,17 +1395,15 @@ body.dark-mode .project-header {
 }
 
 .session-item {
-  padding: 6px 14px 6px 26px;
-  font-size: 0.78rem;
+  padding: 5px 8px 5px 10px;
+  font-size: 0.79rem;
   font-weight: 400;
   border-radius: var(--radius-md);
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-  align-items: stretch;
+  align-items: center;
   cursor: pointer;
   color: var(--text-muted);
-  transition: all var(--transition-fast);
+  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
   position: relative;
   background: transparent;
   border: 1px solid transparent;
@@ -1168,33 +1412,14 @@ body.dark-mode .project-header {
 .session-main-row {
   display: flex;
   align-items: center;
+  width: 100%;
   min-width: 0;
   min-height: 24px;
+  gap: 4px;
 }
 
-.session-meta-row {
-  display: flex;
-  gap: 8px;
-  padding-left: 0;
-  /* 元信息整行再降一档（faint）：让标题在列表里绝对主导，时间/token 只作余光信息 */
-  color: var(--text-faint);
-  font-size: 0.62rem;
-  font-weight: 400;
-  white-space: nowrap;
-  overflow: hidden;
-}
-
-.session-meta-row span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* token 读数：等宽数字 + 再弱半档，与文字形的时间区分开 */
-.session-meta-row .session-tokens {
-  font-family: var(--font-mono);
-  opacity: 0.75;
-}
-.session-item:hover {
+.session-item:hover,
+.session-item.is-menu-open {
   background: var(--glass-bg-light);
   border-color: var(--glass-border-subtle);
   color: var(--text-main);
@@ -1213,11 +1438,19 @@ body.dark-mode .session-item.active {
 
 /* 会话行的状态图标：使用统一线性 SVG（StatusIndicator），紧排在标题文字前 */
 .session-state-indicator {
-  margin-right: 5px;
+  flex-shrink: 0;
+}
+
+/* 已固定会话的轻量常驻标识：温和蓝色图钉，不干扰标题主阅读 */
+.session-pin-badge {
+  flex-shrink: 0;
+  color: var(--accent-blue);
+  opacity: 0.78;
 }
 
 .session-title {
   flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1230,8 +1463,8 @@ body.dark-mode .session-item.active {
   border: 1px solid var(--glass-border);
   color: var(--text-main);
   border-radius: var(--radius-sm);
-  padding: 4px 8px;
-  font-size: 0.82rem;
+  padding: 3px 8px;
+  font-size: 0.8rem;
 }
 
 .session-title-input:focus {
@@ -1239,52 +1472,64 @@ body.dark-mode .session-item.active {
   border-color: var(--accent-blue);
 }
 
-.delete-btn {
+/* 会话行悬停操作区：固定 / 归档 / 更多（···），采用紧凑无框 20x20 图标，与项目行对齐 */
+.session-actions {
   display: none;
-  background: var(--glass-bg-light);
-  border: 1px solid var(--glass-border-subtle);
-  color: var(--text-muted);
-  cursor: pointer;
-  padding: 4px;
-  margin-left: 4px;
-  border-radius: var(--radius-md);
   align-items: center;
-  justify-content: center;
-  -webkit-app-region: no-drag;
-  transition: all var(--transition-fast);
+  gap: 2px;
+  flex-shrink: 0;
+  margin-left: 2px;
 }
-.rename-btn {
-  display: none;
-  background: var(--glass-bg-light);
-  border: 1px solid var(--glass-border-subtle);
-  color: var(--text-soft);
-  cursor: pointer;
-  padding: 4px;
-  margin-left: 4px;
-  border-radius: var(--radius-md);
-  align-items: center;
-  justify-content: center;
-  -webkit-app-region: no-drag;
-  transition: all var(--transition-fast);
-}
-.session-item:hover .delete-btn,
-.session-item:hover .rename-btn {
+
+.session-item:not(.is-editing):hover .session-actions,
+.session-item:not(.is-editing).is-menu-open .session-actions {
   display: inline-flex;
   animation: fadeIn var(--transition-fast);
 }
-@keyframes fadeIn {
-  from { opacity: 0; transform: scale(0.9); }
-  to { opacity: 1; transform: scale(1); }
+
+.session-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  -webkit-app-region: no-drag;
+  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
 }
-.delete-btn:hover {
-  color: var(--accent-red);
-  background: color-mix(in srgb, var(--accent-red) 15%, transparent);
-  border-color: color-mix(in srgb, var(--accent-red) 30%, transparent);
+
+.session-action-btn:hover,
+.session-more-btn.open {
+  color: var(--text-main);
+  background: color-mix(in srgb, var(--text-muted) 14%, transparent);
+  border-color: color-mix(in srgb, var(--text-muted) 24%, transparent);
 }
-.rename-btn:hover {
+
+.session-pin-btn.pinned {
   color: var(--accent-blue);
-  background: color-mix(in srgb, var(--accent-blue) 15%, transparent);
-  border-color: color-mix(in srgb, var(--accent-blue) 30%, transparent);
+}
+
+.session-pin-btn:hover {
+  color: var(--accent-blue);
+  background: color-mix(in srgb, var(--accent-blue) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent-blue) 26%, transparent);
+}
+
+.session-archive-btn:hover {
+  color: var(--accent-red);
+  background: color-mix(in srgb, var(--accent-red) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent-red) 26%, transparent);
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: scale(0.92); }
+  to { opacity: 1; transform: scale(1); }
 }
 
 @keyframes spin {

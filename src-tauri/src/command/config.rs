@@ -33,20 +33,24 @@ pub async fn get_config(
 /// 保存应用配置，更新内存状态并持久化到磁盘
 #[tauri::command]
 pub async fn save_config_cmd(
-    new_config: config::AppConfig,
+    mut new_config: config::AppConfig,
     config_state: tauri::State<'_, config::ConfigState>,
     app: tauri::AppHandle,
 ) -> Result<(), CommandError> {
-    // 校验必填字段
+    // 校验必填字段并规范化激活三元组（若当前预设被删除，自动回落首个预设并清空旧覆盖项）
     config::validate_config(&new_config).map_err(CommandError::invalid_input)?;
+    new_config.normalize_active_selection();
     // 原子写入磁盘
     config::save_config(&new_config).map_err(CommandError::config)?;
     let mut current = config_state.0.lock().await;
     *current = new_config.clone();
     let active = new_config.active_config();
     println!(
-        "[配置] 已保存应用配置，当前激活: {} (main_model={})",
-        new_config.active_profile_id, active.main_model
+        "[配置] 已保存应用配置，当前激活: {} (main_model={}, effort={:?}, context_window={:?})",
+        new_config.active_profile_id,
+        active.main_model,
+        new_config.active_thinking_effort,
+        new_config.active_context_window
     );
     let _ = app.emit("config-updated", ());
     Ok(())

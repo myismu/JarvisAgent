@@ -88,7 +88,7 @@ pub(super) const SESSION_META_COLUMNS: &str =
     "s.id, s.title, s.created_at, s.updated_at, s.message_count, \
      s.is_smart_named, s.profile_id, s.total_input_tokens, s.total_output_tokens, s.title_source, \
      s.project_id, p.path, s.thinking_mode, s.total_cache_hit_tokens, s.total_cache_miss_tokens, \
-     s.deleted_at, p.name";
+     s.deleted_at, p.name, s.pinned_at";
 
 pub fn get_session_meta(id: &str) -> Result<SessionMeta, String> {
     crate::infra::db::with_read_connection(|conn| {
@@ -115,24 +115,27 @@ pub fn get_session_meta(id: &str) -> Result<SessionMeta, String> {
 /// 需要"按工具/模型/E 筛选会话"时，工具名现在在 `resp_blocks` 的
 /// `ContentBlock::ToolUse` 里（`tool_results` 只有 id 与内容，没有名字）。
 pub fn list_sessions() -> Result<Vec<SessionMeta>, String> {
-    crate::infra::db::with_read_connection(|conn| {
-        let sql = format!(
-            "SELECT {} FROM sessions s \
-             LEFT JOIN projects p ON s.project_id = p.id \
-             WHERE s.deleted_at IS NULL \
-             ORDER BY s.updated_at DESC",
-            SESSION_META_COLUMNS
-        );
-        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], session_meta_from_row)
-            .map_err(|e| e.to_string())?;
-        let mut sessions = Vec::new();
-        for row in rows {
-            sessions.push(row.map_err(|e| e.to_string())?);
-        }
-        Ok(sessions)
-    })
+    crate::infra::db::with_read_connection(list_sessions_in)
+}
+
+/// [`list_sessions`] 的 connection 版：已固定会话优先（按固定时间倒序），未固定按最近更新倒序。
+pub(super) fn list_sessions_in(conn: &rusqlite::Connection) -> Result<Vec<SessionMeta>, String> {
+    let sql = format!(
+        "SELECT {} FROM sessions s \
+         LEFT JOIN projects p ON s.project_id = p.id \
+         WHERE s.deleted_at IS NULL \
+         ORDER BY (s.pinned_at IS NOT NULL) DESC, s.pinned_at DESC, s.updated_at DESC",
+        SESSION_META_COLUMNS
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], session_meta_from_row)
+        .map_err(|e| e.to_string())?;
+    let mut sessions = Vec::new();
+    for row in rows {
+        sessions.push(row.map_err(|e| e.to_string())?);
+    }
+    Ok(sessions)
 }
 
 pub fn ensure_session_exists(id: &str, title: Option<&str>, created_at: u64) -> Result<(), String> {
@@ -189,7 +192,8 @@ pub fn delete_session(id: &str) -> Result<(), String> {
             .as_millis() as i64;
         let changed = conn
             .execute(
-                "UPDATE sessions SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+                // 归档同时清除固定标记，避免从归档恢复后突然抢占置顶位
+                "UPDATE sessions SET deleted_at = ?2, pinned_at = NULL WHERE id = ?1 AND deleted_at IS NULL",
                 params![id, now],
             )
             .map_err(|e| e.to_string())?;
@@ -312,7 +316,8 @@ pub(super) fn archive_project_in(
 ) -> Result<u64, String> {
     let archived_sessions = conn
         .execute(
-            "UPDATE sessions SET deleted_at = ?2 WHERE project_id = ?1 AND deleted_at IS NULL",
+            // 归档项目时同步清除名下会话的固定标记，与单会话归档语义保持一致
+            "UPDATE sessions SET deleted_at = ?2, pinned_at = NULL WHERE project_id = ?1 AND deleted_at IS NULL",
             params![project_id, now],
         )
         .map_err(|e| e.to_string())?;
@@ -575,6 +580,36 @@ pub fn update_session_profile(id: &str, profile_id: &str) -> Result<(), String> 
     })
 }
 
+/// 设置或取消会话固定/置顶状态（`Some(ts)` = 固定，`None` = 取消固定），返回最新元数据。
+pub fn set_session_pinned(id: &str, pinned_at: Option<i64>) -> Result<SessionMeta, String> {
+    crate::infra::db::with_connection(|conn| set_session_pinned_in(conn, id, pinned_at))
+}
+
+/// [`set_session_pinned`] 的 connection 版（供单元测试直接跑真实 SQL）。
+pub(super) fn set_session_pinned_in(
+    conn: &rusqlite::Connection,
+    id: &str,
+    pinned_at: Option<i64>,
+) -> Result<SessionMeta, String> {
+    let changed = conn
+        .execute(
+            "UPDATE sessions SET pinned_at = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+            params![id, pinned_at],
+        )
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err(format!("会话 {} 不存在", id));
+    }
+    let sql = format!(
+        "SELECT {} FROM sessions s \
+         LEFT JOIN projects p ON s.project_id = p.id \
+         WHERE s.id = ?1 AND s.deleted_at IS NULL",
+        SESSION_META_COLUMNS
+    );
+    conn.query_row(&sql, [id], session_meta_from_row)
+        .map_err(|e| e.to_string())
+}
+
 /// 写入会话的深度思考档位（**布尔**）。
 ///
 /// v14 起该列是 `INTEGER NOT NULL`，只写 `1` / `0`，**永不写 NULL**：
@@ -775,5 +810,9 @@ pub(super) fn session_meta_from_row(row: &Row<'_>) -> rusqlite::Result<SessionMe
             .map(|value| value.max(0) as u64),
         // 无项目（或项目行缺失）时 LEFT JOIN 给 NULL → None
         project_name: row.get("name")?,
+        // NULL = 未固定；非空为固定毫秒时间戳
+        pinned_at: row
+            .get::<_, Option<i64>>("pinned_at")?
+            .map(|value| value.max(0) as u64),
     })
 }

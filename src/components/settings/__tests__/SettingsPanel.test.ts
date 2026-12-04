@@ -16,7 +16,8 @@ const invokeMock = vi.fn(async (cmd: string) => {
   if (cmd === "get_config") {
     return {
       activeProfileId: "p1",
-      globalProfileId: "p1",
+      activeThinkingEffort: null,
+      activeContextWindow: null,
       profiles: [
         {
           id: "p1",
@@ -107,8 +108,9 @@ describe("SettingsPanel.vue", () => {
     await flushPromises();
     await nextTick();
 
-    // 初始加载 1 个预设
+    // 初始加载 1 个预设，且不再展示全局默认预设开关
     expect(wrapper.findAll(".profile-list .profile-item")).toHaveLength(1);
+    expect(wrapper.find(".sidebar-switch").exists()).toBe(false);
 
     // 点击“复制预设”按钮，列表应变为 2 个预设，且自动调用 save_config_cmd 持久化
     await wrapper.find(".copy-btn").trigger("click");

@@ -22,7 +22,7 @@ import { openImageLightbox, type LightboxImageItem } from '../../composables/use
 import { useProfileSwitcher } from '../../composables/input/useProfileSwitcher';
 import { useSessionControlModes } from '../../composables/input/useSessionControlModes';
 import type { UnlistenFn } from '@tauri-apps/api/event';
-import { listenTyped, saveConfig } from '../../api';
+import { listenTyped } from '../../api';
 import ConfirmModal from '../common/ConfirmModal.vue';
 import CacheHitTooltip from './CacheHitTooltip.vue';
 import McpPromptPickerModal from './McpPromptPickerModal.vue';
@@ -296,10 +296,6 @@ const syncInputAreaHeight = () => {
 onMounted(async () => {
   await loadConfig();
   await syncPermissionFromSession();
-  if (!session.activeSessionId && appConfig.value?.globalProfileId) {
-    appConfig.value.activeProfileId = appConfig.value.globalProfileId;
-    await saveConfig(appConfig.value);
-  }
 
   unlistenConfig = await listenTyped('config-updated', () => {
     void loadConfig();

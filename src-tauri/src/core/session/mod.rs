@@ -208,6 +208,13 @@ pub struct SessionMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub project_name: Option<String>,
+    /// 固定/置顶时间（**毫秒**，Unix epoch）。`None` = 未固定。
+    ///
+    /// 固定后的项目会话置顶在所属项目顶部，独立会话置顶在独立会话顶部；
+    /// 归档时自动清除，恢复后不再抢占置顶位。
+    #[serde(default)]
+    #[ts(optional, type = "number | null")]
+    pub pinned_at: Option<u64>,
 }
 
 /// 批量操作中单个 id 的失败原因。
@@ -801,6 +808,7 @@ pub fn create_session(project_id: Option<String>) -> SessionMeta {
         // 新建的会话一定不在归档列表里，也没有「项目名」这个派生值可填
         deleted_at: None,
         project_name: None,
+        pinned_at: None,
     };
     let memory = SessionMemory::default();
     let _ = repository::upsert_session(&meta, &memory);
@@ -1004,6 +1012,7 @@ pub fn save_session(
                 thinking_mode: false,
                 deleted_at: None,
                 project_name: None,
+                pinned_at: None,
             };
         }
     };
@@ -1560,6 +1569,12 @@ pub fn update_session_profile(id: &str, profile_id: &str) -> Result<(), String> 
     repository::update_session_profile(id, profile_id)
 }
 
+/// 固定或取消固定指定会话，返回最新会话元数据
+pub fn set_session_pinned(id: &str, pinned: bool) -> Result<SessionMeta, String> {
+    let pinned_at = if pinned { Some(now_ts() as i64) } else { None };
+    repository::set_session_pinned(id, pinned_at)
+}
+
 /// 更新会话的深度思考档位（布尔，落库 `1`/`0`）。
 ///
 /// 调用方是"界面拨动后发消息"这一条路径，与工作模式/权限档位完全同构。
@@ -1671,6 +1686,7 @@ mod tests {
             thinking_mode: false,
             deleted_at: None,
             project_name: None,
+            pinned_at: None,
         }
     }
 

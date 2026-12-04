@@ -15,15 +15,11 @@
  */
 import {
   createSession,
-  getConfig,
   getSessionContextSnapshot,
   setAgentReadOnly,
   setSessionApprovalMode,
-  setSessionContextWindow,
-  setSessionThinkingEffort,
   setSessionThinkingEnabled,
   setSessionWorkMode,
-  updateSessionProfile,
 } from "../../api";
 import { useSessionStore } from "../session";
 import { useAgentStore } from "../agent";
@@ -213,25 +209,9 @@ export async function flushPendingSessionPrefs(sessionId: string): Promise<void>
     }
     session.pendingReadOnly = null;
   }
-  if (session.pendingContextWindow !== null) {
-    try {
-      await setSessionContextWindow(sessionId, session.pendingContextWindow);
-    } catch (e) {
-      console.error("Failed to apply pending context window:", e);
-    }
-    session.pendingContextWindow = null;
-  }
-  if (session.pendingThinkingEffort !== null) {
-    try {
-      await setSessionThinkingEffort(sessionId, session.pendingThinkingEffort);
-    } catch (e) {
-      console.error("Failed to apply pending thinking effort:", e);
-    }
-    session.pendingThinkingEffort = null;
-  }
 }
 
-/** 确保发送消息前存在活跃会话：已有会话则刷入 pending 偏好，无会话则创建并绑定默认模型预设 */
+/** 确保发送消息前存在活跃会话：已有会话则刷入 pending 偏好，无会话则创建（后端自动沿用当前模型三元组） */
 export async function ensureActiveSessionForSend(): Promise<string> {
   const session = useSessionStore();
   if (session.activeSessionId) {
@@ -239,6 +219,7 @@ export async function ensureActiveSessionForSend(): Promise<string> {
     return session.activeSessionId;
   }
 
+  // 后端 create_session 会自动把 AppConfig 中的模型预设、思考强度、最大上下文固化进新会话
   const meta = await createSession(session.pendingProjectId);
   await flushPendingSessionPrefs(meta.id);
 
@@ -253,10 +234,5 @@ export async function ensureActiveSessionForSend(): Promise<string> {
     cacheMiss: meta.totalCacheMissTokens || 0,
   });
 
-  // 记录新建会话使用的模型预设，后续切回来时自动恢复
-  const config = await getConfig();
-  if (config.activeProfileId) {
-    await updateSessionProfile(meta.id, config.activeProfileId);
-  }
   return meta.id;
 }

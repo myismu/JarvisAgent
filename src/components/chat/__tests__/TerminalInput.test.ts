@@ -30,7 +30,8 @@ vi.mock("@tauri-apps/api/core", () => ({
     if (cmd === "get_config") {
       return {
         activeProfileId: "p1",
-        globalProfileId: "p1",
+        activeThinkingEffort: null,
+        activeContextWindow: null,
         profiles: [
           {
             id: "p1",

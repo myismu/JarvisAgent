@@ -1943,7 +1943,7 @@ fn v33_migration_adds_session_todo_groups_on_v32_db() {
         )
         .expect("read version");
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(version, 33);
+    assert!(version >= 33);
 
     // 升级后可用：写入一组，再 UPSERT 覆写（与上层写入口径一致）
     conn.execute(
@@ -1963,6 +1963,19 @@ fn v33_migration_adds_session_todo_groups_on_v32_db() {
         column_occurrences(&conn, "session_todo_groups", "group_json"),
         1,
         "重复迁移不得堆出第二个 group_json 列"
+    );
+
+    // v34 迁移链路同时应补齐 sessions.pinned_at 列并保持幂等
+    assert_eq!(
+        column_occurrences(&conn, "sessions", "pinned_at"),
+        1,
+        "v34 迁移必须补出 sessions.pinned_at 列"
+    );
+    migrate_v34_add_session_pinned_at(&conn).expect("v34 重复迁移必须幂等");
+    assert_eq!(
+        column_occurrences(&conn, "sessions", "pinned_at"),
+        1,
+        "重复执行 v34 迁移不得新增重复列"
     );
 
     // 重复初始化：表与数据都不得被动过

@@ -155,6 +155,7 @@ export interface CommandMap {
   get_session_meta: { args: { id: string }; result: SessionMeta };
   delete_session: { args: { id: string }; result: void };
   rename_session: { args: { id: string; title: string }; result: SessionMeta };
+  set_session_pinned: { args: { id: string; pinned: boolean }; result: SessionMeta };
   restore_session: { args: { id: string }; result: void };
   purge_session: { args: { id: string }; result: void };
   restore_sessions: { args: { ids: string[] }; result: BatchOpResult };

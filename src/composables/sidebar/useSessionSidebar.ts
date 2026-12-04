@@ -31,9 +31,11 @@ import {
   listSessions,
   listenTyped,
   openProject as openProjectApi,
+  purgeSession as purgeSessionApi,
   renameProject,
   renameSession,
   saveConfig,
+  setSessionPinned,
   switchSession,
 } from "../../api";
 import { useSessionStore } from "../../stores/session";
@@ -49,7 +51,6 @@ import { useWindow } from "../useWindow";
 import { usePreferences, prefsReady } from "../usePreferences";
 import { showToast } from "../useToast";
 import { extractCommandErrorMessage } from "../../utils/commandError";
-import { formatTokenCount } from "../../utils/tokenDisplay";
 
 const SIDEBAR_COLLAPSED_KEY = "jarvis_sidebar_collapsed";
 
@@ -121,6 +122,14 @@ export function useSessionSidebar() {
   const editingTitle = ref("");
   const archivedCount = ref(0);
   const archiving = ref(false);
+  /** 正在提交固定/取消固定操作的会话 ID（防重复点击） */
+  const pinningSessionId = ref<string | null>(null);
+  /** 待确认彻底删除的会话及提交态，统一走 ConfirmModal 防误删 */
+  const pendingPurgeSession = ref<SessionMeta | null>(null);
+  const purgingSession = ref(false);
+  /** 当前在「对话信息」弹窗中查看的会话及其绑定的模型预设名称 */
+  const inspectingSession = ref<SessionMeta | null>(null);
+  const inspectingProfileName = ref("");
   /** 待确认关闭（归档）的目标项目与提交中状态，交由 ConfirmModal 统一做防误触确认 */
   const pendingCloseProject = ref<ProjectMeta | null>(null);
   const closingProject = ref(false);
@@ -194,17 +203,6 @@ export function useSessionSidebar() {
     }
     return states;
   });
-
-  const formatSessionTime = (timestamp: number) => {
-    const date = new Date(timestamp);
-    return `${date.getMonth() + 1}/${date.getDate()} ${date.getHours().toString().padStart(2, "0")}:${date.getMinutes().toString().padStart(2, "0")}`;
-  };
-
-  const formatSessionTokens = (session: SessionMeta) => {
-    const total = (session.totalInputTokens || 0) + (session.totalOutputTokens || 0);
-    if (!total) return "";
-    return `${formatTokenCount(total)} tok`;
-  };
 
   const showSessionActionMessage = (message: string, kind: "info" | "error" = "info") => {
     showToast(message, kind);
@@ -308,8 +306,8 @@ export function useSessionSidebar() {
     appView.toggleExtensions();
   };
 
-  const startRenameSession = (session: SessionMeta, event: Event) => {
-    event.stopPropagation();
+  const startRenameSession = (session: SessionMeta, event?: Event) => {
+    event?.stopPropagation();
     editingSessionId.value = session.id;
     editingTitle.value = session.title;
   };
@@ -382,15 +380,7 @@ export function useSessionSidebar() {
     try {
       sessionStore.activeSessionId = null;
       await clearActiveSessionId();
-      try {
-        const config = await getConfig();
-        if (config.globalProfileId) {
-          config.activeProfileId = config.globalProfileId;
-          await saveConfig(config);
-        }
-      } catch {
-        /* ignore */
-      }
+      // 取消全局默认预设后，新建对话直接沿用 AppConfig 当前保存的模型预设、思考强度与最大上下文，不再重置
       sessionStore.pendingProjectId = projectId;
       sessionStore.workingDirectory = null;
       sessionStore.resetSessionView(null);
@@ -464,7 +454,7 @@ export function useSessionSidebar() {
   };
 
   /**
-   * 兜底对齐激活模型预设：正常 `switch_session` 已由后端对齐并广播 `config-updated`，
+   * 兜底对齐激活模型预设：正常 `switch_session` 已由后端对齐三元组并广播 `config-updated`，
    * 同值一律不写盘，仅在未经过后端对齐的回落路径补齐。
    */
   const syncProfileFromSession = async (meta: {
@@ -472,9 +462,11 @@ export function useSessionSidebar() {
     mainModel?: string | null;
   }) => {
     try {
+      const target = meta.profileId;
+      if (!target) return;
       const config = await getConfig();
-      const target = meta.profileId || config.globalProfileId;
-      if (!target || config.activeProfileId === target) return;
+      const exists = config.profiles.some((p) => p.id === target);
+      if (!exists || config.activeProfileId === target) return;
       config.activeProfileId = target;
       await saveConfig(config);
     } catch (err) {
@@ -525,8 +517,8 @@ export function useSessionSidebar() {
     }
   };
 
-  const deleteSession = async (session: SessionMeta, event: Event) => {
-    event.stopPropagation();
+  const deleteSession = async (session: SessionMeta, event?: Event) => {
+    event?.stopPropagation();
     if (archiving.value) return;
     if (isSessionRunning(session.id)) {
       showSessionActionMessage(t("sidebar.deleteRunning"), "error");
@@ -543,6 +535,96 @@ export function useSessionSidebar() {
     } finally {
       archiving.value = false;
     }
+  };
+
+  /** 判断会话是否已固定/置顶 */
+  const isSessionPinned = (session: SessionMeta): boolean => Boolean(session.pinnedAt);
+
+  /** 切换会话固定状态（项目会话置顶在所属项目顶部，独立会话置顶在独立会话顶部） */
+  const togglePinSession = async (session: SessionMeta, event?: Event) => {
+    event?.stopPropagation();
+    if (pinningSessionId.value) return;
+    const nextPinned = !isSessionPinned(session);
+    pinningSessionId.value = session.id;
+    try {
+      await setSessionPinned(session.id, nextPinned);
+      await loadSessions();
+      showSessionActionMessage(nextPinned ? t("sidebar.pinned") : t("sidebar.unpinned"));
+    } catch (err) {
+      console.error("更新会话固定状态失败:", err);
+      showSessionActionMessage(formatErrorMessage(err), "error");
+    } finally {
+      pinningSessionId.value = null;
+    }
+  };
+
+  /** 唤起彻底删除会话二次确认弹窗（运行中会话直接拦截） */
+  const requestPurgeSession = (session: SessionMeta, event?: Event) => {
+    event?.stopPropagation();
+    if (isSessionRunning(session.id)) {
+      showSessionActionMessage(t("sidebar.purgeRunning"), "error");
+      return;
+    }
+    pendingPurgeSession.value = session;
+  };
+
+  /** 取消彻底删除确认弹窗（提交中禁止中途关闭） */
+  const cancelPurgeSession = () => {
+    if (purgingSession.value) return;
+    pendingPurgeSession.value = null;
+  };
+
+  /** 确认彻底删除会话：后端负责移除内存态、删除库与回滚产物并在活跃时切离 */
+  const confirmPurgeSession = async () => {
+    const target = pendingPurgeSession.value;
+    if (!target || purgingSession.value) return;
+    purgingSession.value = true;
+    try {
+      await purgeSessionApi(target.id);
+      pendingPurgeSession.value = null;
+      if (inspectingSession.value?.id === target.id) {
+        inspectingSession.value = null;
+        inspectingProfileName.value = "";
+      }
+      await loadAll();
+      showSessionActionMessage(t("sidebar.purged"));
+    } catch (err) {
+      console.error("彻底删除会话失败:", err);
+      showSessionActionMessage(formatErrorMessage(err), "error");
+    } finally {
+      purgingSession.value = false;
+    }
+  };
+
+  /** 打开「对话信息」弹窗：先以列表快照秒开，再异步补拉最新元数据与模型预设名称 */
+  const openSessionInfo = async (session: SessionMeta) => {
+    inspectingSession.value = session;
+    inspectingProfileName.value = "";
+    const targetId = session.id;
+
+    const [metaRes, configRes] = await Promise.allSettled([
+      getSessionMeta(targetId),
+      getConfig(),
+    ]);
+    // 异步回包前若用户已关闭或切去查看别的会话，静默丢弃过期结果
+    if (inspectingSession.value?.id !== targetId) return;
+
+    const latestMeta = metaRes.status === "fulfilled" ? metaRes.value : session;
+    inspectingSession.value = latestMeta;
+
+    if (configRes.status === "fulfilled" && latestMeta.profileId) {
+      const matched = configRes.value.profiles?.find((p) => p.id === latestMeta.profileId);
+      if (matched) {
+        inspectingProfileName.value = matched.config.mainModel
+          ? `${matched.name} (${matched.config.mainModel})`
+          : matched.name;
+      }
+    }
+  };
+
+  const closeSessionInfo = () => {
+    inspectingSession.value = null;
+    inspectingProfileName.value = "";
   };
 
   let disposed = false;
@@ -674,9 +756,12 @@ export function useSessionSidebar() {
     sessionLightStates,
     pendingCloseProject,
     closingProject,
+    pendingPurgeSession,
+    purgingSession,
+    inspectingSession,
+    inspectingProfileName,
     toggleProject,
-    formatSessionTime,
-    formatSessionTokens,
+    isSessionPinned,
     openArchive,
     openExtensions,
     openProjectGit,
@@ -697,5 +782,11 @@ export function useSessionSidebar() {
     confirmCloseProject,
     switchToSession,
     deleteSession,
+    togglePinSession,
+    requestPurgeSession,
+    cancelPurgeSession,
+    confirmPurgeSession,
+    openSessionInfo,
+    closeSessionInfo,
   };
 }

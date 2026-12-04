@@ -1170,3 +1170,28 @@ pub(super) fn migrate_v33_session_todo_groups(conn: &Connection) -> Result<(), r
     )?;
     Ok(())
 }
+
+/// v34：为 `sessions` 表增加可空列 `pinned_at`（会话固定/置顶毫秒时间戳）。
+///
+/// ## 语义
+/// - `NULL`：未固定，列表按 `updated_at DESC` 正常排序；
+/// - 非空时间戳（毫秒）：已固定，项目会话固定到所属项目顶部，独立会话固定到独立会话顶部，
+///   多条固定会话按 `pinned_at DESC`（最新固定优先）排列；
+/// - 归档会话或归档项目时自动清零（`pinned_at = NULL`），恢复后不再抢占置顶位。
+pub(super) fn migrate_v34_add_session_pinned_at(conn: &Connection) -> Result<(), rusqlite::Error> {
+    if !db_table_exists(conn, "sessions")? {
+        return Ok(());
+    }
+    let has_col = {
+        let mut stmt = conn.prepare("PRAGMA table_info(sessions)")?;
+        let found = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(Result::ok)
+            .any(|column| column == "pinned_at");
+        found
+    };
+    if !has_col {
+        conn.execute("ALTER TABLE sessions ADD COLUMN pinned_at INTEGER", [])?;
+    }
+    Ok(())
+}

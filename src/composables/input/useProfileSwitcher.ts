@@ -388,10 +388,18 @@ export function useProfileSwitcher() {
     return parts.join(" · ");
   });
 
+  /** 将无会话态的覆盖值与 AppConfig 中持久化的激活三元组对齐 */
+  const applyConfigOverrides = (cfg: AppConfig | null) => {
+    contextWindowOverride.value = cfg?.activeContextWindow ?? null;
+    thinkingEffortOverride.value = cfg?.activeThinkingEffort ?? null;
+  };
+
   const syncSessionModelOverrides = async (sessionId: string | null) => {
     if (!sessionId) {
-      contextWindowOverride.value = session.pendingContextWindow;
-      thinkingEffortOverride.value = session.pendingThinkingEffort;
+      // 无会话态（新建对话 / 归档回到欢迎页）：直接沿用 AppConfig 持久化的上个对话覆盖值
+      if (appConfig.value) {
+        applyConfigOverrides(appConfig.value);
+      }
       return;
     }
     const [ctxRes, effortRes] = await Promise.allSettled([
@@ -403,28 +411,48 @@ export function useProfileSwitcher() {
   };
 
   const selectContextWindow = async (tokens: number | null) => {
-    contextWindowOverride.value = tokens;
+    const normalized = tokens && tokens > 0 ? tokens : null;
+    contextWindowOverride.value = normalized;
+    if (appConfig.value) {
+      // 前端内存态立即同步，确保点“新建对话”瞬间零闪烁
+      appConfig.value.activeContextWindow = normalized;
+    }
     if (session.activeSessionId) {
       try {
-        await setSessionContextWindow(session.activeSessionId, tokens);
+        await setSessionContextWindow(session.activeSessionId, normalized);
       } catch (e) {
         console.error("Failed to save session context window:", e);
       }
-    } else {
-      session.pendingContextWindow = tokens;
+    } else if (appConfig.value) {
+      // 无会话态直接落盘到 AppConfig，供本次及后续新对话沿用
+      try {
+        await saveConfig(appConfig.value);
+      } catch (e) {
+        console.error("Failed to save active context window:", e);
+      }
     }
   };
 
   const selectThinkingEffort = async (level: string | null) => {
-    thinkingEffortOverride.value = level;
+    const normalized = level?.trim() ? level.trim() : null;
+    thinkingEffortOverride.value = normalized;
+    if (appConfig.value) {
+      // 前端内存态立即同步，确保点“新建对话”瞬间零闪烁
+      appConfig.value.activeThinkingEffort = normalized;
+    }
     if (session.activeSessionId) {
       try {
-        await setSessionThinkingEffort(session.activeSessionId, level);
+        await setSessionThinkingEffort(session.activeSessionId, normalized);
       } catch (e) {
         console.error("Failed to save session thinking effort:", e);
       }
-    } else {
-      session.pendingThinkingEffort = level;
+    } else if (appConfig.value) {
+      // 无会话态直接落盘到 AppConfig，供本次及后续新对话沿用
+      try {
+        await saveConfig(appConfig.value);
+      } catch (e) {
+        console.error("Failed to save active thinking effort:", e);
+      }
     }
   };
 
@@ -489,6 +517,10 @@ export function useProfileSwitcher() {
   const loadConfig = async () => {
     try {
       appConfig.value = await getConfig();
+      if (!session.activeSessionId) {
+        // 无会话态下以 AppConfig 持久化的三元组作为唯一真相源
+        applyConfigOverrides(appConfig.value);
+      }
       const activeProfile = appConfig.value.profiles.find(
         (p) => p.id === appConfig.value?.activeProfileId,
       );
@@ -531,30 +563,63 @@ export function useProfileSwitcher() {
 
   const doSwitchProfile = async (id: string) => {
     if (!appConfig.value) return;
+    const overrides = pendingSwitchOverrides.value;
+    pendingSwitchOverrides.value = null;
+
     const currentSessionId = await getActiveSessionId().catch(() => null);
+    const prevContextWindow = contextWindowOverride.value;
+    const prevThinkingEffort = thinkingEffortOverride.value;
+
     appConfig.value.activeProfileId = id;
     try {
-      await saveConfig(appConfig.value);
-      if (currentSessionId) {
-        await updateSessionProfile(currentSessionId, id);
-      }
-      showProfileMenu.value = false;
+      // 先探测目标预设的模型能力，再据此校验/归一化思考强度与上下文窗口，防止旧模型不兼容档位残留
       const activeProfile = appConfig.value.profiles.find((p) => p.id === id);
       if (activeProfile) {
         await checkModelCapabilities(activeProfile.config.mainModel);
       }
-      if (pendingSwitchOverrides.value) {
-        const overrides = pendingSwitchOverrides.value;
-        pendingSwitchOverrides.value = null;
-        if ("contextWindow" in overrides) {
-          await selectContextWindow(overrides.contextWindow ?? null);
+
+      let nextContextWindow: number | null;
+      if (overrides && "contextWindow" in overrides) {
+        nextContextWindow = overrides.contextWindow && overrides.contextWindow > 0
+          ? overrides.contextWindow
+          : null;
+      } else {
+        // 未在右侧子菜单显式指定时：若新模型兼容原上下文档位则沿用，否则重置为 null（跟随新模型最高档）
+        const compatible =
+          prevContextWindow !== null &&
+          contextWindowOptions.value.some((opt) => opt.value === prevContextWindow);
+        nextContextWindow = compatible ? prevContextWindow : null;
+      }
+
+      let nextThinkingEffort: string | null;
+      if (overrides && "thinkingEffort" in overrides) {
+        const raw = overrides.thinkingEffort?.trim();
+        nextThinkingEffort = raw ? raw : null;
+      } else {
+        // 未在右侧子菜单显式指定时：若新模型支持原思考强度则沿用，否则重置为 null（跟随新预设/新模型默认）
+        const compatible =
+          prevThinkingEffort !== null &&
+          modelThinkingEffortValues.value.includes(prevThinkingEffort);
+        nextThinkingEffort = compatible ? prevThinkingEffort : null;
+      }
+
+      contextWindowOverride.value = nextContextWindow;
+      thinkingEffortOverride.value = nextThinkingEffort;
+      appConfig.value.activeContextWindow = nextContextWindow;
+      appConfig.value.activeThinkingEffort = nextThinkingEffort;
+
+      await saveConfig(appConfig.value);
+      if (currentSessionId) {
+        await updateSessionProfile(currentSessionId, id);
+        if (nextContextWindow !== prevContextWindow) {
+          await setSessionContextWindow(currentSessionId, nextContextWindow);
         }
-        if ("thinkingEffort" in overrides) {
-          await selectThinkingEffort(overrides.thinkingEffort ?? null);
+        if (nextThinkingEffort !== prevThinkingEffort) {
+          await setSessionThinkingEffort(currentSessionId, nextThinkingEffort);
         }
       }
+      showProfileMenu.value = false;
     } catch (e) {
-      pendingSwitchOverrides.value = null;
       console.error("Failed to switch profile:", e);
     }
   };

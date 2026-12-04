@@ -65,13 +65,6 @@ describe("useProjectChatDispatch", () => {
         ];
       }
       if (cmd === "clear_active_session_id") return undefined;
-      if (cmd === "get_config") {
-        return {
-          globalProfileId: "prof-global",
-          activeProfileId: "prof-old",
-        };
-      }
-      if (cmd === "save_config_cmd") return undefined;
       return null;
     });
 
@@ -87,12 +80,8 @@ describe("useProjectChatDispatch", () => {
     expect(session.inputDraft).toBe("请帮我修复 PR #1 的末尾换行问题");
     expect(appView.isChatView).toBe(true);
     expect(mockedInvoke).toHaveBeenCalledWith("clear_active_session_id");
-    expect(mockedInvoke).toHaveBeenCalledWith("save_config_cmd", {
-      newConfig: {
-        globalProfileId: "prof-global",
-        activeProfileId: "prof-global",
-      },
-    });
+    // 取消全局默认预设后，派发新项目对话不应再覆写配置中的激活模型预设
+    expect(mockedInvoke).not.toHaveBeenCalledWith("save_config_cmd", expect.anything());
   });
 
   it("已处于同项目的空白待发送新会话时，直接写入草稿而不重复重置", async () => {

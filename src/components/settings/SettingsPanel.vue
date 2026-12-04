@@ -140,15 +140,6 @@
               >
                 <span class="profile-name">{{ profile.name }}</span>
                 <div class="profile-actions">
-                  <label class="sidebar-switch" :title="t('settings.profiles.setGlobal')" @click.stop>
-                    <input
-                      type="checkbox"
-                      :checked="savedConfig.globalProfileId === profile.id"
-                      :disabled="actionLoading"
-                      @change="toggleGlobalProfile(profile.id)"
-                    />
-                    <span class="slider"></span>
-                  </label>
                   <button
                     class="copy-btn"
                     :disabled="actionLoading"
@@ -511,7 +502,6 @@ watch(
 )
 
 const {
-  savedConfig,
   draftConfig,
   selectedProfileId,
   showAdvanced,
@@ -548,7 +538,6 @@ const {
   onMouseDown,
   onMouseMove,
   onMouseUp,
-  toggleGlobalProfile,
   requestDeleteProfile,
   confirmDeleteProfile,
   close,
@@ -780,36 +769,6 @@ const resetDefaultWindows = async () => {
   align-items: center;
   gap: 6px;
 }
-
-.sidebar-switch {
-  position: relative;
-  display: inline-block;
-  width: 24px;
-  height: 14px;
-}
-
-.sidebar-switch input { opacity: 0; width: 0; height: 0; }
-.sidebar-switch .slider {
-  position: absolute;
-  cursor: pointer;
-  top: 0; left: 0; right: 0; bottom: 0;
-  background-color: var(--border-color);
-  transition: .3s;
-  border-radius: 14px;
-}
-
-.sidebar-switch .slider:before {
-  position: absolute;
-  content: "";
-  height: 10px; width: 10px;
-  left: 2px; bottom: 2px;
-  background-color: white;
-  transition: .3s;
-  border-radius: 50%;
-}
-
-.sidebar-switch input:checked + .slider { background-color: var(--accent-blue); }
-.sidebar-switch input:checked + .slider:before { transform: translateX(10px); background-color: #ffffff; }
 
 .copy-btn, .delete-btn {
   background: transparent;

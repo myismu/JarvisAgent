@@ -129,8 +129,14 @@ fn default_reflection_mode() -> String {
     "smart".to_string()
 }
 
-fn default_global_profile_id() -> String {
-    "default".to_string()
+/// 清洗可选的思考强度字符串（去首尾空白，空串统一归一化为 None）
+pub fn normalize_thinking_effort(raw: Option<String>) -> Option<String> {
+    raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// 清洗可选的上下文窗口上限（0 视为未覆盖，归一化为 None）
+pub fn normalize_context_window(raw: Option<u32>) -> Option<u32> {
+    raw.filter(|v| *v > 0)
 }
 
 /// 顶级应用配置
@@ -138,9 +144,16 @@ fn default_global_profile_id() -> String {
 #[serde(rename_all = "camelCase")]
 #[ts(rename_all = "camelCase")]
 pub struct AppConfig {
+    /// 当前激活的模型预设 ID（新对话默认沿用该预设，不再存在独立的全局默认开关）
     pub active_profile_id: String,
-    #[serde(default = "default_global_profile_id")]
-    pub global_profile_id: String,
+    /// 最近一次激活对话的思考强度覆盖（None 表示跟随预设默认或模型注册表默认）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub active_thinking_effort: Option<String>,
+    /// 最近一次激活对话的最大上下文窗口覆盖（None 表示跟随模型注册表最高档）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub active_context_window: Option<u32>,
     pub profiles: Vec<ModelProfile>,
 }
 
@@ -153,13 +166,31 @@ impl Default for AppConfig {
         };
         Self {
             active_profile_id: "default".to_string(),
-            global_profile_id: "default".to_string(),
+            active_thinking_effort: None,
+            active_context_window: None,
             profiles: vec![default_profile],
         }
     }
 }
 
 impl AppConfig {
+    /// 规范化当前激活的三元组（模型预设 / 思考强度 / 最大上下文）：
+    /// - 清洗空白思考强度与非正上下文上限；
+    /// - 若 `active_profile_id` 指向的预设已不存在，自动回落到首个可用预设并重置覆盖值，
+    ///   防止旧模型的思考强度或上下文档位串味到回落预设上。
+    pub fn normalize_active_selection(&mut self) {
+        self.active_thinking_effort = normalize_thinking_effort(self.active_thinking_effort.take());
+        self.active_context_window = normalize_context_window(self.active_context_window);
+
+        if let Some(first) = self.profiles.first() {
+            if !self.profiles.iter().any(|p| p.id == self.active_profile_id) {
+                self.active_profile_id = first.id.clone();
+                self.active_thinking_effort = None;
+                self.active_context_window = None;
+            }
+        }
+    }
+
     /// 获取当前激活的配置
     pub fn active_config(&self) -> AgentConfig {
         let mut config = self
@@ -222,8 +253,9 @@ pub fn load_config() -> AppConfig {
         Err(_) => return AppConfig::default(),
     };
 
-    // 尝试解析为新版 AppConfig
-    if let Ok(app_config) = serde_json::from_str::<AppConfig>(&content) {
+    // 尝试解析为新版 AppConfig（旧文件残留的 globalProfileId 会被 serde 自动忽略）
+    if let Ok(mut app_config) = serde_json::from_str::<AppConfig>(&content) {
+        app_config.normalize_active_selection();
         return app_config;
     }
 
@@ -232,7 +264,8 @@ pub fn load_config() -> AppConfig {
         println!("[Config] 检测到旧版配置，正在迁移...");
         return AppConfig {
             active_profile_id: "default".to_string(),
-            global_profile_id: "default".to_string(),
+            active_thinking_effort: None,
+            active_context_window: None,
             profiles: vec![ModelProfile {
                 id: "default".to_string(),
                 name: "我的预设".to_string(),
@@ -277,4 +310,55 @@ pub fn validate_config(config: &AppConfig) -> Result<(), String> {
         // 其值域校验见 `command::app_config::save_ui_preferences`。
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_config_with_global_profile_id_deserializes_cleanly() {
+        let legacy_json = r#"{
+            "activeProfileId": "p2",
+            "globalProfileId": "p1",
+            "profiles": [
+                { "id": "p1", "name": "预设一", "config": { "mainModel": "gpt-4o" } },
+                { "id": "p2", "name": "预设二", "config": { "mainModel": "claude-sonnet-4-6" } }
+            ]
+        }"#;
+        let mut cfg: AppConfig = serde_json::from_str(legacy_json).expect("应能反序列化旧配置");
+        cfg.normalize_active_selection();
+        assert_eq!(cfg.active_profile_id, "p2");
+        assert_eq!(cfg.active_thinking_effort, None);
+        assert_eq!(cfg.active_context_window, None);
+
+        // 重新序列化后不再包含已移除的 globalProfileId 字段
+        let reserialized = serde_json::to_string(&cfg).expect("序列化不应失败");
+        assert!(!reserialized.contains("globalProfileId"));
+    }
+
+    #[test]
+    fn normalize_active_selection_trims_and_resets_when_profile_missing() {
+        let mut cfg = AppConfig {
+            active_profile_id: "p1".to_string(),
+            active_thinking_effort: Some("  high  ".to_string()),
+            active_context_window: Some(0),
+            profiles: vec![ModelProfile {
+                id: "p1".to_string(),
+                name: "预设一".to_string(),
+                config: AgentConfig::default(),
+            }],
+        };
+        cfg.normalize_active_selection();
+        assert_eq!(cfg.active_thinking_effort.as_deref(), Some("high"));
+        assert_eq!(cfg.active_context_window, None);
+
+        // 删除当前激活预设后，应自动顺延至首个可用预设并重置覆盖项避免跨模型串味
+        cfg.active_profile_id = "deleted_profile".to_string();
+        cfg.active_context_window = Some(200_000);
+        cfg.normalize_active_selection();
+        assert_eq!(cfg.active_profile_id, "p1");
+        assert_eq!(cfg.active_thinking_effort, None);
+        assert_eq!(cfg.active_context_window, None);
+    }
 }

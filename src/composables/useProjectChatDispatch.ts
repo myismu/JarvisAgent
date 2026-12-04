@@ -14,11 +14,9 @@
  */
 import {
   clearActiveSessionId,
-  getConfig,
   getSessionMeta,
   listProjects,
   openProject,
-  saveConfig,
 } from "../api";
 import { useAppViewStore } from "../stores/appView";
 import { useChatStore } from "../stores/chat";
@@ -107,16 +105,7 @@ export function useProjectChatDispatch() {
         // 清理后端活跃会话指针失败时不阻断前端切换到新会话
       }
 
-      try {
-        const config = await getConfig();
-        if (config.globalProfileId && config.activeProfileId !== config.globalProfileId) {
-          config.activeProfileId = config.globalProfileId;
-          await saveConfig(config);
-        }
-      } catch {
-        // 对齐全局默认模型预设失败时保持现状
-      }
-
+      // 沿用当前激活的模型预设、思考强度与最大上下文，不再重置为固定全局预设
       session.pendingProjectId = binding.projectId;
       // 直接保留目标工作目录而不经过 null，避免误触发 Git / GitHub 状态重置
       session.workingDirectory = binding.workingDir;

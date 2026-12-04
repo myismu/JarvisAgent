@@ -702,6 +702,60 @@ mod archive_tests {
         assert_eq!(project_deleted_at(&conn, "p1"), Some(1234));
     }
 
+    /// 固定会话排序与归档清理：
+    /// 1. 固定后的会话排在同组未固定会话之前，多条固定会话按 pinned_at 倒序；
+    /// 2. 取消固定后恢复按 updated_at 倒序；
+    /// 3. 归档项目时名下会话的 pinned_at 自动清零，恢复后不会抢占置顶位。
+    #[test]
+    fn pinned_sessions_sort_first_and_clear_on_archive() {
+        let conn = init_conn();
+        insert_project(&conn, "p1", "项目甲", None);
+        insert_session(&conn, "s1", Some("p1"), None);
+        insert_session(&conn, "s2", Some("p1"), None);
+        insert_session(&conn, "s3", Some("p1"), None);
+
+        // 设定不同的 updated_at：s3 最新、s2 居中、s1 最早
+        conn.execute("UPDATE sessions SET updated_at = 100 WHERE id = 's1'", [])
+            .unwrap();
+        conn.execute("UPDATE sessions SET updated_at = 200 WHERE id = 's2'", [])
+            .unwrap();
+        conn.execute("UPDATE sessions SET updated_at = 300 WHERE id = 's3'", [])
+            .unwrap();
+
+        // 先固定 s1（ts=500），再固定 s2（ts=600） -> 顺序应为 s2, s1, s3
+        let pinned_s1 = set_session_pinned_in(&conn, "s1", Some(500)).unwrap();
+        assert_eq!(pinned_s1.pinned_at, Some(500));
+        let pinned_s2 = set_session_pinned_in(&conn, "s2", Some(600)).unwrap();
+        assert_eq!(pinned_s2.pinned_at, Some(600));
+
+        let ordered = list_sessions_in(&conn).unwrap();
+        assert_eq!(
+            ordered.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            vec!["s2", "s1", "s3"]
+        );
+
+        // 取消固定 s2 -> 顺序应恢复为 s1（仍固定）, s3（最新）, s2
+        let unpinned_s2 = set_session_pinned_in(&conn, "s2", None).unwrap();
+        assert_eq!(unpinned_s2.pinned_at, None);
+        let ordered_after_unpin = list_sessions_in(&conn).unwrap();
+        assert_eq!(
+            ordered_after_unpin
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["s1", "s3", "s2"]
+        );
+
+        // 归档项目后，名下已固定的 s1 应自动清除 pinned_at
+        archive_project_in(&conn, "p1", 900).unwrap();
+        let archived = list_deleted_sessions_in(&conn).unwrap();
+        let s1_archived = archived
+            .iter()
+            .find(|s| s.id == "s1")
+            .expect("应包含已归档的 s1");
+        assert_eq!(s1_archived.pinned_at, None, "归档后应清除固定标记");
+    }
+
     /// 归档计数只数 `deleted_at` 非空的会话。
     #[test]
     fn count_deleted_sessions_counts_only_archived_rows() {

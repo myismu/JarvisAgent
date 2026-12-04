@@ -21,8 +21,9 @@ use crate::core::orchestration::agent_runs;
 use crate::core::runtime::{SessionManager, SnapshotRegistry};
 use crate::core::session;
 use crate::core::session::lifecycle::{
-    align_active_profile_to_session, compact_session_memory, ensure_session_recovered,
-    is_real_user_message, recall_message_locked, switch_away_and_delete_session,
+    align_active_model_selection_to_session, compact_session_memory, ensure_session_recovered,
+    is_real_user_message, recall_message_locked, switch_away, switch_away_and_delete_session,
+    sync_active_context_window, sync_active_profile_id, sync_active_thinking_effort,
     RecallMessageParams,
 };
 use crate::infra::background::CompactingState;
@@ -114,14 +115,45 @@ pub async fn restore_session(id: String) -> Result<(), CommandError> {
     session::restore_session(&id).map_err(CommandError::from)
 }
 
+/// 彻底删除会话（同时兼容侧边栏活跃会话直删与归档页彻底清除）：
+/// 1. 若会话内存态正在执行任务则拒绝删除；
+/// 2. 清理运行时上下文、数据库行与回滚快照/回收站文件；
+/// 3. 复用 `switch_away` 切离当前活跃会话并广播列表与缓存刷新事件。
 #[tauri::command]
-pub async fn purge_session(id: String) -> Result<(), CommandError> {
-    session::hard_delete_session(&id).map_err(CommandError::from)
+pub async fn purge_session(
+    id: String,
+    session_manager: tauri::State<'_, SessionManager>,
+    app: tauri::AppHandle,
+) -> Result<(), CommandError> {
+    for ctx in session_manager.list_contexts(Some(&id)).await {
+        if ctx.has_active_execution() {
+            return Err(CommandError::conflict(
+                "当前任务尚未结束，请等待任务停止后再删除。",
+            ));
+        }
+    }
+    session_manager.remove(&id).await;
+    session::hard_delete_session(&id).map_err(CommandError::from)?;
+    switch_away(&id, &app).await.map_err(CommandError::from)?;
+    Ok(())
+}
+
+/// 固定或取消固定指定会话（项目会话置顶在项目内顶部，独立会话置顶在独立会话顶部）。
+#[tauri::command]
+pub async fn set_session_pinned(
+    id: String,
+    pinned: bool,
+    app: tauri::AppHandle,
+) -> Result<session::SessionMeta, CommandError> {
+    let meta = session::set_session_pinned(&id, pinned).map_err(CommandError::from)?;
+    let _ = app.emit("session-updated", ());
+    Ok(meta)
 }
 
 #[tauri::command]
 pub async fn create_session(
     session_manager: tauri::State<'_, SessionManager>,
+    config_state: tauri::State<'_, ConfigState>,
     project_id: Option<String>,
 ) -> Result<session::SessionMeta, CommandError> {
     println!(
@@ -143,7 +175,18 @@ pub async fn create_session(
         }
     }
 
-    let meta = session::create_session(project_id);
+    let mut meta = session::create_session(project_id);
+
+    // 读取当前激活的模型三元组（模型预设 / 思考强度 / 最大上下文），让新会话直接沿用上个对话的配置
+    let (inherited_profile_id, inherited_effort, inherited_context_window) = {
+        let mut cfg = config_state.0.lock().await;
+        cfg.normalize_active_selection();
+        (
+            cfg.active_profile_id.clone(),
+            cfg.active_thinking_effort.clone(),
+            cfg.active_context_window,
+        )
+    };
 
     let ctx = session_manager.get_or_create(&meta.id).await;
     *ctx.project_id.lock().await = meta.project_id.clone();
@@ -151,6 +194,32 @@ pub async fn create_session(
         .working_directory
         .clone()
         .map(|ws| std::path::PathBuf::from(session::strip_extended_path_prefix(&ws)));
+
+    // 固化沿用的模型预设、思考强度与最大上下文到新会话（库 + 内存运行时上下文同步写入）
+    if !inherited_profile_id.is_empty() {
+        if let Err(e) = session::update_session_profile(&meta.id, &inherited_profile_id) {
+            eprintln!("[JARVIS] 新建会话 {} 写入沿用模型预设失败：{}", meta.id, e);
+        } else {
+            meta.profile_id = Some(inherited_profile_id);
+        }
+    }
+    ctx.set_context_window_override(inherited_context_window);
+    if inherited_context_window.is_some() {
+        if let Err(e) =
+            session::update_session_max_context_tokens(&meta.id, inherited_context_window)
+        {
+            eprintln!(
+                "[JARVIS] 新建会话 {} 写入沿用最大上下文失败：{}",
+                meta.id, e
+            );
+        }
+    }
+    ctx.set_thinking_effort_override(inherited_effort.clone());
+    if let Some(ref effort) = inherited_effort {
+        if let Err(e) = session::update_session_thinking_effort(&meta.id, Some(effort.as_str())) {
+            eprintln!("[JARVIS] 新建会话 {} 写入沿用思考强度失败：{}", meta.id, e);
+        }
+    }
 
     if let Some(root) = ctx.workspace.lock().await.clone() {
         crate::core::tools::framework::allowance_store::load_into(&ctx, &root).await;
@@ -201,7 +270,7 @@ pub async fn count_deleted_sessions() -> Result<usize, CommandError> {
         .map_err(CommandError::from)
 }
 
-/// 切换活跃会话，并同步对齐激活模型预设。
+/// 切换活跃会话，并同步对齐激活模型选择三元组（模型预设 / 思考强度 / 最大上下文）。
 #[tauri::command]
 pub async fn switch_session(
     id: String,
@@ -214,7 +283,7 @@ pub async fn switch_session(
         registry.remove(&id).await;
     }
 
-    let _ = session_manager.get_or_create(&id).await;
+    let ctx = session_manager.get_or_create(&id).await;
     let meta = session::get_session_meta(&id)?;
     // 切换会话时必须同步刷新数据库中的 last_active_session_id：
     // 1) 独立监控窗口获得焦点（tauri://focus）会调用 get_active_session_id 对齐会话，
@@ -229,7 +298,14 @@ pub async fn switch_session(
     );
 
     if let Some(state) = app.try_state::<ConfigState>() {
-        align_active_profile_to_session(&app, &state, meta.profile_id.as_deref());
+        align_active_model_selection_to_session(
+            &app,
+            &state,
+            meta.profile_id.as_deref(),
+            ctx.thinking_effort_override(),
+            ctx.context_window_override(),
+        )
+        .await;
     }
 
     Ok(meta)
@@ -316,8 +392,18 @@ pub async fn rename_session(
 }
 
 #[tauri::command]
-pub async fn update_session_profile(id: String, profile_id: String) -> Result<(), CommandError> {
-    session::update_session_profile(&id, &profile_id).map_err(CommandError::from)
+pub async fn update_session_profile(
+    id: String,
+    profile_id: String,
+    config_state: tauri::State<'_, ConfigState>,
+    app: tauri::AppHandle,
+) -> Result<(), CommandError> {
+    session::update_session_profile(&id, &profile_id).map_err(CommandError::from)?;
+    // 若修改的是当前活跃会话，同步更新 AppConfig 激活预设，确保后续新建对话沿用一致
+    if session::get_last_active_session_id().as_deref() == Some(id.as_str()) {
+        sync_active_profile_id(&app, &config_state, &profile_id).await;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -436,8 +522,10 @@ pub async fn set_session_context_window(
     session_id: String,
     max_context_tokens: Option<u32>,
     session_manager: tauri::State<'_, SessionManager>,
+    config_state: tauri::State<'_, ConfigState>,
+    app: tauri::AppHandle,
 ) -> Result<Option<u32>, CommandError> {
-    let normalized = max_context_tokens.filter(|v| *v > 0);
+    let normalized = crate::infra::config::config::normalize_context_window(max_context_tokens);
     let ctx = session_manager.get_or_create(&session_id).await;
     ctx.set_context_window_override(normalized);
     // 若会话尚未首次落库，内存态已生效，等首条消息落库后即可持久化；已落库则立即写盘
@@ -446,6 +534,10 @@ pub async fn set_session_context_window(
             "[JARVIS] 会话 {} 上下文上限落库跳过/失败（可能尚未创建）：{}",
             session_id, e
         );
+    }
+    // 同步记录为当前激活的最大上下文上限，供下一次新建对话直接沿用
+    if session::get_last_active_session_id().as_deref() == Some(session_id.as_str()) {
+        sync_active_context_window(&app, &config_state, normalized).await;
     }
     Ok(normalized)
 }
@@ -466,10 +558,10 @@ pub async fn set_session_thinking_effort(
     session_id: String,
     thinking_effort: Option<String>,
     session_manager: tauri::State<'_, SessionManager>,
+    config_state: tauri::State<'_, ConfigState>,
+    app: tauri::AppHandle,
 ) -> Result<Option<String>, CommandError> {
-    let normalized = thinking_effort
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+    let normalized = crate::infra::config::config::normalize_thinking_effort(thinking_effort);
     let ctx = session_manager.get_or_create(&session_id).await;
     ctx.set_thinking_effort_override(normalized.clone());
     if let Err(e) = session::update_session_thinking_effort(&session_id, normalized.as_deref()) {
@@ -477,6 +569,10 @@ pub async fn set_session_thinking_effort(
             "[JARVIS] 会话 {} 思考强度落库跳过/失败（可能尚未创建）：{}",
             session_id, e
         );
+    }
+    // 同步记录为当前激活的思考强度，供下一次新建对话直接沿用
+    if session::get_last_active_session_id().as_deref() == Some(session_id.as_str()) {
+        sync_active_thinking_effort(&app, &config_state, normalized.clone()).await;
     }
     Ok(normalized)
 }

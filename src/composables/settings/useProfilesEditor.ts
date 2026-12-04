@@ -44,7 +44,8 @@ const DRAG_THRESHOLD = 5;
 
 const createEmptyConfig = (): AppConfig => ({
   activeProfileId: "default",
-  globalProfileId: "default",
+  activeThinkingEffort: null,
+  activeContextWindow: null,
   profiles: [],
 });
 
@@ -128,7 +129,8 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
   const ensureValidSelection = (config: AppConfig, preferredId?: string) => {
     if (config.profiles.length === 0) {
       config.activeProfileId = "default";
-      config.globalProfileId = "default";
+      config.activeThinkingEffort = null;
+      config.activeContextWindow = null;
       selectedProfileId.value = "default";
       return;
     }
@@ -140,9 +142,8 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
 
     if (!config.profiles.find((p) => p.id === config.activeProfileId)) {
       config.activeProfileId = config.profiles[0].id;
-    }
-    if (!config.profiles.find((p) => p.id === config.globalProfileId)) {
-      config.globalProfileId = config.profiles[0].id;
+      config.activeThinkingEffort = null;
+      config.activeContextWindow = null;
     }
     if (!config.profiles.find((p) => p.id === selectedProfileId.value)) {
       selectedProfileId.value = fallbackId;
@@ -487,26 +488,6 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
   onMounted(() => window.addEventListener("mouseup", onWindowMouseUp));
   onUnmounted(() => window.removeEventListener("mouseup", onWindowMouseUp));
 
-  const toggleGlobalProfile = async (profileId: string) => {
-    if (actionLoading.value || savedConfig.value.globalProfileId === profileId) return;
-
-    actionLoading.value = true;
-    resetStatus();
-    try {
-      const nextConfig = cloneConfig(savedConfig.value);
-      nextConfig.globalProfileId = profileId;
-      ensureValidSelection(nextConfig, selectedProfileId.value);
-      await saveConfig(nextConfig);
-      syncConfigs(nextConfig, selectedProfileId.value);
-      setSuccessStatus(t("settings.profiles.globalUpdated"));
-    } catch (e) {
-      console.error("保存全局预设失败:", e);
-      setErrorStatus(t("settings.status.globalSaveError", { error: extractCommandErrorMessage(e) }));
-    } finally {
-      actionLoading.value = false;
-    }
-  };
-
   const requestDeleteProfile = (id: string) => {
     if (draftConfig.value.profiles.length <= 1) return;
     const profile = draftConfig.value.profiles.find((p) => p.id === id);
@@ -540,8 +521,12 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
       }
 
       const fallbackId = nextConfig.profiles[0].id;
-      if (nextConfig.activeProfileId === targetId) nextConfig.activeProfileId = fallbackId;
-      if (nextConfig.globalProfileId === targetId) nextConfig.globalProfileId = fallbackId;
+      if (nextConfig.activeProfileId === targetId) {
+        nextConfig.activeProfileId = fallbackId;
+        // 当前激活预设被删除时，一并清空旧模型的思考强度与最大上下文覆盖，避免串味
+        nextConfig.activeThinkingEffort = null;
+        nextConfig.activeContextWindow = null;
+      }
 
       const nextSelectedId =
         selectedProfileId.value === targetId ? fallbackId : selectedProfileId.value;
@@ -703,7 +688,6 @@ export function useProfilesEditor(options: ProfilesEditorOptions) {
     onMouseDown,
     onMouseMove,
     onMouseUp,
-    toggleGlobalProfile,
     requestDeleteProfile,
     confirmDeleteProfile,
     close,

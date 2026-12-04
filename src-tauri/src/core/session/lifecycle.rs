@@ -4,14 +4,15 @@
 //! - 中断恢复唯一闸门 `ensure_session_recovered()`（原子抢占 + 先落库后盖章）
 //! - 进程退出收尾 `finalize_active_runs_on_exit()`
 //! - 会话归档与当前会话切走 `switch_away_and_delete_session()` / `switch_away()`
-//! - 激活模型预设与当前会话对齐 `align_active_profile_to_session()`
+//! - 激活模型选择与当前会话对齐 `align_active_model_selection_to_session()`
 //! - 已持执行槽的消息撤回 `recall_message_locked()`
 //! - 会话上下文压缩 `compact_session_memory()`
 //!
 //! ## Key Exports
 //! - `ensure_session_recovered()`: 崩溃/中断残留恢复的唯一闸门
 //! - `finalize_active_runs_on_exit()`: 应用退出时同步落库并收口活跃 run
-//! - `align_active_profile_to_session()`: 对齐全局激活预设与目标会话预设
+//! - `align_active_model_selection_to_session()`: 切会话时将激活模型预设、思考强度、最大上下文对齐到目标会话
+//! - `sync_active_profile_id()` / `sync_active_thinking_effort()` / `sync_active_context_window()`: 单项修改时同步落盘激活三元组
 //! - `switch_away_and_delete_session()` / `switch_away()`: 归档与切走当前会话
 //! - `is_real_user_message()` / `recall_message_locked()`: 真实用户消息判定与持锁撤回
 //! - `compact_session_memory()`: 执行单级 LLM 摘要压缩并同步落库
@@ -29,44 +30,130 @@ use crate::infra::types::models::{
 };
 use tauri::{Emitter, Manager};
 
-/// 把"当前会话"的模型预设同步为 `AppConfig.active_profile_id` 并落库。
-///
-/// **为什么必须有这个函数**：模型预设是会话级状态（`sessions.profile_id`），
-/// 但 pipeline 每次读的是 `AppConfig.active_profile_id`。因此**任何"让某会话成为
-/// 当前会话"的后端路径都必须对齐一次**，否则后续请求会继续用上一个会话/全局默认的预设。
-///
-/// 已覆盖的路径：启动恢复会话、点击切会话（`command::session::switch_session`）、
-/// 归档当前会话后切到新对话（本文件 `switch_away`，重置为全局默认预设）。
-pub fn align_active_profile_to_session(
+/// 将变更后的 `AppConfig` 快照原子落盘并通知前端刷新。
+fn persist_and_emit_active_config(
     app: &tauri::AppHandle,
-    config_state: &tauri::State<'_, crate::infra::config::config::ConfigState>,
-    profile_id: Option<&str>,
+    snapshot: &crate::infra::config::config::AppConfig,
+    reason: &str,
 ) {
-    let Ok(mut current) = config_state.0.try_lock() else {
-        // 拿不到配置锁就跳过：宁可这次不对齐，也不能阻塞删除流程
-        return;
-    };
-    let target = profile_id
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| current.global_profile_id.clone());
-    if current.active_profile_id == target {
-        return;
-    }
-    current.active_profile_id = target;
-    let snapshot = current.clone();
-    drop(current);
-
-    if let Err(e) = crate::infra::config::config::save_config(&snapshot) {
-        println!("[配置] 对齐会话预设落库失败: {}", e);
+    if let Err(e) = crate::infra::config::config::save_config(snapshot) {
+        println!("[配置] {}落库失败: {}", reason, e);
         return;
     }
     println!(
-        "[配置] 已对齐激活预设: {} (main_model={})",
+        "[配置] {}: profile={}, main_model={}, effort={:?}, context_window={:?}",
+        reason,
         snapshot.active_profile_id,
-        snapshot.active_config().main_model
+        snapshot.active_config().main_model,
+        snapshot.active_thinking_effort,
+        snapshot.active_context_window
     );
-    // 通知前端刷新（输入栏据此重读模型名与能力）
+    // 通知前端刷新（输入栏据此重读模型名、能力与沿用的三项配置）
     let _ = app.emit("config-updated", ());
+}
+
+/// 把"当前会话"的模型选择三元组（模型预设 / 思考强度 / 最大上下文）同步到 `AppConfig` 并落库。
+///
+/// **为什么必须有这个函数**：
+/// 1. 模型预设、思考强度、最大上下文是会话级状态（存于 `sessions` 表），但主对话管线及辅助
+///    AI 功能每次读取的是 `AppConfig`；
+/// 2. 取消“全局默认预设”开关后，新建对话需要直接沿用“刚刚所在的上一个对话”的这三项设置，
+///    因此每次切到某个会话时，都需要把它的三元组同步到 `AppConfig` 作为最新激活态。
+///
+/// 若目标会话未记录 `profile_id`（历史老会话）或其预设已被删除，则保持当前有效的
+/// `active_profile_id` 不变，不再强行拉回某个固定预设。
+pub async fn align_active_model_selection_to_session(
+    app: &tauri::AppHandle,
+    config_state: &tauri::State<'_, crate::infra::config::config::ConfigState>,
+    profile_id: Option<&str>,
+    thinking_effort: Option<String>,
+    context_window: Option<u32>,
+) {
+    let target_effort = crate::infra::config::config::normalize_thinking_effort(thinking_effort);
+    let target_window = crate::infra::config::config::normalize_context_window(context_window);
+
+    let snapshot = {
+        let mut current = config_state.0.lock().await;
+        // 仅当目标会话显式绑定了仍然存在的预设时才切换 active_profile_id；否则保留现有有效预设
+        let target_profile = profile_id
+            .filter(|pid| current.profiles.iter().any(|p| p.id == *pid))
+            .map(str::to_string)
+            .unwrap_or_else(|| current.active_profile_id.clone());
+
+        let unchanged = current.active_profile_id == target_profile
+            && current.active_thinking_effort == target_effort
+            && current.active_context_window == target_window;
+        if unchanged {
+            return;
+        }
+
+        current.active_profile_id = target_profile;
+        current.active_thinking_effort = target_effort;
+        current.active_context_window = target_window;
+        current.normalize_active_selection();
+        current.clone()
+    };
+
+    persist_and_emit_active_config(app, &snapshot, "已对齐会话模型配置");
+}
+
+/// 同步当前激活的模型预设 ID（在当前活跃会话切换预设时调用）。
+pub async fn sync_active_profile_id(
+    app: &tauri::AppHandle,
+    config_state: &tauri::State<'_, crate::infra::config::config::ConfigState>,
+    profile_id: &str,
+) {
+    let snapshot = {
+        let mut current = config_state.0.lock().await;
+        if current.active_profile_id == profile_id
+            || !current.profiles.iter().any(|p| p.id == profile_id)
+        {
+            return;
+        }
+        current.active_profile_id = profile_id.to_string();
+        current.normalize_active_selection();
+        current.clone()
+    };
+
+    persist_and_emit_active_config(app, &snapshot, "已同步激活模型预设");
+}
+
+/// 同步当前激活的思考强度覆盖（在当前活跃会话调整思考强度时调用）。
+pub async fn sync_active_thinking_effort(
+    app: &tauri::AppHandle,
+    config_state: &tauri::State<'_, crate::infra::config::config::ConfigState>,
+    thinking_effort: Option<String>,
+) {
+    let normalized = crate::infra::config::config::normalize_thinking_effort(thinking_effort);
+    let snapshot = {
+        let mut current = config_state.0.lock().await;
+        if current.active_thinking_effort == normalized {
+            return;
+        }
+        current.active_thinking_effort = normalized;
+        current.clone()
+    };
+
+    persist_and_emit_active_config(app, &snapshot, "已同步激活思考强度");
+}
+
+/// 同步当前激活的最大上下文窗口覆盖（在当前活跃会话调整上下文窗口时调用）。
+pub async fn sync_active_context_window(
+    app: &tauri::AppHandle,
+    config_state: &tauri::State<'_, crate::infra::config::config::ConfigState>,
+    context_window: Option<u32>,
+) {
+    let normalized = crate::infra::config::config::normalize_context_window(context_window);
+    let snapshot = {
+        let mut current = config_state.0.lock().await;
+        if current.active_context_window == normalized {
+            return;
+        }
+        current.active_context_window = normalized;
+        current.clone()
+    };
+
+    persist_and_emit_active_config(app, &snapshot, "已同步激活最大上下文");
 }
 
 /// 归档一个会话，并处理它是不是"当前会话"。
@@ -92,7 +179,7 @@ pub async fn switch_away_and_delete_session(
 /// 归档会话后的"当前会话"处理。
 ///
 /// 口径只看被处理的是不是**当前会话**：
-/// - 是当前会话 → 清空会话指针，前端回到新对话欢迎页，并将预设对齐为全局默认；
+/// - 是当前会话 → 清空会话指针，前端回到新对话欢迎页，并保持当前的模型预设、思考强度与最大上下文不变（沿用刚刚离开的对话配置）；
 /// - 不是当前会话 → 当前会话保持不变，只广播事件让前端清理被删会话的缓存。
 pub async fn switch_away(deleted_session_id: &str, app: &tauri::AppHandle) -> Result<(), String> {
     let last_active = session::get_last_active_session_id();
@@ -100,9 +187,6 @@ pub async fn switch_away(deleted_session_id: &str, app: &tauri::AppHandle) -> Re
     let next_active_id = if was_active { None } else { last_active };
 
     if was_active {
-        if let Some(state) = app.try_state::<crate::infra::config::config::ConfigState>() {
-            align_active_profile_to_session(app, &state, None);
-        }
         // 指针不留在已归档会话上，否则下次启动会拿一个已删除的 id 去 switch_session
         let _ = session::repository::clear_last_active_session_id();
     }

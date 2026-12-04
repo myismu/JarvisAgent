@@ -37,9 +37,16 @@ describe("src/api 强类型 IPC 与事件契约层", () => {
     expect(sessions).toEqual([]);
     expect(invokeMock).toHaveBeenCalledWith("list_sessions");
 
-    invokeMock.mockResolvedValueOnce({ activeProfileId: "p1", globalProfileId: "p1", profiles: [] });
+    invokeMock.mockResolvedValueOnce({
+      activeProfileId: "p1",
+      activeThinkingEffort: "high",
+      activeContextWindow: 200000,
+      profiles: [],
+    });
     const cfg = await getConfig();
     expect(cfg.activeProfileId).toBe("p1");
+    expect(cfg.activeThinkingEffort).toBe("high");
+    expect(cfg.activeContextWindow).toBe(200000);
     expect(invokeMock).toHaveBeenCalledWith("get_config");
 
     invokeMock.mockResolvedValueOnce({
