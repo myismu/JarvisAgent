@@ -214,13 +214,17 @@ pub enum AgentStepEvent {
         session_id: String,
         loop_count: usize,
     },
-    /// 请求失败或 429 限流重试提示
+    /// 请求失败、响应头超时或 429 限流重试提示
     #[serde(rename_all = "camelCase")]
     Retry {
         attempt: u32,
         max: u32,
         #[ts(type = "number")]
         wait_secs: u64,
+        /// 简短可读的重试触发原因（如“单次请求超时 60s”、“频率限制 (429)”）
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        reason: Option<String>,
         session_id: String,
     },
     /// 反思审查 Agent 判定结论

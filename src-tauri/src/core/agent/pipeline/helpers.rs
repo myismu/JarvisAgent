@@ -95,6 +95,9 @@ pub(super) fn touch_and_clear(
 pub(super) struct WaitingHint {
     /// 最近一次收到数据的时间戳（毫秒）
     pub(super) last_tick_ms: Arc<std::sync::atomic::AtomicU64>,
+    /// 当前阶段生效的超时阈值（秒）：响应头阶段为 `API_RESPONSE_HEADER_TIMEOUT_SECS`（60s），
+    /// 收到响应头进入流式读取后切为 `STREAM_IDLE_TIMEOUT_SECS`（120s），保证提示里的剩余秒数准确。
+    pub(super) active_timeout_secs: Arc<std::sync::atomic::AtomicU64>,
     /// 当前这段静默期是否已经提示过。
     ///
     /// 回归防护：首版每 30s 就发一条，页面被"已 30 秒未收到数据"刷屏。
@@ -107,6 +110,12 @@ pub(super) struct WaitingHint {
 }
 
 impl WaitingHint {
+    /// 切换当前阶段生效的超时阈值（秒），使等待提示里的剩余秒数与真实超时口径一致
+    pub(super) fn set_timeout_secs(&self, secs: u64) {
+        self.active_timeout_secs
+            .store(secs, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// 收到一帧数据（或请求刚发出）时调用，重置静默计时并允许再次提示
     pub(super) fn touch(&self, app: &tauri::AppHandle, sid: &str, loop_count: usize) {
         touch_and_clear(&self.last_tick_ms, &self.hint_sent, app, sid, loop_count);

@@ -90,10 +90,29 @@ describe('GeneralTab.vue', () => {
       expect(section.find('.section-summary').text().trim().length).toBeGreaterThan(0)
     }
 
-    // 验证合并后的运行环境与数据摘要同时涵盖 Shell 与崩溃保护状态
+    // 验证合并后的运行环境与数据摘要同时涵盖 Shell、网络重试策略与崩溃保护状态
     const runtimeSummary = wrapper.find('[data-section="runtime"] .section-summary').text()
     expect(runtimeSummary).toContain('Shell')
+    expect(runtimeSummary).toContain('网络重试持久')
     expect(runtimeSummary).toContain('崩溃保护')
+  })
+
+  it('展开运行环境与数据分组可切换 API 网络重试策略并实时更新折叠摘要', async () => {
+    const wrapper = await mountGeneralTab()
+    const runtimeSection = wrapper.find('[data-section="runtime"]')
+    await runtimeSection.find('.section-header-btn').trigger('click')
+
+    const extendedBtn = runtimeSection
+      .findAll('.display-mode-btn')
+      .find((btn) => btn.text().trim() === '超长')
+    expect(extendedBtn).toBeDefined()
+    await extendedBtn!.trigger('click')
+
+    expect(runtimeSection.text()).toContain('最多重试 14 次')
+
+    // 收起后摘要应同步反映为超长档
+    await runtimeSection.find('.section-header-btn').trigger('click')
+    expect(runtimeSection.find('.section-summary').text()).toContain('网络重试超长')
   })
 
   it('点击标题可独立展开/收起分组，修改设置后折叠摘要实时更新', async () => {

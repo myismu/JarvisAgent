@@ -40,6 +40,13 @@ export type MemoryIndicatorUnit = "mb" | "percent";
 export type PromptLanguageMode = "auto" | "zh" | "en";
 /** 系统提示词实际生效语言（二值，发往后端提示词拼装与管理接口） */
 export type PromptLang = "zh" | "en";
+/** API 网络重试策略档位：快速（3 次）/ 持久（10 次，默认）/ 超长（14 次） */
+export type ApiRetryPolicy = "fast" | "persistent" | "extended";
+
+/** 归一化 API 网络重试策略（非法值回落 persistent） */
+export function normalizeApiRetryPolicy(value: unknown): ApiRetryPolicy {
+  return value === "fast" || value === "extended" ? value : "persistent";
+}
 
 /** 归一化系统提示词语言模式（非法值回落 auto） */
 export function normalizePromptLanguageMode(value: unknown): PromptLanguageMode {
@@ -205,6 +212,8 @@ interface UiPreferences {
   memoryIndicatorUnit: MemoryIndicatorUnit;
   /** 是否全局启用模型平台余额查询与输入栏遥测条展示（默认开启） */
   showProviderBalance: boolean;
+  /** API 网络重试策略：fast（快速 3 次）/ persistent（持久 10 次，默认）/ extended（超长 14 次） */
+  apiRetryPolicy: ApiRetryPolicy;
 }
 
 /**
@@ -277,6 +286,7 @@ const defaults: UiPreferences = {
   showMemoryIndicator: true,
   memoryIndicatorUnit: "mb",
   showProviderBalance: true,
+  apiRetryPolicy: "persistent",
   promptLanguage: "auto",
 };
 
@@ -407,6 +417,7 @@ export function normalizePrefs(value: unknown): UiPreferences {
     typeof result.showProviderBalance === "boolean"
       ? result.showProviderBalance
       : defaults.showProviderBalance;
+  result.apiRetryPolicy = normalizeApiRetryPolicy(result.apiRetryPolicy);
   return result;
 }
 
@@ -695,6 +706,7 @@ function startWatchers() {
   watch(() => prefs.value.showMemoryIndicator, () => scheduleSave());
   watch(() => prefs.value.memoryIndicatorUnit, () => scheduleSave());
   watch(() => prefs.value.showProviderBalance, () => scheduleSave());
+  watch(() => prefs.value.apiRetryPolicy, () => scheduleSave());
   watch(() => prefs.value.promptLanguage, () => scheduleSave());
   // 图片压缩档位是唯一"档位→数值"的写入点：改档位必须同时把三组数值写进去，
   // 否则后端拿到的是旧数值、界面显示的是新档位。
@@ -957,6 +969,10 @@ export function usePreferences() {
     get showProviderBalance() { return prefs.value.showProviderBalance; },
     setShowProviderBalance: (val: boolean) => {
       prefs.value.showProviderBalance = val;
+    },
+    get apiRetryPolicy() { return prefs.value.apiRetryPolicy; },
+    setApiRetryPolicy: (val: ApiRetryPolicy) => {
+      prefs.value.apiRetryPolicy = normalizeApiRetryPolicy(val);
     },
   };
 }

@@ -733,13 +733,15 @@ impl PipelineState {
         crate::infra::llm::request_builder::build_request_body(input)
     }
 
-    /// 调用 LLM API（含取消检查）
-    /// 返回 None 表示请求被取消，调用方应 continue 到下一轮循环
+    /// 调用 LLM API（含逐次 60s 响应头超时、可配置长退避重试与毫秒级取消检查）
+    /// 返回 None 表示请求在发送或退避期间被取消，调用方应 continue 到下一轮循环
     pub(super) async fn call_api_with_retry(
         &self,
         req_json: &serde_json::Value,
+        on_retry_progress: Option<&(dyn Fn() + Send + Sync)>,
     ) -> Result<Option<reqwest::Response>, AgentError> {
-        let api_request = api_client::api_call_with_retry(
+        let policy = api_client::ApiRetryPolicy::current();
+        match api_client::api_call_with_retry(
             api_client::LlmEndpoint {
                 client: &self.client,
                 url: &self.base_url,
@@ -747,44 +749,16 @@ impl PipelineState {
                 api_format: self.api_format,
             },
             req_json,
-            api_client::MAX_API_RETRIES,
+            policy,
+            &self.cancel_token,
             &self.app,
             &self.sid,
-        );
-
-        match tokio::select! {
-            result = tokio::time::timeout(
-                Duration::from_secs(
-                    crate::infra::types::constants::API_RESPONSE_HEADER_TIMEOUT_SECS,
-                ),
-                api_request,
-            ) => {
-                match result {
-                    Ok(result) => result,
-                    Err(_) => {
-                        let error = ApiError::Network(format!(
-                            "API 请求超过 {} 秒未返回响应头，已自动终止。",
-                            crate::infra::types::constants::API_RESPONSE_HEADER_TIMEOUT_SECS
-                        ));
-                        // 本轮标记为 interrupted（保留帧级通道已写的半截内容）
-                        self.mark_loop_event_interrupted(error.to_string()).await;
-                        agent_runs::fail_run(
-                            &self.app,
-                            &self.run_id,
-                            self.req_input_tokens,
-                            self.req_output_tokens,
-                            // 等待用户审批的净耗时（区间并集；取走即清空）
-                            self.ctx.take_run_wait_ms().await,
-                        );
-                        return Err(error.into());
-                    }
-                }
-            }
-            _ = self.cancel_token.cancelled() => {
-                return Ok(None);
-            }
-        } {
-            Ok(resp) => Ok(Some(resp)),
+            on_retry_progress,
+        )
+        .await
+        {
+            Ok(Some(resp)) => Ok(Some(resp)),
+            Ok(None) => Ok(None),
             Err(e) => {
                 // 本轮标记为 interrupted（保留帧级通道已写的半截内容）
                 self.mark_loop_event_interrupted(e.to_string()).await;

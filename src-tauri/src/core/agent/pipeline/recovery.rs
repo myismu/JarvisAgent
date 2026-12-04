@@ -156,12 +156,18 @@ impl PipelineState {
 
         let hint_secs = crate::core::agent::stream::waiting_hint_secs();
         let last_tick_ms = Arc::new(AtomicU64::new(now_millis()));
+        // 初始处于「等待响应头」阶段，超时阈值为单次响应头超时（60s）；
+        // 收到响应头后由 main_loop 切为流内空闲超时（120s）。
+        let active_timeout_secs = Arc::new(AtomicU64::new(
+            crate::infra::types::constants::API_RESPONSE_HEADER_TIMEOUT_SECS,
+        ));
         let hint_sent = Arc::new(AtomicBool::new(false));
         let done = Arc::new(AtomicBool::new(false));
         let app = self.app.clone();
         let sid = self.sid.clone();
         let loop_count = self.total_loop_count + 1;
         let tick = last_tick_ms.clone();
+        let timeout_budget = active_timeout_secs.clone();
         let sent = hint_sent.clone();
         let stop = done.clone();
 
@@ -184,12 +190,10 @@ impl PipelineState {
                     // 事件**不带 content 文案**，只带两个秒数，由前端拼句子 ——
                     // 后端写死中文会让英文界面在等待时冒中文（本文件 notice 一节的同一问题）。
                     let silent_secs = silent_ms / 1000;
-                    // 剩余秒数按当前生效的终止阈值算。
-                    // ⚠️ 这里用 `STREAM_IDLE_TIMEOUT_SECS` 是**准确**的：等待响应头
-                    // 阶段由 `API_RESPONSE_HEADER_TIMEOUT_SECS` 收尾，两者当前同为
-                    // 120s，故两个阶段的剩余时间算法一致。**若将来把这两个阈值改成
-                    // 不相等**，需要按阶段把各自的阈值传进来，不能再用同一个常量。
-                    let remain_secs = crate::core::agent::stream::STREAM_IDLE_TIMEOUT_SECS
+                    // 剩余秒数按当前阶段真实生效的超时阈值计算：
+                    // 响应头阶段 = 60s（超时后自动切重试），流式读取阶段 = 120s（超时后中断收尾）。
+                    let remain_secs = timeout_budget
+                        .load(Ordering::Relaxed)
                         .saturating_sub(silent_secs);
                     let _ = app.emit(
                         "agent-step",
@@ -207,6 +211,7 @@ impl PipelineState {
 
         WaitingHint {
             last_tick_ms,
+            active_timeout_secs,
             hint_sent,
             done,
             handle,

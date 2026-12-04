@@ -257,6 +257,9 @@ pub struct UiPreferences {
     /// 是否全局启用模型平台余额查询与输入栏遥测条展示（默认开启，关闭后停止所有余额查询请求）
     #[serde(default = "default_true")]
     pub show_provider_balance: bool,
+    /// API 网络重试策略："fast"（快速 3 次）/ "persistent"（持久 10 次，默认）/ "extended"（超长 14 次）
+    #[serde(default = "default_api_retry_policy")]
+    pub api_retry_policy: String,
 }
 
 fn default_font_size() -> i32 {
@@ -362,6 +365,9 @@ fn default_notification_sound_volume() -> u8 {
 fn default_memory_indicator_unit() -> String {
     "mb".to_string()
 }
+fn default_api_retry_policy() -> String {
+    "persistent".to_string()
+}
 
 impl Default for UiPreferences {
     fn default() -> Self {
@@ -409,6 +415,7 @@ impl Default for UiPreferences {
             show_memory_indicator: true,
             memory_indicator_unit: default_memory_indicator_unit(),
             show_provider_balance: true,
+            api_retry_policy: default_api_retry_policy(),
         }
     }
 }
@@ -539,6 +546,16 @@ impl UiPreferences {
     pub fn normalize_prompt_language(&mut self) {
         if !matches!(self.prompt_language.as_str(), "auto" | "zh" | "en") {
             self.prompt_language = default_prompt_language();
+        }
+    }
+
+    /// 归一化 API 网络重试策略，仅允许 `"fast"` / `"persistent"` / `"extended"`，其余回落 `"persistent"`
+    pub fn normalize_api_retry_policy(&mut self) {
+        if !matches!(
+            self.api_retry_policy.as_str(),
+            "fast" | "persistent" | "extended"
+        ) {
+            self.api_retry_policy = default_api_retry_policy();
         }
     }
 }
@@ -934,6 +951,7 @@ pub fn get_ui_preferences() -> UiPreferences {
     prefs.normalize_notification_prefs();
     prefs.normalize_memory_indicator_prefs();
     prefs.normalize_prompt_language();
+    prefs.normalize_api_retry_policy();
     prefs
 }
 
@@ -946,6 +964,7 @@ pub fn save_ui_preferences(mut incoming: UiPreferences) -> Result<(), String> {
     incoming.normalize_notification_prefs();
     incoming.normalize_memory_indicator_prefs();
     incoming.normalize_prompt_language();
+    incoming.normalize_api_retry_policy();
     update_file(|file| {
         file.ui_preferences = incoming;
     })
@@ -1243,5 +1262,24 @@ mod tests {
 
         let legacy: UiPreferences = serde_json::from_str("{}").expect("缺省配置应能反序列化");
         assert_eq!(legacy.prompt_language, "auto");
+    }
+
+    #[test]
+    fn normalizes_api_retry_policy_preference() {
+        let mut p = UiPreferences {
+            api_retry_policy: "invalid_tier".to_string(),
+            ..UiPreferences::default()
+        };
+        p.normalize_api_retry_policy();
+        assert_eq!(p.api_retry_policy, "persistent");
+
+        for valid in ["fast", "persistent", "extended"] {
+            p.api_retry_policy = valid.to_string();
+            p.normalize_api_retry_policy();
+            assert_eq!(p.api_retry_policy, valid);
+        }
+
+        let legacy: UiPreferences = serde_json::from_str("{}").expect("缺省配置应能反序列化");
+        assert_eq!(legacy.api_retry_policy, "persistent");
     }
 }

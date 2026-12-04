@@ -373,6 +373,22 @@
       </template>
 
       <div class="setting-item">
+        <label>{{ t('settings.general.apiRetryPolicy') }}</label>
+        <div class="display-mode-toggle">
+          <button
+            v-for="tier in apiRetryPolicies"
+            :key="tier.value"
+            type="button"
+            class="display-mode-btn"
+            :class="{ active: apiRetryPolicy === tier.value }"
+            :title="t(tier.tooltip)"
+            @click="setApiRetryPolicy(tier.value)"
+          >{{ t(tier.label) }}</button>
+        </div>
+        <div class="setting-desc">{{ apiRetryPolicyDesc }}</div>
+      </div>
+
+      <div class="setting-item">
         <label>{{ t('settings.general.crashProtection') }}</label>
         <label class="toggle-switch">
           <input
@@ -486,6 +502,7 @@ import {
   GITHUB_PAGE_SIZE_PRESETS,
   usePreferences,
   type AgentPanelPosition,
+  type ApiRetryPolicy,
   type ImageCompressTier,
   type NotificationSoundMode,
   type NotificationSoundPreset,
@@ -610,6 +627,37 @@ const handlePreviewSound = (kind: NotificationSoundKind) => {
   void previewNotificationSound(kind)
 }
 
+// API 网络重试策略（即时写入偏好，后端每次发起请求前实时读取，无需重启）
+const apiRetryPolicies: {
+  value: ApiRetryPolicy
+  label: string
+  tooltip: string
+}[] = [
+  { value: 'fast', label: 'settings.general.apiRetryFast', tooltip: 'settings.general.apiRetryFastDesc' },
+  { value: 'persistent', label: 'settings.general.apiRetryPersistent', tooltip: 'settings.general.apiRetryPersistentDesc' },
+  { value: 'extended', label: 'settings.general.apiRetryExtended', tooltip: 'settings.general.apiRetryExtendedDesc' },
+]
+const apiRetryPolicy = computed(() => uiPrefs.apiRetryPolicy)
+const setApiRetryPolicy = (val: ApiRetryPolicy) => uiPrefs.setApiRetryPolicy(val)
+const apiRetryPolicyLabel = computed(() =>
+  t(
+    apiRetryPolicy.value === 'fast'
+      ? 'settings.general.apiRetryFast'
+      : apiRetryPolicy.value === 'extended'
+        ? 'settings.general.apiRetryExtended'
+        : 'settings.general.apiRetryPersistent',
+  ),
+)
+const apiRetryPolicyDesc = computed(() =>
+  t(
+    apiRetryPolicy.value === 'fast'
+      ? 'settings.general.apiRetryFastDesc'
+      : apiRetryPolicy.value === 'extended'
+        ? 'settings.general.apiRetryExtendedDesc'
+        : 'settings.general.apiRetryPersistentDesc',
+  ),
+)
+
 // 崩溃保护（实时保存）：纯后端口径开关，前端只负责落到偏好里
 const crashProtection = computed(() => uiPrefs.crashProtection)
 const setCrashProtection = (val: boolean) => uiPrefs.setCrashProtection(val)
@@ -724,6 +772,11 @@ const runtimeSummary = computed(() => {
     )
     parts.push(t('settings.general.summaryShell', { mode: modeLabel }))
   }
+  parts.push(
+    t('settings.general.summaryApiRetry', {
+      policy: apiRetryPolicyLabel.value,
+    }),
+  )
   parts.push(
     t('settings.general.summaryCrashProtection', {
       state: boolStateLabel(crashProtection.value),

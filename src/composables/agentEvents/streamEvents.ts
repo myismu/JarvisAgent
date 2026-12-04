@@ -226,11 +226,19 @@ export async function registerStreamEvents(
       return;
     }
     if (step.type === "retry") {
-      view.currentTurn.notice = t("notice.retry", {
-        secs: step.waitSecs ?? 0,
-        attempt: step.attempt ?? 0,
-        max: step.max ?? 0,
-      });
+      const reason = typeof step.reason === "string" ? step.reason.trim() : "";
+      view.currentTurn.notice = reason
+        ? t("notice.retryWithReason", {
+            reason,
+            secs: step.waitSecs ?? 0,
+            attempt: step.attempt ?? 0,
+            max: step.max ?? 0,
+          })
+        : t("notice.retry", {
+            secs: step.waitSecs ?? 0,
+            attempt: step.attempt ?? 0,
+            max: step.max ?? 0,
+          });
       view.currentTurn.noticeKind = "retry";
       view.streamActive = true;
       session.markSessionReady(sessionId);

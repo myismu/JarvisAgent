@@ -100,16 +100,31 @@ impl PipelineState {
 
             // 步骤 6：调用 LLM API
             // 等待提示看门狗：从请求发出前一直存活到本轮流读取结束。
-            // 由 SSE 帧到达续期，因此只在**真的没有数据**时才提示
-            // （上游深度思考、网络迟滞、收到响应头后正文静默）。
+            // 由 SSE 帧到达或重试退避回调续期，因此只在**真的没有进展**时才提示，
+            // 且在长重试退避期间不会与重试提示互相打架覆盖。
             let progress_watchdog = self.spawn_waiting_hint();
+            let retry_progress_cb = {
+                let tick = progress_watchdog.last_tick_ms.clone();
+                let sent = progress_watchdog.hint_sent.clone();
+                let tick_app = self.app.clone();
+                let tick_sid = self.sid.clone();
+                let tick_loop = self.total_loop_count + 1;
+                move || {
+                    touch_and_clear(&tick, &sent, &tick_app, &tick_sid, tick_loop);
+                }
+            };
 
             // 看门狗已在上面启动，这里只负责发请求并把它传给流阶段。
-            let api_outcome = self.call_api_with_retry(&req_json).await;
+            let api_outcome = self
+                .call_api_with_retry(&req_json, Some(&retry_progress_cb))
+                .await;
             // 不在此 abort：看门狗要跨到流读取阶段才有效。
             // 响应头很快返回，真正的静默几乎都发生在正文阶段。
             let response = match api_outcome {
                 Ok(Some(r)) => {
+                    // 响应头已返回，切换到流内空闲超时口径（120s）并重置静默计时
+                    progress_watchdog
+                        .set_timeout_secs(crate::core::agent::stream::STREAM_IDLE_TIMEOUT_SECS);
                     progress_watchdog.touch(&self.app, &self.sid, self.total_loop_count + 1);
                     Some(r)
                 }
@@ -200,7 +215,16 @@ impl PipelineState {
                         crate::infra::types::constants::API_STREAM_RETRY_BUDGET_SECS,
                     );
                     let retry_fut = async {
-                        if let Ok(Some(resp)) = self.call_api_with_retry(&req_json).await {
+                        progress_watchdog.set_timeout_secs(
+                            crate::infra::types::constants::API_RESPONSE_HEADER_TIMEOUT_SECS,
+                        );
+                        if let Ok(Some(resp)) = self
+                            .call_api_with_retry(&req_json, Some(&retry_progress_cb))
+                            .await
+                        {
+                            progress_watchdog.set_timeout_secs(
+                                crate::core::agent::stream::STREAM_IDLE_TIMEOUT_SECS,
+                            );
                             let mut stream2 = resp.bytes_stream().eventsource();
                             return Some(
                                 process_stream(

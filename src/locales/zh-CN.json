@@ -361,7 +361,8 @@
     "loopLimit": "已达回合上限且未获续跑授权，本轮在此停下。需要继续时告诉我，我会接着上次的进度往下做。",
     "detail": "（{detail}）",
     "waitingHint": "已等待 {silent} 秒未收到数据；若持续无响应，约 {remain} 秒后会自动终止（无需手动停止）。深度思考或上游繁忙时可能较慢。",
-    "retry": "API 调用失败，{secs} 秒后进行第 {attempt}/{max} 次重试…"
+    "retry": "API 调用失败，{secs} 秒后进行第 {attempt}/{max} 次重试…",
+    "retryWithReason": "API 调用失败（{reason}），{secs} 秒后进行第 {attempt}/{max} 次重试…"
   },
   "permission": {
     "complexCommandReason": "请求执行以下复杂系统指令：",
@@ -1052,6 +1053,13 @@
       "expandExecutionWhileRunningDesc": "运行时展开摘要行，结束后自动收起",
       "crashProtection": "崩溃保护（实时保存）",
       "crashProtectionDesc": "生成中实时落盘，意外退出可恢复进度",
+      "apiRetryPolicy": "API 网络重试策略",
+      "apiRetryFast": "快速",
+      "apiRetryPersistent": "持久",
+      "apiRetryExtended": "超长",
+      "apiRetryFastDesc": "重试 3 次（1s → 3s → 5s），单次响应头超时 60 秒；适合本地或直连稳定环境",
+      "apiRetryPersistentDesc": "推荐：最多重试 10 次（约 4~5 分钟恢复窗口），单次响应头超时 60 秒，断连自动重建连接；适合代理与海外模型",
+      "apiRetryExtendedDesc": "最多重试 14 次（约 10 分钟恢复窗口），单次响应头超时 60 秒；适合无人值守长任务或长时间网络波动",
       "gitPerformance": "Git 与大仓库加载",
       "gitStatusLimit": "变更文件单批上限",
       "gitStatusLimitDesc": "单批加载上限，滚到底自动续载",
@@ -1104,6 +1112,7 @@
       "summaryProviderBalance": "余额{state}",
       "summaryImageTier": "图片{tier}",
       "summaryShell": "Shell {mode}",
+      "summaryApiRetry": "网络重试{policy}",
       "summaryCrashProtection": "崩溃保护{state}",
       "summaryGitStatus": "变更 {count}",
       "summaryGitLog": "历史 {count}",

@@ -361,7 +361,8 @@
     "loopLimit": "The turn limit was reached without continuation approval, so the run stopped here. Tell me when you want to continue and I will pick up from the last progress.",
     "detail": "({detail})",
     "waitingHint": "No data received for {silent}s. If it stays silent, this will terminate automatically in about {remain}s (no need to stop it manually). Deep thinking or a busy upstream can be slow.",
-    "retry": "API call failed. Retrying in {secs}s (attempt {attempt}/{max})…"
+    "retry": "API call failed. Retrying in {secs}s (attempt {attempt}/{max})…",
+    "retryWithReason": "API call failed ({reason}). Retrying in {secs}s (attempt {attempt}/{max})…"
   },
   "permission": {
     "complexCommandReason": "Request to execute the following complex system instruction:",
@@ -1052,6 +1053,13 @@
       "expandExecutionWhileRunningDesc": "Expand summary rows while running; auto-collapse when done.",
       "crashProtection": "Crash protection (live save)",
       "crashProtectionDesc": "Save continuously while generating to recover after crashes.",
+      "apiRetryPolicy": "API network retry policy",
+      "apiRetryFast": "Fast",
+      "apiRetryPersistent": "Persistent",
+      "apiRetryExtended": "Extended",
+      "apiRetryFastDesc": "3 retries (1s -> 3s -> 5s) with a 60s per-attempt header timeout. Best for local or direct connections.",
+      "apiRetryPersistentDesc": "Recommended: up to 10 retries (~4-5 min recovery window) with a 60s per-attempt header timeout and client rebuild on disconnect. Ideal for proxies and overseas models.",
+      "apiRetryExtendedDesc": "Up to 14 retries (~10 min recovery window) with a 60s per-attempt header timeout. Best for long unattended tasks or prolonged proxy outages.",
       "gitPerformance": "Git & Large Repo Loading",
       "gitStatusLimit": "Changed files batch limit",
       "gitStatusLimitDesc": "Per-batch limit; loads more on scroll.",
@@ -1104,6 +1112,7 @@
       "summaryProviderBalance": "Balance {state}",
       "summaryImageTier": "Images: {tier}",
       "summaryShell": "Shell: {mode}",
+      "summaryApiRetry": "Retry: {policy}",
       "summaryCrashProtection": "Crash protection {state}",
       "summaryGitStatus": "Changes {count}",
       "summaryGitLog": "Log {count}",

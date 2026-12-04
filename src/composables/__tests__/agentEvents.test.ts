@@ -183,6 +183,29 @@ describe("agentEvents 事件域集成测试", () => {
     });
     expect(view.currentTurn.notice).toBeUndefined();
     expect(view.currentTurn.noticeKind).toBeUndefined();
+
+    // 重试事件带 reason 时使用 retryWithReason，不带 reason 时回退 retry
+    await emit("agent-step", {
+      sessionId: "s1",
+      type: "retry",
+      attempt: 2,
+      max: 10,
+      waitSecs: 4,
+      reason: "单次响应头超时 60s",
+    });
+    expect(view.currentTurn.noticeKind).toBe("retry");
+    expect(view.currentTurn.notice).toContain("notice.retryWithReason");
+    expect(view.currentTurn.notice).toContain("单次响应头超时 60s");
+
+    await emit("agent-step", {
+      sessionId: "s1",
+      type: "retry",
+      attempt: 3,
+      max: 10,
+      waitSecs: 8,
+    });
+    expect(view.currentTurn.noticeKind).toBe("retry");
+    expect(view.currentTurn.notice).toContain("notice.retry:");
   });
 
   it("agent-run-updated：不推进 hydration，且在开跑时把真实 messageId 回填到尾部 pending 用户消息", async () => {

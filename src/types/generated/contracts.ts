@@ -519,7 +519,11 @@ memoryIndicatorUnit: string,
 /**
  * 是否全局启用模型平台余额查询与输入栏遥测条展示（默认开启，关闭后停止所有余额查询请求）
  */
-showProviderBalance: boolean, };
+showProviderBalance: boolean,
+/**
+ * API 网络重试策略："fast"（快速 3 次）/ "persistent"（持久 10 次，默认）/ "extended"（超长 14 次）
+ */
+apiRetryPolicy: string, };
 
 export type PromptMeta = { path: string, displayName: string, description: string,
 /**
@@ -1343,7 +1347,11 @@ truncated: boolean,
  */
 hunks: Array<DiffHunk>, };
 
-export type AgentStepEvent = { "type": "tool_call", tool: string, toolCallId: string, content: string, sessionId: string, loopCount: number, seq: number, } | { "type": "tool_result", tool: string, toolCallId: string, content: string, error: string | null, diffs?: Array<FileDiffView>, sessionId: string, loopCount: number, } | { "type": "tool_error", tool: string, toolCallId: string, error: string | null, content: string, outputSummary?: string, sessionId: string, loopCount: number, } | { "type": "notice_clear", kinds: Array<string>, sessionId: string, loopCount?: number, } | { "type": "waiting_hint", silentSecs: number, remainSecs: number, sessionId: string, loopCount: number, } | { "type": "retry", attempt: number, max: number, waitSecs: number, sessionId: string, } | { "type": "reflection", sessionId: string, loopCount: number, judgment: string, reason?: string, suggestion?: string, } | { "type": "interrupted", reason: string, sessionId: string, loopCount: number, } | { "type": "cancelled", sessionId: string, loopCount: number, } | { "type": "task_scheduled", taskId: number, subject: string, sessionId: string, seq: number, } | { "type": "task_completed", taskId: number, status: string, sessionId: string, } | { "type": "subagent_start", task: string, sessionId: string, isSubAgent: boolean, } | { "type": "subagent_end", sessionId: string, isSubAgent: boolean, };
+export type AgentStepEvent = { "type": "tool_call", tool: string, toolCallId: string, content: string, sessionId: string, loopCount: number, seq: number, } | { "type": "tool_result", tool: string, toolCallId: string, content: string, error: string | null, diffs?: Array<FileDiffView>, sessionId: string, loopCount: number, } | { "type": "tool_error", tool: string, toolCallId: string, error: string | null, content: string, outputSummary?: string, sessionId: string, loopCount: number, } | { "type": "notice_clear", kinds: Array<string>, sessionId: string, loopCount?: number, } | { "type": "waiting_hint", silentSecs: number, remainSecs: number, sessionId: string, loopCount: number, } | { "type": "retry", attempt: number, max: number, waitSecs: number,
+/**
+ * 简短可读的重试触发原因（如“单次请求超时 60s”、“频率限制 (429)”）
+ */
+reason?: string, sessionId: string, } | { "type": "reflection", sessionId: string, loopCount: number, judgment: string, reason?: string, suggestion?: string, } | { "type": "interrupted", reason: string, sessionId: string, loopCount: number, } | { "type": "cancelled", sessionId: string, loopCount: number, } | { "type": "task_scheduled", taskId: number, subject: string, sessionId: string, seq: number, } | { "type": "task_completed", taskId: number, status: string, sessionId: string, } | { "type": "subagent_start", task: string, sessionId: string, isSubAgent: boolean, } | { "type": "subagent_end", sessionId: string, isSubAgent: boolean, };
 
 export type PermissionRequestEvent = { id: string, message: string, sessionId: string, kind: string, allowSession: boolean, warning: string | null, };
 

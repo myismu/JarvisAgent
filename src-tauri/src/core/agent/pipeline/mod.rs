@@ -65,7 +65,7 @@ use crate::core::tools::*;
 use crate::infra::config::config::AgentConfig;
 use crate::infra::debug_logger;
 use crate::infra::llm::api_client;
-use crate::infra::types::error::{AgentError, ApiError};
+use crate::infra::types::error::AgentError;
 use crate::infra::types::models::*;
 
 use super::context::*;

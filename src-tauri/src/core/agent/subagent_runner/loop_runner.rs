@@ -346,9 +346,13 @@ pub async fn run_subagent(params: SubagentRunParams) -> (String, u64, u64) {
         let header_cancel = header_cancel_token
             .as_ref()
             .unwrap_or(&header_cancel_fallback);
-        let header_timeout = std::time::Duration::from_secs(
-            crate::infra::types::constants::API_RESPONSE_HEADER_TIMEOUT_SECS,
-        );
+        let retry_policy = crate::infra::llm::api_client::ApiRetryPolicy::current();
+        let retry_budget_cb = {
+            let b = budget.clone();
+            move || {
+                budget_touch(&b);
+            }
+        };
         let api_request = crate::infra::llm::api_client::api_call_with_retry_subagent(
             crate::infra::llm::api_client::LlmEndpoint {
                 client: &client,
@@ -357,7 +361,9 @@ pub async fn run_subagent(params: SubagentRunParams) -> (String, u64, u64) {
                 api_format: req_api_format,
             },
             &req_json,
-            crate::infra::llm::api_client::MAX_API_RETRIES,
+            retry_policy,
+            Some(header_cancel),
+            Some(&retry_budget_cb),
         );
         let response_res = tokio::select! {
             biased;
@@ -369,30 +375,18 @@ pub async fn run_subagent(params: SubagentRunParams) -> (String, u64, u64) {
                     sub_output_tokens,
                 );
             }
-            timed = tokio::time::timeout(header_timeout, api_request) => {
-                match timed {
-                    Ok(res) => res,
-                    Err(_) => {
-                        let msg = format!(
-                            "Subagent request timed out: no response headers within {}s",
-                            crate::infra::types::constants::API_RESPONSE_HEADER_TIMEOUT_SECS
-                        );
-                        SubAgentMonitor::fail_run(
-                            &app,
-                            &run_id,
-                            msg.clone(),
-                            sub_input_tokens,
-                            sub_output_tokens,
-                        )
-                        .await;
-                        return (
-                            format!("子代理请求失败: {}", msg),
-                            sub_input_tokens,
-                            sub_output_tokens,
-                        );
-                    }
+            res = api_request => match res {
+                Ok(Some(resp)) => Ok(resp),
+                Ok(None) => {
+                    SubAgentMonitor::acknowledge_cancelled(&app, &run_id).await;
+                    return (
+                        "子代理已取消。".to_string(),
+                        sub_input_tokens,
+                        sub_output_tokens,
+                    );
                 }
-            }
+                Err(err) => Err(err),
+            },
         };
 
         if cancel_requested(&app, &run_id, parent_cancel.as_ref()).await {

@@ -52,9 +52,15 @@ describe("usePreferences 防御与写盘保护", () => {
 
     expect(fromNull.fontSize).toBe(15);
     expect(fromNull.agentApprovalMode).toBe("request_approval");
+    expect(fromNull.apiRetryPolicy).toBe("persistent");
     expect(fromUndefined).toEqual(fromNull);
     expect(fromPrimitive).toEqual(fromNull);
     expect(fromArray).toEqual(fromNull);
+
+    // 验证 API 网络重试策略三档归一化与非法值回落
+    expect(normalizePrefs({ apiRetryPolicy: "fast" }).apiRetryPolicy).toBe("fast");
+    expect(normalizePrefs({ apiRetryPolicy: "extended" }).apiRetryPolicy).toBe("extended");
+    expect(normalizePrefs({ apiRetryPolicy: "invalid_tier" }).apiRetryPolicy).toBe("persistent");
 
     // 验证返回的引用字段相互隔离，修改不会污染后续默认值
     fromNull.sidebarCollapsedProjectIds.push("p-mutated");
