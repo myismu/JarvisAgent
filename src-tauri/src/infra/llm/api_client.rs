@@ -211,11 +211,6 @@ impl ApiRetryPolicy {
     }
 }
 
-/// 取默认策略（持久重试）第 `attempt` 次重试的基准等待秒数。
-fn retry_backoff_secs(attempt: u32) -> u64 {
-    ApiRetryPolicy::Persistent.backoff_secs(attempt)
-}
-
 /// 为较长退避时间添加轻微随机抖动（±15%），防止主代理与多个并发子代理在同一毫秒撞击上游。
 ///
 /// 小于 4 秒的短退避保持原值，确保首轮快速探测节奏稳定可预期。
@@ -314,11 +309,6 @@ fn parse_retry_after_secs_opt(header_value: Option<&str>) -> Option<u64> {
     header_value
         .and_then(|v| v.trim().parse::<u64>().ok())
         .map(|secs| secs.clamp(1, 60))
-}
-
-/// 解析 HTTP 429 响应的 `Retry-After` 秒数（缺省或非法时回退 5 秒，上限钳制在 60 秒防止恶意长等）。
-fn parse_retry_after_secs(header_value: Option<&str>) -> u64 {
-    parse_retry_after_secs_opt(header_value).unwrap_or(5)
 }
 
 /// LLM HTTP 端点连接参数（收束 client / url / api_key / api_format，避免在各调用层重复透传）。
@@ -513,7 +503,7 @@ async fn api_call_with_retry_core(
                         let wait_secs = header_secs.unwrap_or(fallback_secs);
                         next_wait_override = Some(wait_secs);
                         last_reason = "触发频率限制 (429)".to_string();
-                        last_error = format!("频率限制 (429)，建议稍后重试");
+                        last_error = "频率限制 (429)，建议稍后重试".to_string();
                         println!(
                             "{} 触发频率限制 (429)，计划等待 {}s 后重试（第 {}/{} 次）",
                             log_prefix,
@@ -790,9 +780,9 @@ pub async fn call_llm_with_messages(
 mod retry_policy_tests {
     use super::{
         api_call_with_retry_core, apply_retry_jitter, classify_http_status, describe_network_error,
-        parse_retry_after_secs, parse_retry_after_secs_opt, retry_backoff_secs, sleep_or_cancel,
-        ApiFormat, ApiRetryPolicy, HttpRetryAction, LlmEndpoint, RetryEventTarget, MAX_API_RETRIES,
-        RETRY_BACKOFF_EXTENDED, RETRY_BACKOFF_FAST, RETRY_BACKOFF_PERSISTENT, RETRY_BACKOFF_SECS,
+        parse_retry_after_secs_opt, sleep_or_cancel, ApiFormat, ApiRetryPolicy, HttpRetryAction,
+        LlmEndpoint, RetryEventTarget, MAX_API_RETRIES, RETRY_BACKOFF_EXTENDED, RETRY_BACKOFF_FAST,
+        RETRY_BACKOFF_PERSISTENT, RETRY_BACKOFF_SECS,
     };
     use crate::infra::types::constants::{
         API_RESPONSE_HEADER_TIMEOUT_SECS, API_STREAM_RETRY_BUDGET_SECS, HTTP_CONNECT_TIMEOUT_SECS,
@@ -806,9 +796,16 @@ mod retry_policy_tests {
     /// 默认策略（持久重试，方案 A）退避阶梯校验
     #[test]
     fn backoff_follows_configured_ladder() {
-        assert_eq!(retry_backoff_secs(0), 0, "首次尝试不等待");
+        assert_eq!(
+            ApiRetryPolicy::Persistent.backoff_secs(0),
+            0,
+            "首次尝试不等待"
+        );
         for (idx, expected) in RETRY_BACKOFF_SECS.iter().enumerate() {
-            assert_eq!(retry_backoff_secs((idx + 1) as u32), *expected);
+            assert_eq!(
+                ApiRetryPolicy::Persistent.backoff_secs((idx + 1) as u32),
+                *expected
+            );
         }
     }
 
@@ -874,7 +871,7 @@ mod retry_policy_tests {
     #[test]
     fn backoff_saturates_beyond_ladder() {
         assert_eq!(
-            retry_backoff_secs(99),
+            ApiRetryPolicy::Persistent.backoff_secs(99),
             RETRY_BACKOFF_SECS[RETRY_BACKOFF_SECS.len() - 1]
         );
         assert_eq!(ApiRetryPolicy::Fast.backoff_secs(99), 5);
@@ -932,7 +929,7 @@ mod retry_policy_tests {
         );
     }
 
-    /// 429 Retry-After 解析：可选解析缺失返回 None，回退版本回退 5 秒，极端值钳制在 [1, 60] 秒。
+    /// 429 Retry-After 解析：缺失或非法返回 None 交由策略阶梯决定，极端值钳制在 [1, 60] 秒。
     #[test]
     fn retry_after_header_parses_and_clamps_safely() {
         assert_eq!(parse_retry_after_secs_opt(None), None);
@@ -940,12 +937,6 @@ mod retry_policy_tests {
         assert_eq!(parse_retry_after_secs_opt(Some("0")), Some(1));
         assert_eq!(parse_retry_after_secs_opt(Some("12")), Some(12));
         assert_eq!(parse_retry_after_secs_opt(Some("999")), Some(60));
-
-        assert_eq!(parse_retry_after_secs(None), 5);
-        assert_eq!(parse_retry_after_secs(Some("invalid")), 5);
-        assert_eq!(parse_retry_after_secs(Some("0")), 1);
-        assert_eq!(parse_retry_after_secs(Some("12")), 12);
-        assert_eq!(parse_retry_after_secs(Some("999")), 60);
     }
 
     /// 回归防护：长退避等待期间触发取消令牌必须毫秒级退出，绝不等满整段退避。
