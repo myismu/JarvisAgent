@@ -260,6 +260,18 @@ pub struct UiPreferences {
     /// API 网络重试策略："fast"（快速 3 次）/ "persistent"（持久 10 次，默认）/ "extended"（超长 14 次）
     #[serde(default = "default_api_retry_policy")]
     pub api_retry_policy: String,
+    /// 主 Agent 分段循环确认轮数（10..=500，默认 50）：每跑满该轮数弹窗询问是否继续
+    #[serde(default = "default_main_loop_confirm_limit")]
+    pub main_loop_confirm_limit: u32,
+    /// 主 Agent 单次任务绝对循环硬上限（20..=1000 且 >= 分段确认轮数，默认 200）
+    #[serde(default = "default_main_loop_absolute_limit")]
+    pub main_loop_absolute_limit: u32,
+    /// 主 Agent 连续全败提前确认阈值（0 表示关闭，否则 2..=20，默认 5）
+    #[serde(default = "default_main_loop_consecutive_fail_limit")]
+    pub main_loop_consecutive_fail_limit: u32,
+    /// 子代理最大循环轮数（10..=200，默认 50）：统一作为所有子代理的循环硬上限
+    #[serde(default = "default_subagent_max_loops")]
+    pub subagent_max_loops: u32,
 }
 
 fn default_font_size() -> i32 {
@@ -368,6 +380,18 @@ fn default_memory_indicator_unit() -> String {
 fn default_api_retry_policy() -> String {
     "persistent".to_string()
 }
+fn default_main_loop_confirm_limit() -> u32 {
+    crate::infra::types::constants::MAX_AGENT_LOOP_BEFORE_CONFIRM as u32
+}
+fn default_main_loop_absolute_limit() -> u32 {
+    crate::infra::types::constants::MAX_AGENT_LOOP_ABSOLUTE as u32
+}
+fn default_main_loop_consecutive_fail_limit() -> u32 {
+    crate::infra::types::constants::MAX_MAIN_AGENT_CONSECUTIVE_FAILED_LOOPS
+}
+fn default_subagent_max_loops() -> u32 {
+    crate::infra::types::constants::DEFAULT_SUBAGENT_MAX_LOOPS as u32
+}
 
 impl Default for UiPreferences {
     fn default() -> Self {
@@ -416,6 +440,10 @@ impl Default for UiPreferences {
             memory_indicator_unit: default_memory_indicator_unit(),
             show_provider_balance: true,
             api_retry_policy: default_api_retry_policy(),
+            main_loop_confirm_limit: default_main_loop_confirm_limit(),
+            main_loop_absolute_limit: default_main_loop_absolute_limit(),
+            main_loop_consecutive_fail_limit: default_main_loop_consecutive_fail_limit(),
+            subagent_max_loops: default_subagent_max_loops(),
         }
     }
 }
@@ -557,6 +585,32 @@ impl UiPreferences {
         ) {
             self.api_retry_policy = default_api_retry_policy();
         }
+    }
+
+    /// 归一化 Agent 执行循环上限：钳位到安全范围并强制保证 `绝对硬上限 >= 分段确认轮数`
+    pub fn normalize_agent_loop_limits(&mut self) {
+        self.main_loop_confirm_limit = if self.main_loop_confirm_limit == 0 {
+            default_main_loop_confirm_limit()
+        } else {
+            self.main_loop_confirm_limit.clamp(10, 500)
+        };
+        let raw_absolute = if self.main_loop_absolute_limit == 0 {
+            default_main_loop_absolute_limit()
+        } else {
+            self.main_loop_absolute_limit.clamp(20, 1000)
+        };
+        // 强不变式：绝对硬上限不得小于分段确认轮数，否则永远走不到分段确认就直接硬停
+        self.main_loop_absolute_limit = raw_absolute.max(self.main_loop_confirm_limit);
+        // 0 表示关闭连续全败提前确认；非 0 时钳位到 2..=20
+        if self.main_loop_consecutive_fail_limit > 0 {
+            self.main_loop_consecutive_fail_limit =
+                self.main_loop_consecutive_fail_limit.clamp(2, 20);
+        }
+        self.subagent_max_loops = if self.subagent_max_loops == 0 {
+            default_subagent_max_loops()
+        } else {
+            self.subagent_max_loops.clamp(10, 200)
+        };
     }
 }
 
@@ -952,6 +1006,7 @@ pub fn get_ui_preferences() -> UiPreferences {
     prefs.normalize_memory_indicator_prefs();
     prefs.normalize_prompt_language();
     prefs.normalize_api_retry_policy();
+    prefs.normalize_agent_loop_limits();
     prefs
 }
 
@@ -965,6 +1020,7 @@ pub fn save_ui_preferences(mut incoming: UiPreferences) -> Result<(), String> {
     incoming.normalize_memory_indicator_prefs();
     incoming.normalize_prompt_language();
     incoming.normalize_api_retry_policy();
+    incoming.normalize_agent_loop_limits();
     update_file(|file| {
         file.ui_preferences = incoming;
     })
@@ -1281,5 +1337,57 @@ mod tests {
 
         let legacy: UiPreferences = serde_json::from_str("{}").expect("缺省配置应能反序列化");
         assert_eq!(legacy.api_retry_policy, "persistent");
+    }
+
+    #[test]
+    fn normalizes_agent_loop_limits_preference() {
+        // 越界低值 + 绝对上限小于分段确认轮数：钳位并保证 absolute >= confirm
+        let mut p = UiPreferences {
+            main_loop_confirm_limit: 300,
+            main_loop_absolute_limit: 100,
+            main_loop_consecutive_fail_limit: 1,
+            subagent_max_loops: 3,
+            ..UiPreferences::default()
+        };
+        p.normalize_agent_loop_limits();
+        assert_eq!(p.main_loop_confirm_limit, 300);
+        assert_eq!(p.main_loop_absolute_limit, 300);
+        assert_eq!(p.main_loop_consecutive_fail_limit, 2);
+        assert_eq!(p.subagent_max_loops, 10);
+
+        // 0 值语义：confirm/absolute/subagent 回落默认，consecutive_fail 保持 0 表示关闭
+        let mut z = UiPreferences {
+            main_loop_confirm_limit: 0,
+            main_loop_absolute_limit: 0,
+            main_loop_consecutive_fail_limit: 0,
+            subagent_max_loops: 0,
+            ..UiPreferences::default()
+        };
+        z.normalize_agent_loop_limits();
+        assert_eq!(z.main_loop_confirm_limit, 50);
+        assert_eq!(z.main_loop_absolute_limit, 200);
+        assert_eq!(z.main_loop_consecutive_fail_limit, 0);
+        assert_eq!(z.subagent_max_loops, 50);
+
+        // 超出上限：钳位到最大值
+        let mut high = UiPreferences {
+            main_loop_confirm_limit: 9999,
+            main_loop_absolute_limit: 9999,
+            main_loop_consecutive_fail_limit: 99,
+            subagent_max_loops: 999,
+            ..UiPreferences::default()
+        };
+        high.normalize_agent_loop_limits();
+        assert_eq!(high.main_loop_confirm_limit, 500);
+        assert_eq!(high.main_loop_absolute_limit, 1000);
+        assert_eq!(high.main_loop_consecutive_fail_limit, 20);
+        assert_eq!(high.subagent_max_loops, 200);
+
+        // 老版本配置缺字段时反序列化自动回落默认
+        let legacy: UiPreferences = serde_json::from_str("{}").expect("缺省配置应能反序列化");
+        assert_eq!(legacy.main_loop_confirm_limit, 50);
+        assert_eq!(legacy.main_loop_absolute_limit, 200);
+        assert_eq!(legacy.main_loop_consecutive_fail_limit, 5);
+        assert_eq!(legacy.subagent_max_loops, 50);
     }
 }

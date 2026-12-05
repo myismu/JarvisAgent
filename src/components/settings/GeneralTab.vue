@@ -181,6 +181,90 @@
       </div>
     </SettingSectionCard>
 
+    <!-- 分组 1.5：Agent 执行上限（默认折叠，标题右侧显示当前主/子代理上限摘要） -->
+    <SettingSectionCard
+      v-model:expanded="expandedSections.loopLimits"
+      section-id="loopLimits"
+      :title="t('settings.general.agentLoopLimits')"
+      :summary="loopLimitsSummary"
+    >
+      <div class="setting-item">
+        <label>{{ t('settings.general.mainLoopConfirmLimit') }}</label>
+        <div class="loop-limit-input-row">
+          <input
+            type="number"
+            class="loop-limit-input"
+            :min="AGENT_LOOP_LIMIT_BOUNDS.confirmMin"
+            :max="AGENT_LOOP_LIMIT_BOUNDS.confirmMax"
+            step="5"
+            :value="mainLoopConfirmLimit"
+            @change="onMainLoopConfirmLimitChange"
+          />
+          <span class="loop-limit-unit">{{ t('settings.general.loopUnitTurns') }}</span>
+        </div>
+        <div class="setting-desc">{{ t('settings.general.mainLoopConfirmLimitDesc') }}</div>
+      </div>
+
+      <div class="setting-item">
+        <label>{{ t('settings.general.mainLoopAbsoluteLimit') }}</label>
+        <div class="loop-limit-input-row">
+          <input
+            type="number"
+            class="loop-limit-input"
+            :min="Math.max(AGENT_LOOP_LIMIT_BOUNDS.absoluteMin, mainLoopConfirmLimit)"
+            :max="AGENT_LOOP_LIMIT_BOUNDS.absoluteMax"
+            step="10"
+            :value="mainLoopAbsoluteLimit"
+            @change="onMainLoopAbsoluteLimitChange"
+          />
+          <span class="loop-limit-unit">{{ t('settings.general.loopUnitTurns') }}</span>
+        </div>
+        <div class="setting-desc">{{ t('settings.general.mainLoopAbsoluteLimitDesc') }}</div>
+      </div>
+
+      <div class="setting-item">
+        <label>{{ t('settings.general.mainLoopConsecutiveFailLimit') }}</label>
+        <div class="loop-limit-input-row">
+          <input
+            type="number"
+            class="loop-limit-input"
+            min="0"
+            :max="AGENT_LOOP_LIMIT_BOUNDS.consecutiveFailMax"
+            step="1"
+            :value="mainLoopConsecutiveFailLimit"
+            @change="onMainLoopConsecutiveFailLimitChange"
+          />
+          <span class="loop-limit-unit">{{ t('settings.general.loopUnitTurns') }}</span>
+        </div>
+        <div class="setting-desc">{{ t('settings.general.mainLoopConsecutiveFailLimitDesc') }}</div>
+      </div>
+
+      <div class="setting-item">
+        <label>{{ t('settings.general.subagentMaxLoops') }}</label>
+        <div class="loop-limit-input-row">
+          <input
+            type="number"
+            class="loop-limit-input"
+            :min="AGENT_LOOP_LIMIT_BOUNDS.subagentMin"
+            :max="AGENT_LOOP_LIMIT_BOUNDS.subagentMax"
+            step="5"
+            :value="subagentMaxLoops"
+            @change="onSubagentMaxLoopsChange"
+          />
+          <span class="loop-limit-unit">{{ t('settings.general.loopUnitTurns') }}</span>
+        </div>
+        <div class="setting-desc">{{ t('settings.general.subagentMaxLoopsDesc') }}</div>
+      </div>
+
+      <div class="setting-item">
+        <button
+          type="button"
+          class="sound-preview-btn loop-limit-reset-btn"
+          @click="resetAgentLoopLimits"
+        >{{ t('settings.general.resetLoopLimits') }}</button>
+      </div>
+    </SettingSectionCard>
+
     <!-- 分组 2：对话与消息（默认折叠） -->
     <SettingSectionCard
       v-model:expanded="expandedSections.conversation"
@@ -497,6 +581,7 @@ import { useI18n } from 'vue-i18n'
 import SettingSectionCard from './SettingSectionCard.vue'
 import { getShellSettings, saveShellSettings } from '../../api'
 import {
+  AGENT_LOOP_LIMIT_BOUNDS,
   GIT_LOG_PAGE_SIZE_PRESETS,
   GIT_STATUS_LIMIT_PRESETS,
   GITHUB_PAGE_SIZE_PRESETS,
@@ -533,6 +618,7 @@ const { notifyMonitorLocaleChanged, repositionMonitorWindowIfOpen } = useWindow(
  */
 const expandedSections = reactive({
   agent: true,
+  loopLimits: false,
   conversation: false,
   notification: false,
   runtime: false,
@@ -638,6 +724,35 @@ const apiRetryPolicies: {
   { value: 'extended', label: 'settings.general.apiRetryExtended', tooltip: 'settings.general.apiRetryExtendedDesc' },
 ]
 const apiRetryPolicy = computed(() => uiPrefs.apiRetryPolicy)
+const mainLoopConfirmLimit = computed(() => uiPrefs.mainLoopConfirmLimit)
+const mainLoopAbsoluteLimit = computed(() => uiPrefs.mainLoopAbsoluteLimit)
+const mainLoopConsecutiveFailLimit = computed(() => uiPrefs.mainLoopConsecutiveFailLimit)
+const subagentMaxLoops = computed(() => uiPrefs.subagentMaxLoops)
+
+// 数字输入框变更后写入并回刷归一化结果，确保用户填入越界值时界面立即回显合法值
+const onMainLoopConfirmLimitChange = (e: Event) => {
+  const input = e.target as HTMLInputElement
+  uiPrefs.setMainLoopConfirmLimit(Number(input.value))
+  input.value = String(uiPrefs.mainLoopConfirmLimit)
+}
+const onMainLoopAbsoluteLimitChange = (e: Event) => {
+  const input = e.target as HTMLInputElement
+  uiPrefs.setMainLoopAbsoluteLimit(Number(input.value))
+  input.value = String(uiPrefs.mainLoopAbsoluteLimit)
+}
+const onMainLoopConsecutiveFailLimitChange = (e: Event) => {
+  const input = e.target as HTMLInputElement
+  uiPrefs.setMainLoopConsecutiveFailLimit(Number(input.value))
+  input.value = String(uiPrefs.mainLoopConsecutiveFailLimit)
+}
+const onSubagentMaxLoopsChange = (e: Event) => {
+  const input = e.target as HTMLInputElement
+  uiPrefs.setSubagentMaxLoops(Number(input.value))
+  input.value = String(uiPrefs.subagentMaxLoops)
+}
+const resetAgentLoopLimits = () => {
+  uiPrefs.resetAgentLoopLimits()
+}
 const setApiRetryPolicy = (val: ApiRetryPolicy) => uiPrefs.setApiRetryPolicy(val)
 const apiRetryPolicyLabel = computed(() =>
   t(
@@ -724,6 +839,14 @@ const agentSummary = computed(() => {
   )
   return `${audienceLabel} · ${workModeLabel} · ${approvalLabel}`
 })
+
+const loopLimitsSummary = computed(() =>
+  t('settings.general.summaryLoopLimits', {
+    confirm: mainLoopConfirmLimit.value,
+    absolute: mainLoopAbsoluteLimit.value,
+    subagent: subagentMaxLoops.value,
+  }),
+)
 
 const conversationSummary = computed(() => {
   const scrollText = t('settings.general.summaryAutoScroll', {
@@ -1207,5 +1330,37 @@ watch(
   border-color: var(--accent-blue);
   color: var(--accent-blue);
   background: color-mix(in srgb, var(--accent-blue) 6%, var(--bg-panel));
+}
+
+.loop-limit-input-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.loop-limit-input {
+  width: 96px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--glass-border);
+  background: var(--bg-panel);
+  color: var(--text-main);
+  font-family: var(--font-mono);
+  font-size: 0.84rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.loop-limit-input:focus {
+  outline: none;
+  border-color: var(--accent-blue);
+}
+
+.loop-limit-unit {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.loop-limit-reset-btn {
+  width: fit-content;
 }
 </style>

@@ -276,6 +276,9 @@ impl PipelineState {
         let session_think_mode =
             crate::core::session::thinking::ThinkingMode(*ctx.thinking_mode.lock().await);
 
+        // 读取全局运行偏好快照（已自愈校验），整轮恒定不热改进行中的循环策略
+        let ui_prefs = crate::infra::config::app_config::get_ui_preferences();
+
         // 步骤 9：组装 PipelineState（意图、提示词、取消令牌等已就绪）
         let state = Self {
             app,
@@ -310,6 +313,9 @@ impl PipelineState {
             run_id: String::new(),
             loop_count: 0,
             total_loop_count: 0,
+            loop_confirm_limit: ui_prefs.main_loop_confirm_limit as usize,
+            loop_absolute_limit: ui_prefs.main_loop_absolute_limit as usize,
+            failure_guard: MainLoopFailureGuard::new(ui_prefs.main_loop_consecutive_fail_limit),
             req_input_tokens: 0,
             req_output_tokens: 0,
             req_sub_input_tokens: 0,
@@ -325,9 +331,7 @@ impl PipelineState {
             turn_text_this_turn: String::new(),
             turn_thinking_this_turn: String::new(),
             // 崩溃保护是纯全局设置：读一次当轮快照，中途改设置不影响进行中的轮次
-            crash_protection: crate::infra::config::app_config::read_file()
-                .ui_preferences
-                .crash_protection,
+            crash_protection: ui_prefs.crash_protection,
             display_msg,
             tool_execution_summary: None,
         };

@@ -33,8 +33,15 @@ pub const FILE_LAST_ACTIVE_SESSION: &str = "_last_active.txt";
 pub const MAX_TOKENS_CONTEXT: i32 = 8192;
 // 上下文压缩的触发阈值已不再是一个固定常量：它 =（模型窗口 − 输出预算）× 85%，
 // 见 `infra::llm::context_budget`（主 Agent 与子代理共用）。
-pub const MAX_AGENT_LOOP_BEFORE_CONFIRM: usize = 30;
+/// 主 Agent 分段循环确认阈值：每跑满该轮数暂停弹窗询问用户是否继续。
+pub const MAX_AGENT_LOOP_BEFORE_CONFIRM: usize = 50;
+/// 主 Agent 单次任务的绝对循环上限，达到后强制终止以防死循环。
 pub const MAX_AGENT_LOOP_ABSOLUTE: usize = 200;
+/// 主 Agent 连续全败轮数阈值：连续这么多轮所有工具调用均失败时，提前弹窗询问用户是否继续。
+/// （子代理无人值守直接熔断，阈值为 3；主 Agent 面向复杂工程试错，放宽至 5 避免误打扰正常修错）
+pub const MAX_MAIN_AGENT_CONSECUTIVE_FAILED_LOOPS: u32 = 5;
+/// 子代理默认循环硬上限（设置页未自定义时的兜底值，与 UI 偏好默认值同源）。
+pub const DEFAULT_SUBAGENT_MAX_LOOPS: usize = 50;
 pub const MAX_SESSION_TITLE_LEN: usize = 30;
 pub const MAX_BACKGROUND_OUTPUT_LEN: usize = 50000;
 pub const MAX_BACKGROUND_NOTIFY_LEN: usize = 500;

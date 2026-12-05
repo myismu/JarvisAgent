@@ -150,6 +150,12 @@ struct PipelineState {
     /// 循环状态
     loop_count: usize,
     total_loop_count: usize,
+    /// 本轮读取的分段确认上限快照（来自全局设置 `main_loop_confirm_limit`，默认 50）
+    loop_confirm_limit: usize,
+    /// 本轮读取的绝对硬上限快照（来自全局设置 `main_loop_absolute_limit`，默认 200）
+    loop_absolute_limit: usize,
+    /// 连续全败守卫：连续多轮工具调用全败时提前触发续跑确认，避免死循环空转
+    failure_guard: MainLoopFailureGuard,
     req_input_tokens: u64,
     req_output_tokens: u64,
     /// 本次运行里**子代理**消耗的 token，单独留一份计数。

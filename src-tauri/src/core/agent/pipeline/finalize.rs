@@ -146,7 +146,7 @@ impl PipelineState {
         if was_loop_timeout {
             self.final_answer = format!(
                 "代理执行已达到 {} 回合上限，等待用户确认是否继续。",
-                crate::infra::types::constants::MAX_AGENT_LOOP_BEFORE_CONFIRM
+                self.loop_confirm_limit
             );
         }
 

@@ -82,13 +82,18 @@ describe('GeneralTab.vue', () => {
     expect(agentSection.find('.section-body').exists()).toBe(true)
     expect(agentSection.find('.section-summary').exists()).toBe(false)
 
-    const collapsedIds = ['conversation', 'notification', 'runtime', 'git', 'window'] as const
+    const collapsedIds = ['loopLimits', 'conversation', 'notification', 'runtime', 'git', 'window'] as const
     for (const id of collapsedIds) {
       const section = wrapper.find(`[data-section="${id}"]`)
       expect(section.find('.section-header-btn').attributes('aria-expanded')).toBe('false')
       expect(section.find('.section-body').exists()).toBe(false)
       expect(section.find('.section-summary').text().trim().length).toBeGreaterThan(0)
     }
+
+    // 验证执行上限默认折叠摘要
+    const loopLimitsSummary = wrapper.find('[data-section="loopLimits"] .section-summary').text()
+    expect(loopLimitsSummary).toContain('50/200')
+    expect(loopLimitsSummary).toContain('50')
 
     // 验证合并后的运行环境与数据摘要同时涵盖 Shell、网络重试策略与崩溃保护状态
     const runtimeSummary = wrapper.find('[data-section="runtime"] .section-summary').text()

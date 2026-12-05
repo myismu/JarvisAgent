@@ -586,3 +586,70 @@ mod todo_recovery_notice_tests {
         );
     }
 }
+
+mod main_loop_failure_guard_tests {
+    use super::super::helpers::MainLoopFailureGuard;
+    use crate::infra::types::constants::{
+        DEFAULT_SUBAGENT_MAX_LOOPS, MAX_AGENT_LOOP_BEFORE_CONFIRM,
+        MAX_MAIN_AGENT_CONSECUTIVE_FAILED_LOOPS,
+    };
+
+    #[test]
+    fn constants_are_decoupled_and_expected() {
+        assert_eq!(MAX_AGENT_LOOP_BEFORE_CONFIRM, 50);
+        assert_eq!(DEFAULT_SUBAGENT_MAX_LOOPS, 50);
+        assert_eq!(MAX_MAIN_AGENT_CONSECUTIVE_FAILED_LOOPS, 5);
+    }
+
+    #[test]
+    fn zero_threshold_disables_failure_guard() {
+        let mut guard = MainLoopFailureGuard::new(0);
+        for _ in 0..10 {
+            guard.record_turn(2, 2);
+            assert!(!guard.is_tripped());
+            assert_eq!(guard.consecutive_failed_loops(), 0);
+        }
+    }
+
+    #[test]
+    fn trips_after_consecutive_all_failed_turns_and_resets() {
+        let mut guard = MainLoopFailureGuard::default();
+        for i in 1..MAX_MAIN_AGENT_CONSECUTIVE_FAILED_LOOPS {
+            guard.record_turn(2, 2);
+            assert_eq!(guard.consecutive_failed_loops(), i);
+            assert!(!guard.is_tripped());
+        }
+
+        // 第 5 轮全败：触发提前确认
+        guard.record_turn(1, 1);
+        assert!(guard.is_tripped());
+        assert_eq!(
+            guard.consecutive_failed_loops(),
+            MAX_MAIN_AGENT_CONSECUTIVE_FAILED_LOOPS
+        );
+
+        // 用户授权继续后重置计数
+        guard.reset();
+        assert!(!guard.is_tripped());
+        assert_eq!(guard.consecutive_failed_loops(), 0);
+    }
+
+    #[test]
+    fn partial_success_or_no_tools_clears_counter() {
+        let mut guard = MainLoopFailureGuard::new(3);
+        guard.record_turn(2, 2);
+        guard.record_turn(1, 1);
+        assert_eq!(guard.consecutive_failed_loops(), 2);
+
+        // 只要有一个工具成功，即视为仍在推进，计数清零
+        guard.record_turn(2, 1);
+        assert_eq!(guard.consecutive_failed_loops(), 0);
+        assert!(!guard.is_tripped());
+
+        // 无工具调用同样清零
+        guard.record_turn(1, 1);
+        assert_eq!(guard.consecutive_failed_loops(), 1);
+        guard.record_turn(0, 0);
+        assert_eq!(guard.consecutive_failed_loops(), 0);
+    }
+}

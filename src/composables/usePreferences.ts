@@ -214,6 +214,54 @@ interface UiPreferences {
   showProviderBalance: boolean;
   /** API 网络重试策略：fast（快速 3 次）/ persistent（持久 10 次，默认）/ extended（超长 14 次） */
   apiRetryPolicy: ApiRetryPolicy;
+  /** 主 Agent 分段循环确认轮数（10..=500，默认 50） */
+  mainLoopConfirmLimit: number;
+  /** 主 Agent 单次任务绝对循环硬上限（20..=1000 且 >= 分段确认轮数，默认 200） */
+  mainLoopAbsoluteLimit: number;
+  /** 主 Agent 连续全败提前确认阈值（0 表示关闭，否则 2..=20，默认 5） */
+  mainLoopConsecutiveFailLimit: number;
+  /** 子代理最大循环轮数（10..=200，默认 50） */
+  subagentMaxLoops: number;
+}
+
+/** Agent 执行循环上限默认值与合法边界（与后端 app_config.rs 严格对齐） */
+export const AGENT_LOOP_LIMIT_DEFAULTS = {
+  mainLoopConfirmLimit: 50,
+  mainLoopAbsoluteLimit: 200,
+  mainLoopConsecutiveFailLimit: 5,
+  subagentMaxLoops: 50,
+} as const;
+
+export const AGENT_LOOP_LIMIT_BOUNDS = {
+  confirmMin: 10,
+  confirmMax: 500,
+  absoluteMin: 20,
+  absoluteMax: 1000,
+  consecutiveFailMin: 2,
+  consecutiveFailMax: 20,
+  subagentMin: 10,
+  subagentMax: 200,
+} as const;
+
+/** 归一化整数并钳位到 [min, max]；非有限数或 <= 0 时回落 fallback */
+function clampPositiveInt(value: unknown, fallback: number, min: number, max: number): number {
+  const num = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(num) || num <= 0) return fallback;
+  return Math.max(min, Math.min(max, Math.round(num)));
+}
+
+/** 归一化连续全败阈值：0 表示关闭，非 0 时钳位到 [2, 20]，非数字回落默认 5 */
+function normalizeConsecutiveFailLimit(value: unknown): number {
+  const num = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(num) || num < 0) {
+    return AGENT_LOOP_LIMIT_DEFAULTS.mainLoopConsecutiveFailLimit;
+  }
+  const rounded = Math.round(num);
+  if (rounded === 0) return 0;
+  return Math.max(
+    AGENT_LOOP_LIMIT_BOUNDS.consecutiveFailMin,
+    Math.min(AGENT_LOOP_LIMIT_BOUNDS.consecutiveFailMax, rounded),
+  );
 }
 
 /**
@@ -287,6 +335,10 @@ const defaults: UiPreferences = {
   memoryIndicatorUnit: "mb",
   showProviderBalance: true,
   apiRetryPolicy: "persistent",
+  mainLoopConfirmLimit: AGENT_LOOP_LIMIT_DEFAULTS.mainLoopConfirmLimit,
+  mainLoopAbsoluteLimit: AGENT_LOOP_LIMIT_DEFAULTS.mainLoopAbsoluteLimit,
+  mainLoopConsecutiveFailLimit: AGENT_LOOP_LIMIT_DEFAULTS.mainLoopConsecutiveFailLimit,
+  subagentMaxLoops: AGENT_LOOP_LIMIT_DEFAULTS.subagentMaxLoops,
   promptLanguage: "auto",
 };
 
@@ -418,6 +470,29 @@ export function normalizePrefs(value: unknown): UiPreferences {
       ? result.showProviderBalance
       : defaults.showProviderBalance;
   result.apiRetryPolicy = normalizeApiRetryPolicy(result.apiRetryPolicy);
+  result.mainLoopConfirmLimit = clampPositiveInt(
+    result.mainLoopConfirmLimit,
+    AGENT_LOOP_LIMIT_DEFAULTS.mainLoopConfirmLimit,
+    AGENT_LOOP_LIMIT_BOUNDS.confirmMin,
+    AGENT_LOOP_LIMIT_BOUNDS.confirmMax,
+  );
+  const normalizedAbsolute = clampPositiveInt(
+    result.mainLoopAbsoluteLimit,
+    AGENT_LOOP_LIMIT_DEFAULTS.mainLoopAbsoluteLimit,
+    AGENT_LOOP_LIMIT_BOUNDS.absoluteMin,
+    AGENT_LOOP_LIMIT_BOUNDS.absoluteMax,
+  );
+  // 强不变式：绝对硬上限不得小于分段确认轮数
+  result.mainLoopAbsoluteLimit = Math.max(normalizedAbsolute, result.mainLoopConfirmLimit);
+  result.mainLoopConsecutiveFailLimit = normalizeConsecutiveFailLimit(
+    result.mainLoopConsecutiveFailLimit,
+  );
+  result.subagentMaxLoops = clampPositiveInt(
+    result.subagentMaxLoops,
+    AGENT_LOOP_LIMIT_DEFAULTS.subagentMaxLoops,
+    AGENT_LOOP_LIMIT_BOUNDS.subagentMin,
+    AGENT_LOOP_LIMIT_BOUNDS.subagentMax,
+  );
   return result;
 }
 
@@ -707,6 +782,10 @@ function startWatchers() {
   watch(() => prefs.value.memoryIndicatorUnit, () => scheduleSave());
   watch(() => prefs.value.showProviderBalance, () => scheduleSave());
   watch(() => prefs.value.apiRetryPolicy, () => scheduleSave());
+  watch(() => prefs.value.mainLoopConfirmLimit, () => scheduleSave());
+  watch(() => prefs.value.mainLoopAbsoluteLimit, () => scheduleSave());
+  watch(() => prefs.value.mainLoopConsecutiveFailLimit, () => scheduleSave());
+  watch(() => prefs.value.subagentMaxLoops, () => scheduleSave());
   watch(() => prefs.value.promptLanguage, () => scheduleSave());
   // 图片压缩档位是唯一"档位→数值"的写入点：改档位必须同时把三组数值写进去，
   // 否则后端拿到的是旧数值、界面显示的是新档位。
@@ -973,6 +1052,50 @@ export function usePreferences() {
     get apiRetryPolicy() { return prefs.value.apiRetryPolicy; },
     setApiRetryPolicy: (val: ApiRetryPolicy) => {
       prefs.value.apiRetryPolicy = normalizeApiRetryPolicy(val);
+    },
+    get mainLoopConfirmLimit() { return prefs.value.mainLoopConfirmLimit; },
+    setMainLoopConfirmLimit: (val: number) => {
+      const next = clampPositiveInt(
+        val,
+        AGENT_LOOP_LIMIT_DEFAULTS.mainLoopConfirmLimit,
+        AGENT_LOOP_LIMIT_BOUNDS.confirmMin,
+        AGENT_LOOP_LIMIT_BOUNDS.confirmMax,
+      );
+      prefs.value.mainLoopConfirmLimit = next;
+      // 联动兜底：分段确认轮数超过当前硬上限时，同步抬高硬上限
+      if (prefs.value.mainLoopAbsoluteLimit < next) {
+        prefs.value.mainLoopAbsoluteLimit = next;
+      }
+    },
+    get mainLoopAbsoluteLimit() { return prefs.value.mainLoopAbsoluteLimit; },
+    setMainLoopAbsoluteLimit: (val: number) => {
+      const clamped = clampPositiveInt(
+        val,
+        AGENT_LOOP_LIMIT_DEFAULTS.mainLoopAbsoluteLimit,
+        AGENT_LOOP_LIMIT_BOUNDS.absoluteMin,
+        AGENT_LOOP_LIMIT_BOUNDS.absoluteMax,
+      );
+      prefs.value.mainLoopAbsoluteLimit = Math.max(clamped, prefs.value.mainLoopConfirmLimit);
+    },
+    get mainLoopConsecutiveFailLimit() { return prefs.value.mainLoopConsecutiveFailLimit; },
+    setMainLoopConsecutiveFailLimit: (val: number) => {
+      prefs.value.mainLoopConsecutiveFailLimit = normalizeConsecutiveFailLimit(val);
+    },
+    get subagentMaxLoops() { return prefs.value.subagentMaxLoops; },
+    setSubagentMaxLoops: (val: number) => {
+      prefs.value.subagentMaxLoops = clampPositiveInt(
+        val,
+        AGENT_LOOP_LIMIT_DEFAULTS.subagentMaxLoops,
+        AGENT_LOOP_LIMIT_BOUNDS.subagentMin,
+        AGENT_LOOP_LIMIT_BOUNDS.subagentMax,
+      );
+    },
+    resetAgentLoopLimits: () => {
+      prefs.value.mainLoopConfirmLimit = AGENT_LOOP_LIMIT_DEFAULTS.mainLoopConfirmLimit;
+      prefs.value.mainLoopAbsoluteLimit = AGENT_LOOP_LIMIT_DEFAULTS.mainLoopAbsoluteLimit;
+      prefs.value.mainLoopConsecutiveFailLimit =
+        AGENT_LOOP_LIMIT_DEFAULTS.mainLoopConsecutiveFailLimit;
+      prefs.value.subagentMaxLoops = AGENT_LOOP_LIMIT_DEFAULTS.subagentMaxLoops;
     },
   };
 }

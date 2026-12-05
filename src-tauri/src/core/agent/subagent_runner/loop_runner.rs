@@ -66,9 +66,10 @@ pub async fn run_subagent(params: SubagentRunParams) -> (String, u64, u64) {
         .get(requested_agent_role)
         .unwrap_or_else(|| agent_registry.default_agent());
     let agent_role = agent.agent_role.to_string();
-    let max_loops = agent
-        .max_turns
-        .unwrap_or(crate::infra::types::constants::MAX_AGENT_LOOP_BEFORE_CONFIRM);
+    // 统一读取用户在全局设置中配置的子代理最大轮数（已做 10..=200 自愈钳位，默认 50），
+    // 确保设置页修改对所有子代理角色均实际生效。
+    let max_loops =
+        crate::infra::config::app_config::get_ui_preferences().subagent_max_loops as usize;
 
     let (parent_run_id, parent_cancel) = if let Some(manager) = app.try_state::<SessionManager>() {
         let ctx = manager.get_or_create(&session_id).await;

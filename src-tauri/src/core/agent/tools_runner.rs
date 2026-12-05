@@ -92,6 +92,22 @@ pub struct ToolBatchContext<'a> {
     pub work_mode: &'a str,
 }
 
+/// 并行工具批处理执行结果（供主循环落库、用量汇总及连续失败守卫使用）。
+pub struct ToolBatchOutcome {
+    /// 组装好的工具返回块列表（写回会话历史）
+    pub tool_results: Vec<ContentBlock>,
+    /// 本轮是否触发了手动压缩工具 `CompactConversation`
+    pub manual_compact: bool,
+    /// 本轮内嵌子代理消耗的输入 token（仅供展示/诊断）
+    pub sub_input_tokens: u64,
+    /// 本轮内嵌子代理消耗的输出 token（仅供展示/诊断）
+    pub sub_output_tokens: u64,
+    /// 本轮实际处理的工具调用总数（含参数解析失败）
+    pub tool_count: usize,
+    /// 本轮判定为失败的工具调用数量（参数解析失败或执行返回 error）
+    pub failed_tool_count: usize,
+}
+
 /// 执行所有工具调用（并行模式）
 ///
 /// 三阶段流水线：
@@ -102,7 +118,7 @@ pub async fn execute_tool_calls(
     current_blocks: &mut [ContentBlock],
     tool_input_buffers: std::collections::HashMap<usize, String>,
     ctx: ToolBatchContext<'_>,
-) -> (Vec<ContentBlock>, bool, u64, u64) {
+) -> ToolBatchOutcome {
     let ToolBatchContext {
         app,
         sid,
@@ -399,6 +415,8 @@ pub async fn execute_tool_calls(
     // `request_usage` 与 `sessions.total_*`，这里再交一次就是重复计数。
     let mut sub_in: u64 = 0;
     let mut sub_out: u64 = 0;
+    let tool_count = all_results.len();
+    let mut failed_tool_count: usize = 0;
 
     for result in all_results {
         sub_in += result.input_tokens;
@@ -448,6 +466,9 @@ pub async fn execute_tool_calls(
             Some(result.ui_diffs)
         };
         let is_error = status == "error";
+        if is_error {
+            failed_tool_count += 1;
+        }
         // 事件必须带调用 id，否则前端只能按工具名匹配，同一轮内同名工具会互相覆盖（2026-11 真实事故）。
         let step_event = if is_error {
             crate::infra::types::events::AgentStepEvent::ToolError {
@@ -495,5 +516,12 @@ pub async fn execute_tool_calls(
         }
     }
 
-    (tool_results, manual_compact, sub_in, sub_out)
+    ToolBatchOutcome {
+        tool_results,
+        manual_compact,
+        sub_input_tokens: sub_in,
+        sub_output_tokens: sub_out,
+        tool_count,
+        failed_tool_count,
+    }
 }

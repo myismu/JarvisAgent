@@ -523,7 +523,23 @@ showProviderBalance: boolean,
 /**
  * API 网络重试策略："fast"（快速 3 次）/ "persistent"（持久 10 次，默认）/ "extended"（超长 14 次）
  */
-apiRetryPolicy: string, };
+apiRetryPolicy: string,
+/**
+ * 主 Agent 分段循环确认轮数（10..=500，默认 50）：每跑满该轮数弹窗询问是否继续
+ */
+mainLoopConfirmLimit: number,
+/**
+ * 主 Agent 单次任务绝对循环硬上限（20..=1000 且 >= 分段确认轮数，默认 200）
+ */
+mainLoopAbsoluteLimit: number,
+/**
+ * 主 Agent 连续全败提前确认阈值（0 表示关闭，否则 2..=20，默认 5）
+ */
+mainLoopConsecutiveFailLimit: number,
+/**
+ * 子代理最大循环轮数（10..=200，默认 50）：统一作为所有子代理的循环硬上限
+ */
+subagentMaxLoops: number, };
 
 export type PromptMeta = { path: string, displayName: string, description: string,
 /**

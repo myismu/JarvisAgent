@@ -251,6 +251,72 @@ pub(super) struct ContextEstimate {
 
 pub(super) const DIRECT_DEVELOPER_INTENT: &str = "PROJECT_ACTION";
 
+/// 主循环暂停并请求用户续跑确认的触发原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LoopConfirmTrigger {
+    /// 达到分段循环上限（如 50 轮）
+    LoopLimit(usize),
+    /// 连续多轮所有工具调用均失败，疑似卡死或陷入死循环
+    ConsecutiveFailures(u32),
+}
+
+/// 主循环连续全败守卫状态机。
+///
+/// 规则：
+/// - 本轮存在工具调用且全部失败（`tool_count > 0 && failed_tool_count == tool_count`）→ 计数 +1；
+/// - 只要有任一工具成功，或本轮未调用工具 → 计数清零；
+/// - 达到 `max_consecutive`（默认 `MAX_MAIN_AGENT_CONSECUTIVE_FAILED_LOOPS` = 5）→ 提前触发用户确认弹窗；
+/// - 用户授权继续后调用 `reset()` 清零，允许继续推进。
+#[derive(Debug, Clone)]
+pub(super) struct MainLoopFailureGuard {
+    consecutive_failed_loops: u32,
+    max_consecutive: u32,
+}
+
+impl Default for MainLoopFailureGuard {
+    fn default() -> Self {
+        Self::new(crate::infra::types::constants::MAX_MAIN_AGENT_CONSECUTIVE_FAILED_LOOPS)
+    }
+}
+
+impl MainLoopFailureGuard {
+    /// 创建连续全败守卫；`max_consecutive == 0` 表示关闭该守卫（永不触发提前确认）。
+    pub(super) fn new(max_consecutive: u32) -> Self {
+        Self {
+            consecutive_failed_loops: 0,
+            max_consecutive,
+        }
+    }
+
+    /// 根据本轮工具执行总数与失败数推进状态机。
+    pub(super) fn record_turn(&mut self, tool_count: usize, failed_tool_count: usize) {
+        if self.max_consecutive == 0 {
+            self.consecutive_failed_loops = 0;
+            return;
+        }
+        if tool_count > 0 && failed_tool_count >= tool_count {
+            self.consecutive_failed_loops += 1;
+        } else {
+            self.consecutive_failed_loops = 0;
+        }
+    }
+
+    /// 是否已达到提前确认阈值（关闭时恒为 false）。
+    pub(super) fn is_tripped(&self) -> bool {
+        self.max_consecutive > 0 && self.consecutive_failed_loops >= self.max_consecutive
+    }
+
+    /// 当前连续全败轮数（用于弹窗与日志说明）。
+    pub(super) fn consecutive_failed_loops(&self) -> u32 {
+        self.consecutive_failed_loops
+    }
+
+    /// 用户授权续跑后重置连续失败计数。
+    pub(super) fn reset(&mut self) {
+        self.consecutive_failed_loops = 0;
+    }
+}
+
 /// 每个 loop 使用的 thinking 状态：整轮恒定。
 ///
 /// 回归防护：旧实现在 `loop_count > 0` 时回落到 audience 默认值，导致

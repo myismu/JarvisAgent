@@ -62,6 +62,22 @@ describe("usePreferences 防御与写盘保护", () => {
     expect(normalizePrefs({ apiRetryPolicy: "extended" }).apiRetryPolicy).toBe("extended");
     expect(normalizePrefs({ apiRetryPolicy: "invalid_tier" }).apiRetryPolicy).toBe("persistent");
 
+    // 验证 Agent 执行上限默认值、范围钳位、0 关闭语义与 absolute >= confirm 强不变式
+    expect(fromNull.mainLoopConfirmLimit).toBe(50);
+    expect(fromNull.mainLoopAbsoluteLimit).toBe(200);
+    expect(fromNull.mainLoopConsecutiveFailLimit).toBe(5);
+    expect(fromNull.subagentMaxLoops).toBe(50);
+    const normalizedLimits = normalizePrefs({
+      mainLoopConfirmLimit: 320,
+      mainLoopAbsoluteLimit: 100,
+      mainLoopConsecutiveFailLimit: 0,
+      subagentMaxLoops: 999,
+    });
+    expect(normalizedLimits.mainLoopConfirmLimit).toBe(320);
+    expect(normalizedLimits.mainLoopAbsoluteLimit).toBe(320);
+    expect(normalizedLimits.mainLoopConsecutiveFailLimit).toBe(0);
+    expect(normalizedLimits.subagentMaxLoops).toBe(200);
+
     // 验证返回的引用字段相互隔离，修改不会污染后续默认值
     fromNull.sidebarCollapsedProjectIds.push("p-mutated");
     fromNull.inputDrafts["s-1"] = "draft";

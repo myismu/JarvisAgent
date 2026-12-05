@@ -6,7 +6,7 @@ impl PipelineState {
     /// 阶段 3：主循环 — Agent Loop 心脏（调 LLM → 流式解析 → 工具执行 → 循环）
     ///
     /// 每轮循环的执行顺序：
-    /// 1. 取消检查 / 循环次数确认（满 30 轮弹窗询问）/ 上下文压缩检查
+    /// 1. 取消检查 / 循环续跑确认（满 50 轮或连续 5 轮工具全败弹窗询问）/ 上下文压缩检查
     /// 2. 准备历史快照（过滤内部消息、修复残缺工具配对、恢复图片、注入动态上下文）
     /// 3. build_llm_request 按模型格式构建请求（OpenAI 出口时翻译协议）
     /// 4. 调 API：直接等待（120s 超时 + 重试）
@@ -32,9 +32,18 @@ impl PipelineState {
                 break;
             }
 
-            // 循环次数确认
-            if self.loop_count >= crate::infra::types::constants::MAX_AGENT_LOOP_BEFORE_CONFIRM {
-                let decision = self.request_loop_continuation().await;
+            // 循环续跑确认：满分段上限或连续多轮工具调用全部失败时暂停询问用户
+            let confirm_trigger = if self.loop_count >= self.loop_confirm_limit {
+                Some(LoopConfirmTrigger::LoopLimit(self.loop_confirm_limit))
+            } else if self.failure_guard.is_tripped() {
+                Some(LoopConfirmTrigger::ConsecutiveFailures(
+                    self.failure_guard.consecutive_failed_loops(),
+                ))
+            } else {
+                None
+            };
+            if let Some(trigger) = confirm_trigger {
+                let decision = self.request_loop_continuation(trigger).await;
                 if !decision {
                     // 用户拒绝续跑 / 确认未完成：给一个明确的收尾说明，避免留下空气泡。
                     // 该说明必须落库——旧实现只写在内存 final_answer 里，
@@ -50,7 +59,14 @@ impl PipelineState {
                     // 对用户说的措辞——模型会把它们当成自己的话。
                     self.append_interrupted_marker(InterruptKind::LoopLimit)
                         .await;
-                    self.interrupted_reason = Some("达到回合上限且未获续跑授权".to_string());
+                    self.interrupted_reason = Some(match trigger {
+                        LoopConfirmTrigger::LoopLimit(_) => {
+                            "达到回合上限且未获续跑授权".to_string()
+                        }
+                        LoopConfirmTrigger::ConsecutiveFailures(n) => {
+                            format!("连续 {} 轮工具调用全部失败且未获续跑授权", n)
+                        }
+                    });
                     break;
                 }
             }
@@ -433,7 +449,7 @@ impl PipelineState {
             // 步骤 8：并行执行工具调用（tools_runner 三阶段流水线）
             // 工具执行
             let work_mode = self.ctx.agent_work_mode.lock().await.clone();
-            let (mut tool_results, manual_compact, sub_in, sub_out) = execute_tool_calls(
+            let batch_outcome = execute_tool_calls(
                 &mut current_blocks,
                 tool_input_buffers,
                 ToolBatchContext {
@@ -447,6 +463,12 @@ impl PipelineState {
                 },
             )
             .await;
+            let mut tool_results = batch_outcome.tool_results;
+            let manual_compact = batch_outcome.manual_compact;
+            let sub_in = batch_outcome.sub_input_tokens;
+            let sub_out = batch_outcome.sub_output_tokens;
+            let turn_tool_count = batch_outcome.tool_count;
+            let turn_failed_tool_count = batch_outcome.failed_tool_count;
             self.req_input_tokens += sub_in;
             self.req_output_tokens += sub_out;
 
@@ -844,6 +866,9 @@ impl PipelineState {
                     );
                 }
             }
+            // 推进连续全败守卫：本轮存在工具调用且全部失败时累加，否则清零
+            self.failure_guard
+                .record_turn(turn_tool_count, turn_failed_tool_count);
             self.loop_count += 1;
             self.total_loop_count += 1;
             // 步骤 11：进入下一轮循环（累计轮数，超 200 轮绝对上限强制停止）
@@ -852,10 +877,10 @@ impl PipelineState {
                 self.loop_count, self.total_loop_count
             );
 
-            if self.total_loop_count >= crate::infra::types::constants::MAX_AGENT_LOOP_ABSOLUTE {
+            if self.total_loop_count >= self.loop_absolute_limit {
                 self.final_answer = format!(
                     "代理执行超过绝对上限 {} 轮，为防止死循环已强制停止。",
-                    crate::infra::types::constants::MAX_AGENT_LOOP_ABSOLUTE
+                    self.loop_absolute_limit
                 );
                 break;
             }

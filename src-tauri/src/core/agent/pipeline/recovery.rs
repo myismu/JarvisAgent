@@ -468,31 +468,47 @@ impl PipelineState {
         );
     }
 
-    /// 循环上限确认（满 30 轮触发）：弹窗请用户授权继续
-    /// 返回 true 表示继续（重置 loop_count），false 表示终止；
-    /// 超时或拒绝时置 loop_continuation_pending，用户稍后可通过 resume_pipeline 续跑
-    pub(super) async fn request_loop_continuation(&mut self) -> bool {
+    /// 循环续跑确认（达到分段轮数上限或连续工具全败触发）：弹窗请用户授权继续
+    /// 返回 true 表示继续（分段上限触发时重置 loop_count；连续全败触发时仅重置 failure_guard），
+    /// false 表示终止；超时或拒绝时按决策规则决定是否置 loop_continuation_pending
+    pub(super) async fn request_loop_continuation(&mut self, trigger: LoopConfirmTrigger) -> bool {
+        let (stream_notice, prompt_message) = match trigger {
+            LoopConfirmTrigger::LoopLimit(limit) => (
+                format!(
+                    "\n> **[等待确认]** 代理执行已达到 {} 回合，等待用户确认是否继续。\n",
+                    limit
+                ),
+                format!(
+                    "代理执行已达到 {} 回合，可能任务较为复杂或陷入循环。是否继续执行？",
+                    limit
+                ),
+            ),
+            LoopConfirmTrigger::ConsecutiveFailures(failed_loops) => (
+                format!(
+                    "\n> **[等待确认]** 代理连续 {} 轮工具调用全部失败，等待用户确认是否继续。\n",
+                    failed_loops
+                ),
+                format!(
+                    "代理连续 {} 轮工具调用全部失败，可能遇到阻塞或陷入死循环。是否继续执行？",
+                    failed_loops
+                ),
+            ),
+        };
         let _ = self.app.emit(
             "chat-stream",
             crate::infra::types::events::ChatStreamEvent {
-                content: format!(
-                    "\n> **[等待确认]** 代理执行已达到 {} 回合，等待用户确认是否继续。\n",
-                    crate::infra::types::constants::MAX_AGENT_LOOP_BEFORE_CONFIRM
-                ),
+                content: stream_notice,
                 session_id: self.sid.clone(),
                 loop_count: Some(self.total_loop_count + 1),
                 is_sub_agent: None,
                 seq: crate::infra::types::events::next_timeline_seq(),
             },
         );
-        // 弹权限确认：允许 → 继续并重置本轮计数；超时/拒绝 → 置可续跑标记
+        // 弹权限确认：允许 → 继续并重置对应计数；超时/拒绝 → 按需置可续跑标记
         let decision = request_permission(
             &self.app,
             &self.sid,
-            &format!(
-                "代理执行已达到 {} 回合，可能任务较为复杂或陷入循环。是否继续执行？",
-                crate::infra::types::constants::MAX_AGENT_LOOP_BEFORE_CONFIRM
-            ),
+            &prompt_message,
             PermissionKind::LoopContinuation,
             // 循环续跑确认没有会话级允许语义：照抄"本次会话都允许"会顺带放行其它工具调用
             Vec::new(),
@@ -501,7 +517,12 @@ impl PipelineState {
         if decision.is_allowed() {
             // 清除待续跑标记（用户及时响应了）
             *self.ctx.loop_continuation_pending.lock().await = false;
-            self.loop_count = 0;
+            // 无论何种触发，授权继续后都清零连续失败守卫；仅分段上限触发时才重置本段轮次计数，
+            // 避免连续失败确认顺带把 50 轮分段上限也清空。
+            self.failure_guard.reset();
+            if matches!(trigger, LoopConfirmTrigger::LoopLimit(_)) {
+                self.loop_count = 0;
+            }
             let _ = self.app.emit(
                 "chat-stream",
                 crate::infra::types::events::ChatStreamEvent {
