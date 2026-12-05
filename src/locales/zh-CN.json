@@ -362,7 +362,9 @@
     "detail": "（{detail}）",
     "waitingHint": "已等待 {silent} 秒未收到数据；若持续无响应，约 {remain} 秒后会自动终止（无需手动停止）。深度思考或上游繁忙时可能较慢。",
     "retry": "API 调用失败，{secs} 秒后进行第 {attempt}/{max} 次重试…",
-    "retryWithReason": "API 调用失败（{reason}），{secs} 秒后进行第 {attempt}/{max} 次重试…"
+    "retryWithReason": "API 调用失败（{reason}），{secs} 秒后进行第 {attempt}/{max} 次重试…",
+    "retrying": "API 调用失败，正在进行第 {attempt}/{max} 次重试…",
+    "retryingWithReason": "API 调用失败（{reason}），正在进行第 {attempt}/{max} 次重试…"
   },
   "permission": {
     "complexCommandReason": "请求执行以下复杂系统指令：",

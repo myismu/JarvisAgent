@@ -27,6 +27,7 @@ import {
   upsertAgentToolCall,
 } from "../../utils/agentTurnState";
 import type { AgentEventsContext, EventRegisterFn } from "./types";
+import { createNoticeCountdownManager } from "./noticeCountdown";
 
 function payloadLoop(
   payload: { loopCount?: number; loop_count?: number; loop?: number } | null | undefined,
@@ -63,8 +64,9 @@ function commitThinkingBuffer(
 export async function registerStreamEvents(
   on: EventRegisterFn,
   ctx: AgentEventsContext,
-): Promise<void> {
+): Promise<() => void> {
   const { t, session, dismissedInterruptedRuns, syncActiveSessionView } = ctx;
+  const noticeCountdowns = createNoticeCountdownManager();
 
   // chat turn start
   await on("chat-turn-start", (event) => {
@@ -201,6 +203,9 @@ export async function registerStreamEvents(
     view.thinkingBuffer = "";
     finishAgentLoop(view, Boolean(has_tool));
     view.streamActive = has_tool;
+    if (!has_tool) {
+      noticeCountdowns.stop(sessionId);
+    }
     session.markSessionReady(sessionId);
     syncActiveSessionView(sessionId, true);
   });
@@ -213,41 +218,76 @@ export async function registerStreamEvents(
     const step = event.payload;
     const view = session.getSessionView(sessionId);
 
-    // 过程性状态标注：写入时必须带 `noticeKind`，供 `notice_clear` 按来源精确清除
+    // 过程性状态标注：写入时必须带 `noticeKind`，供 `notice_clear` 按来源精确清除；
+    // 带时间的等待/重试提示统一走会话级倒计时管理器按真实时间每秒刷新。
     if (step.type === "waiting_hint") {
-      view.currentTurn.notice = t("notice.waitingHint", {
-        silent: step.silentSecs ?? 0,
-        remain: step.remainSecs ?? 0,
+      const baseSilent = Math.max(0, Math.round(step.silentSecs ?? 0));
+      const baseRemain = Math.max(0, Math.round(step.remainSecs ?? 0));
+      noticeCountdowns.start(sessionId, {
+        kind: "waiting_hint",
+        durationSecs: baseRemain,
+        render: (elapsedSecs, remainSecs, isInitial) => {
+          if (!isInitial && (view.currentTurn.noticeKind !== "waiting_hint" || !view.streamActive)) {
+            return false;
+          }
+          view.currentTurn.notice = t("notice.waitingHint", {
+            silent: baseSilent + elapsedSecs,
+            remain: remainSecs,
+          });
+          view.currentTurn.noticeKind = "waiting_hint";
+          if (isInitial) {
+            view.streamActive = true;
+            session.markSessionReady(sessionId);
+            syncActiveSessionView(sessionId, true);
+          } else {
+            view.currentTurn.revision += 1;
+            syncActiveSessionView(sessionId, false);
+          }
+          return true;
+        },
       });
-      view.currentTurn.noticeKind = "waiting_hint";
-      view.streamActive = true;
-      session.markSessionReady(sessionId);
-      syncActiveSessionView(sessionId, true);
       return;
     }
     if (step.type === "retry") {
       const reason = typeof step.reason === "string" ? step.reason.trim() : "";
-      view.currentTurn.notice = reason
-        ? t("notice.retryWithReason", {
-            reason,
-            secs: step.waitSecs ?? 0,
-            attempt: step.attempt ?? 0,
-            max: step.max ?? 0,
-          })
-        : t("notice.retry", {
-            secs: step.waitSecs ?? 0,
-            attempt: step.attempt ?? 0,
-            max: step.max ?? 0,
-          });
-      view.currentTurn.noticeKind = "retry";
-      view.streamActive = true;
-      session.markSessionReady(sessionId);
-      syncActiveSessionView(sessionId, true);
+      const waitSecs = Math.max(0, Math.round(step.waitSecs ?? 0));
+      const attempt = step.attempt ?? 0;
+      const max = step.max ?? 0;
+      noticeCountdowns.start(sessionId, {
+        kind: "retry",
+        durationSecs: waitSecs,
+        render: (_elapsedSecs, remainSecs, isInitial) => {
+          if (!isInitial && (view.currentTurn.noticeKind !== "retry" || !view.streamActive)) {
+            return false;
+          }
+          // 倒计时归零后切为“正在重试”提示，避免停留在“0 秒后重试”
+          if (remainSecs > 0) {
+            view.currentTurn.notice = reason
+              ? t("notice.retryWithReason", { reason, secs: remainSecs, attempt, max })
+              : t("notice.retry", { secs: remainSecs, attempt, max });
+          } else {
+            view.currentTurn.notice = reason
+              ? t("notice.retryingWithReason", { reason, attempt, max })
+              : t("notice.retrying", { attempt, max });
+          }
+          view.currentTurn.noticeKind = "retry";
+          if (isInitial) {
+            view.streamActive = true;
+            session.markSessionReady(sessionId);
+            syncActiveSessionView(sessionId, true);
+          } else {
+            view.currentTurn.revision += 1;
+            syncActiveSessionView(sessionId, false);
+          }
+          return true;
+        },
+      });
       return;
     }
     // 过程态标注的清除信号：只清同来源的标注，不误伤仍在有效的反思提示
     if (step.type === "notice_clear") {
       const kinds = step.kinds ?? [];
+      noticeCountdowns.stop(sessionId, kinds);
       const currentKind = view.currentTurn.noticeKind;
       if (view.currentTurn.notice && currentKind && kinds.includes(currentKind)) {
         view.currentTurn.notice = undefined;
@@ -260,6 +300,7 @@ export async function registerStreamEvents(
     // 反思审查判定：只报 not_ok（需要改进），判 ok 静默不打扰
     if (step.type === "reflection") {
       if (step.judgment && step.judgment !== "ok") {
+        noticeCountdowns.stop(sessionId);
         const detail = [step.reason, step.suggestion]
           .map((part) => (part || "").trim())
           .filter(Boolean)
@@ -279,4 +320,8 @@ export async function registerStreamEvents(
     applyAgentStepToCurrentTurn(view, fullStep);
     session.markSessionReady(sessionId);
   });
+
+  return () => {
+    noticeCountdowns.stopAll();
+  };
 }

@@ -143,7 +143,8 @@ export function useAgentEvents() {
         await registerGovernanceEvents(on, ctx);
       }
       if (enabledDomains.has("stream")) {
-        await registerStreamEvents(on, ctx);
+        const cleanupStream = await registerStreamEvents(on, ctx);
+        unlisteners.push(cleanupStream);
       }
       if (enabledDomains.has("lifecycle")) {
         const cleanupLifecycle = await registerLifecycleEvents(on, ctx, {

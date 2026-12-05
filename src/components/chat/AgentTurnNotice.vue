@@ -58,6 +58,7 @@ defineProps<{
   max-width: 85%;
   font-size: 0.78rem;
   line-height: 1.55;
+  font-variant-numeric: tabular-nums;
   color: var(--text-soft);
   word-break: break-word;
 }

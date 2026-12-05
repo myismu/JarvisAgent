@@ -208,6 +208,63 @@ describe("agentEvents 事件域集成测试", () => {
     expect(view.currentTurn.notice).toContain("notice.retry:");
   });
 
+  it("retry 与 waiting_hint 异常等待提示支持逐秒倒计时、归零切换与按来源停表", async () => {
+    vi.useFakeTimers();
+    try {
+      const { session, emit } = await createTestHarness();
+      session.activeSessionId = "s1";
+      const view = session.getSessionView("s1");
+
+      // 1. retry 带原因：3 -> 2 -> 1 -> 归零切换为 retryingWithReason 并停表
+      await emit("agent-step", {
+        sessionId: "s1",
+        type: "retry",
+        attempt: 7,
+        max: 10,
+        waitSecs: 3,
+        reason: "触发频率限制 (429)",
+      });
+      expect(view.currentTurn.notice).toContain("notice.retryWithReason");
+      expect(view.currentTurn.notice).toContain('"secs":3');
+
+      vi.advanceTimersByTime(1000);
+      expect(view.currentTurn.notice).toContain('"secs":2');
+
+      vi.advanceTimersByTime(1000);
+      expect(view.currentTurn.notice).toContain('"secs":1');
+
+      vi.advanceTimersByTime(1000);
+      expect(view.currentTurn.notice).toContain("notice.retryingWithReason");
+      expect(view.currentTurn.notice).toContain("触发频率限制 (429)");
+
+      // 2. waiting_hint：每秒递增 silent、递减 remain，并可被 notice_clear 精确停表
+      await emit("agent-step", {
+        sessionId: "s1",
+        type: "waiting_hint",
+        silentSecs: 40,
+        remainSecs: 80,
+      });
+      expect(view.currentTurn.notice).toContain('"silent":40');
+      expect(view.currentTurn.notice).toContain('"remain":80');
+
+      vi.advanceTimersByTime(2000);
+      expect(view.currentTurn.notice).toContain('"silent":42');
+      expect(view.currentTurn.notice).toContain('"remain":78');
+
+      // 清除 waiting_hint 后倒计时停止，不再把已清空的 notice 写回
+      await emit("agent-step", {
+        sessionId: "s1",
+        type: "notice_clear",
+        kinds: ["waiting_hint"],
+      });
+      expect(view.currentTurn.notice).toBeUndefined();
+      vi.advanceTimersByTime(3000);
+      expect(view.currentTurn.notice).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("agent-run-updated：不推进 hydration，且在开跑时把真实 messageId 回填到尾部 pending 用户消息", async () => {
     const { session, emit } = await createTestHarness();
     session.activeSessionId = "s1";

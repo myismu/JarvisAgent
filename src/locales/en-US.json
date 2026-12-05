@@ -362,7 +362,9 @@
     "detail": "({detail})",
     "waitingHint": "No data received for {silent}s. If it stays silent, this will terminate automatically in about {remain}s (no need to stop it manually). Deep thinking or a busy upstream can be slow.",
     "retry": "API call failed. Retrying in {secs}s (attempt {attempt}/{max})…",
-    "retryWithReason": "API call failed ({reason}). Retrying in {secs}s (attempt {attempt}/{max})…"
+    "retryWithReason": "API call failed ({reason}). Retrying in {secs}s (attempt {attempt}/{max})…",
+    "retrying": "API call failed. Retrying now (attempt {attempt}/{max})…",
+    "retryingWithReason": "API call failed ({reason}). Retrying now (attempt {attempt}/{max})…"
   },
   "permission": {
     "complexCommandReason": "Request to execute the following complex system instruction:",
