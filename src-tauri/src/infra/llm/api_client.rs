@@ -304,11 +304,39 @@ fn classify_http_status(status: reqwest::StatusCode) -> HttpRetryAction {
     }
 }
 
+/// HTTP 429 响应头 `Retry-After` 按重试轮次（1-based）渐进封顶阶梯（秒）。
+///
+/// 许多中转站/网关在瞬时并发限流时也会在 `Retry-After` 中直接返回 60s 甚至更大值，
+/// 若第 1 次重试就盲信 60s 会导致长时间干等；采用 10s → 15s → 20s → 30s 渐进封顶：
+/// 既能让瞬时并发/多号池限流快速恢复，前 4 次累计（75s）也能自然跨过完整分钟级限流窗口。
+pub const RATE_LIMIT_WAIT_CAP_LADDER: [u64; 4] = [10, 15, 20, 30];
+
+/// 取第 `next_attempt` 次重试（从 1 开始）允许的 429 最大等待秒数。
+fn rate_limit_wait_cap_secs(next_attempt: u32) -> u64 {
+    let idx = (next_attempt as usize)
+        .saturating_sub(1)
+        .min(RATE_LIMIT_WAIT_CAP_LADDER.len() - 1);
+    RATE_LIMIT_WAIT_CAP_LADDER[idx]
+}
+
 /// 解析 HTTP 429 响应的 `Retry-After` 秒数（缺省返回 None 交由策略阶梯决定；存在时钳制在 [1, 60] 秒）。
 fn parse_retry_after_secs_opt(header_value: Option<&str>) -> Option<u64> {
     header_value
         .and_then(|v| v.trim().parse::<u64>().ok())
         .map(|secs| secs.clamp(1, 60))
+}
+
+/// 计算 HTTP 429 触发后的实际等待秒数：优先参考 `Retry-After`，但受当前轮次的渐进封顶限制。
+fn resolve_rate_limit_wait_secs(
+    header_value: Option<&str>,
+    policy: ApiRetryPolicy,
+    next_attempt: u32,
+) -> u64 {
+    let cap = rate_limit_wait_cap_secs(next_attempt);
+    let fallback_secs = policy.backoff_secs(next_attempt).max(5);
+    parse_retry_after_secs_opt(header_value)
+        .unwrap_or(fallback_secs)
+        .min(cap)
 }
 
 /// LLM HTTP 端点连接参数（收束 client / url / api_key / api_format，避免在各调用层重复透传）。
@@ -493,14 +521,14 @@ async fn api_call_with_retry_core(
                         return Ok(Some(response));
                     }
                     HttpRetryAction::RateLimited => {
-                        let header_secs = parse_retry_after_secs_opt(
+                        let wait_secs = resolve_rate_limit_wait_secs(
                             response
                                 .headers()
                                 .get("retry-after")
                                 .and_then(|v| v.to_str().ok()),
+                            policy,
+                            attempt + 1,
                         );
-                        let fallback_secs = policy.backoff_secs(attempt + 1).max(5);
-                        let wait_secs = header_secs.unwrap_or(fallback_secs);
                         next_wait_override = Some(wait_secs);
                         last_reason = "触发频率限制 (429)".to_string();
                         last_error = "频率限制 (429)，建议稍后重试".to_string();
@@ -780,9 +808,9 @@ pub async fn call_llm_with_messages(
 mod retry_policy_tests {
     use super::{
         api_call_with_retry_core, apply_retry_jitter, classify_http_status, describe_network_error,
-        parse_retry_after_secs_opt, sleep_or_cancel, ApiFormat, ApiRetryPolicy, HttpRetryAction,
-        LlmEndpoint, RetryEventTarget, MAX_API_RETRIES, RETRY_BACKOFF_EXTENDED, RETRY_BACKOFF_FAST,
-        RETRY_BACKOFF_PERSISTENT, RETRY_BACKOFF_SECS,
+        parse_retry_after_secs_opt, resolve_rate_limit_wait_secs, sleep_or_cancel, ApiFormat,
+        ApiRetryPolicy, HttpRetryAction, LlmEndpoint, RetryEventTarget, MAX_API_RETRIES,
+        RETRY_BACKOFF_EXTENDED, RETRY_BACKOFF_FAST, RETRY_BACKOFF_PERSISTENT, RETRY_BACKOFF_SECS,
     };
     use crate::infra::types::constants::{
         API_RESPONSE_HEADER_TIMEOUT_SECS, API_STREAM_RETRY_BUDGET_SECS, HTTP_CONNECT_TIMEOUT_SECS,
@@ -937,6 +965,29 @@ mod retry_policy_tests {
         assert_eq!(parse_retry_after_secs_opt(Some("0")), Some(1));
         assert_eq!(parse_retry_after_secs_opt(Some("12")), Some(12));
         assert_eq!(parse_retry_after_secs_opt(Some("999")), Some(60));
+    }
+
+    /// 429 渐进式封顶：上游返回 60s 时按 10 → 15 → 20 → 30s 渐进放宽，小值仍按原值采信。
+    #[test]
+    fn rate_limit_wait_uses_progressive_cap() {
+        let p = ApiRetryPolicy::Persistent;
+        assert_eq!(resolve_rate_limit_wait_secs(Some("60"), p, 1), 10);
+        assert_eq!(resolve_rate_limit_wait_secs(Some("60"), p, 2), 15);
+        assert_eq!(resolve_rate_limit_wait_secs(Some("60"), p, 3), 20);
+        assert_eq!(resolve_rate_limit_wait_secs(Some("60"), p, 4), 30);
+        assert_eq!(resolve_rate_limit_wait_secs(Some("999"), p, 5), 30);
+
+        // 服务端明确给出更短的 Retry-After 时，直接按服务端值等待，不强行拉长
+        assert_eq!(resolve_rate_limit_wait_secs(Some("3"), p, 1), 3);
+
+        // 响应头缺失时回落策略阶梯（下限 5s）且不超当前轮次封顶
+        assert_eq!(resolve_rate_limit_wait_secs(None, p, 1), 5);
+        assert_eq!(resolve_rate_limit_wait_secs(None, p, 3), 8);
+        assert_eq!(resolve_rate_limit_wait_secs(None, p, 4), 15);
+        assert_eq!(
+            resolve_rate_limit_wait_secs(None, ApiRetryPolicy::Extended, 7),
+            30
+        );
     }
 
     /// 回归防护：长退避等待期间触发取消令牌必须毫秒级退出，绝不等满整段退避。
