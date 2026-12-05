@@ -47,6 +47,8 @@ interface RenderFileCard {
   additions: number;
   deletions: number;
   truncated: boolean;
+  /** 当前文件展示行号的最大位数（最少为 2），用于通过 ch 单位动态撑开行号列 */
+  lineNumDigits: number;
   rows: RenderDiffRow[];
 }
 
@@ -116,6 +118,14 @@ const fileCards = computed<RenderFileCard[]>(() =>
   props.diffs.map((file) => {
     const { fileName, dirPath } = splitDisplayPath(file.path);
     const lang = inferLangFromPath(file.path);
+    const rows = buildRowsFromHunks(file.hunks, lang);
+    // 统计本文件展示行中的最大行号位数，避免 3 位及以上行号被窄列挤折
+    let maxLineNum = 0;
+    for (const row of rows) {
+      if (row.oldLine && row.oldLine > maxLineNum) maxLineNum = row.oldLine;
+      if (row.newLine && row.newLine > maxLineNum) maxLineNum = row.newLine;
+    }
+    const lineNumDigits = Math.max(2, String(maxLineNum).length);
     return {
       path: file.path,
       fileName,
@@ -125,7 +135,8 @@ const fileCards = computed<RenderFileCard[]>(() =>
       additions: file.additions,
       deletions: file.deletions,
       truncated: file.truncated,
-      rows: buildRowsFromHunks(file.hunks, lang),
+      lineNumDigits,
+      rows,
     };
   }),
 );
@@ -152,7 +163,11 @@ const fileCards = computed<RenderFileCard[]>(() =>
 
       <div v-if="file.rows.length > 0" class="inline-diff-scroll">
         <!-- 使用 div flex 行而非 table/td，彻底隔离父级 .response-text :deep(td) 的 Markdown 表格边框与内边距 -->
-        <div class="inline-diff-lines">
+        <!-- 通过 CSS 变量传入当前文件的最大行号位数，让行号列按字符数自适应宽度 -->
+        <div
+          class="inline-diff-lines"
+          :style="{ '--diff-num-digits': file.lineNumDigits }"
+        >
           <template v-for="(row, rowIdx) in file.rows" :key="rowIdx">
             <div v-if="row.kind === 'separator'" class="diff-row separator">
               <span class="diff-separator-label">{{ row.label }}</span>
@@ -313,14 +328,18 @@ const fileCards = computed<RenderFileCard[]>(() =>
 }
 
 .diff-num {
-  flex: 0 0 32px;
-  width: 32px;
+  /* 按当前文件最大行号位数（ch 为等宽字体下一个数字 0 的宽度）动态计算列宽，+14px 为左右内边距 10px 加 4px 余量 */
+  flex: 0 0 calc(var(--diff-num-digits, 2) * 1ch + 14px);
+  width: calc(var(--diff-num-digits, 2) * 1ch + 14px);
   text-align: right;
   font-size: 0.7rem;
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
   opacity: 0.62;
   user-select: none;
+  /* 显式禁止折行并阻断父级 word-break: break-word 继承，避免行号溢出与上下行重叠 */
+  white-space: nowrap;
+  word-break: normal;
   padding: 0 4px 0 6px;
 }
 
